@@ -2675,7 +2675,7 @@ static int node_capacity(uint32_t node, float worker_radius)
 static bool in_home_territory(int faction, int home, uint32_t node)
 {
     float cost;
-    return G_District_OfNode(faction, node, &cost) == home && cost <= G_DISTRICT_TERRITORY_COST;
+    return G_District_OfNode(faction, node, &cost) == home;
 }
 
 /* The node of the good to gather at: the nearest to the origin with room

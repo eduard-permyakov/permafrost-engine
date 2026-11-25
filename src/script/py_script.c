@@ -358,6 +358,9 @@ static PyObject *PyPf_cluster_colour(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_cluster_icon(PyObject *self, PyObject *args);
 static PyObject *PyPf_district_at(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_show_districts(PyObject *self, PyObject *args);
+static PyObject *PyPf_set_district_rules(PyObject *self, PyObject *args);
+static PyObject *PyPf_district_rules(PyObject *self);
+static PyObject *PyPf_district_claim_at(PyObject *self, PyObject *args);
 static PyObject *PyPf_districts_shown(PyObject *self);
 static PyObject *PyPf_lens_grid(PyObject *self);
 static PyObject *PyPf_lens_cell_center(PyObject *self, PyObject *args);
@@ -1656,7 +1659,22 @@ static PyMethodDef pf_module_methods[] = {
     (PyCFunction)PyPf_district_at, METH_VARARGS | METH_KEYWORDS,
     "Takes an (X, Z) position and a faction ID, and an optional 'water' flag. Returns a tuple of the "
     "ID of the hub cluster whose district the position is in (0 for none), the path cost to its hub, "
-    "and whether the position is within the hub's own territory."},
+    "and whether the position is in a district at all."},
+
+    {"set_district_rules",
+    (PyCFunction)PyPf_set_district_rules, METH_VARARGS,
+    "Turns the placement rules on or off: with them on, a hub may only be placed outside every "
+    "faction's districts and those of hubs being built, and any other building only in one of its "
+    "faction's."},
+
+    {"district_rules",
+    (PyCFunction)PyPf_district_rules, METH_NOARGS,
+    "Whether the placement rules of the districts are on."},
+
+    {"district_claim_at",
+    (PyCFunction)PyPf_district_claim_at, METH_VARARGS,
+    "Takes an (X, Z) position and a faction ID. Returns the ID of the district holding it, counting "
+    "those of hubs still being built, or 0."},
 
     {"show_districts",
     (PyCFunction)PyPf_show_districts, METH_VARARGS,
@@ -1712,8 +1730,8 @@ static PyMethodDef pf_module_methods[] = {
 
     {"set_district_preview",
     (PyCFunction)PyPf_set_district_preview, METH_VARARGS,
-    "Takes a faction ID and an (X, Z) position, or None to clear it. Shows the cells a hub placed "
-    "there would take over, and returns how many."},
+    "Takes a faction ID, an (X, Z) position or None to clear it, and optionally the hub's reach. Shows "
+    "the cells a hub placed there would take over, and returns how many."},
 
     {"set_group_ui_style",
     (PyCFunction)PyPf_set_group_ui_style, METH_VARARGS,
@@ -7229,6 +7247,44 @@ static PyObject *PyPf_set_cluster_preview(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+static PyObject *PyPf_set_district_rules(PyObject *self, PyObject *args)
+{
+    PyObject *on;
+    if(!PyArg_ParseTuple(args, "O", &on)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a boolean.");
+        return NULL;
+    }
+    G_District_SetRules(PyObject_IsTrue(on));
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_district_rules(PyObject *self)
+{
+    if(G_District_GetRules())
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+
+static PyObject *PyPf_district_claim_at(PyObject *self, PyObject *args)
+{
+    vec2_t pos;
+    int faction;
+    if(!PyArg_ParseTuple(args, "(ff)i", &pos.x, &pos.z, &faction)) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be an (X, Z) tuple and a faction ID.");
+        return NULL;
+    }
+    /* A view holds the standing districts only, which is what it answers with */
+    const struct script_view *view;
+    if(S_View_Read(&view) < 0)
+        return NULL;
+    if(view) {
+        float cost;
+        return PyInt_FromLong(G_ScriptView_DistrictAt(view, faction, false, pos, &cost));
+    }
+    G_District_Update();
+    return PyInt_FromLong(G_District_ClaimAt(faction, pos));
+}
+
 static PyObject *PyPf_district_at(PyObject *self, PyObject *args, PyObject *kwargs)
 {
     static char *kwlist[] = {"pos", "faction_id", "water", NULL};
@@ -7250,7 +7306,7 @@ static PyObject *PyPf_district_at(PyObject *self, PyObject *args, PyObject *kwar
         G_District_Update();
         id = G_District_At(faction, water, pos, &cost);
     }
-    return Py_BuildValue("(ifO)", id, cost, cost <= G_DISTRICT_TERRITORY_COST && id ? Py_True : Py_False);
+    return Py_BuildValue("(ifO)", id, cost, id ? Py_True : Py_False);
 }
 
 static PyObject *PyPf_show_districts(PyObject *self, PyObject *args)
@@ -7451,12 +7507,14 @@ static PyObject *PyPf_set_district_preview(PyObject *self, PyObject *args)
 {
     int faction;
     PyObject *posobj;
-    if(!PyArg_ParseTuple(args, "iO", &faction, &posobj)) {
-        PyErr_SetString(PyExc_TypeError, "Arguments must be a faction ID and an (X, Z) tuple or None.");
+    float reach = 0.0f;
+    if(!PyArg_ParseTuple(args, "iO|f", &faction, &posobj, &reach)) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be a faction ID, an (X, Z) tuple or None, and "
+            "optionally a reach.");
         return NULL;
     }
     if(posobj == Py_None) {
-        G_District_SetPreview(false, faction, (vec2_t){0});
+        G_District_SetPreview(false, faction, (vec2_t){0}, 0.0f);
         return PyInt_FromLong(0);
     }
     vec2_t pos;
@@ -7464,7 +7522,7 @@ static PyObject *PyPf_set_district_preview(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "The position must be an (X, Z) tuple.");
         return NULL;
     }
-    return PyInt_FromLong(G_District_SetPreview(true, faction, pos));
+    return PyInt_FromLong(G_District_SetPreview(true, faction, pos, reach));
 }
 
 static PyObject *PyPf_show_console(PyObject *self)

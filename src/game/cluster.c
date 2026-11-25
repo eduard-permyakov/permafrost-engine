@@ -64,6 +64,7 @@
 
 #define ARR_SIZE(a)      (sizeof(a)/sizeof((a)[0]))
 #define MIN(a, b)        ((a) < (b) ? (a) : (b))
+#define MAX(a, b)        ((a) > (b) ? (a) : (b))
 #define CLUSTER_TYPE_LEN (64)
 #define ICON_SIZE        (24)
 #define DIAMOND_SIZE     (16)
@@ -82,6 +83,8 @@
 struct cluster_type{
     char  name[CLUSTER_TYPE_LEN];
     float radius;
+    /* How far by path a hub's district reaches, 0 for a building that founds none */
+    float reach;
 };
 
 struct cluster{
@@ -295,6 +298,8 @@ static int unpend(uint32_t uid)
     if(cl) {
         remove_from(&cl->pending, uid);
     }
+    /* A site's promise is land held for it */
+    E_Global_Notify(EVENT_CLUSTER_CHANGED, (void*)(uintptr_t)id, ES_ENGINE);
     return id;
 }
 
@@ -344,6 +349,7 @@ static void pend(uint32_t uid)
     if(status != -1) {
         kh_value(s_pending_of, k) = best;
     }
+    E_Global_Notify(EVENT_CLUSTER_CHANGED, (void*)(uintptr_t)best, ES_ENGINE);
 }
 
 /* Joins the cluster promised the building when it was marked, else the one
@@ -647,6 +653,9 @@ void G_Cluster_SetType(uint32_t uid, const char *type, float radius)
     if(status == -1)
         return;
     struct cluster_type *ct = &kh_value(s_types, k);
+    if(status != 0) {
+        ct->reach = 0.0f;
+    }
     pf_strlcpy(ct->name, type, sizeof(ct->name));
     ct->radius = radius;
 
@@ -682,6 +691,56 @@ uint32_t G_Cluster_Anchor(int cluster_id)
     if(!cl)
         return NULL_UID;
     return cl->anchor;
+}
+
+void G_Cluster_SetReach(uint32_t uid, float reach)
+{
+    khiter_t k = kh_get(type, s_types, uid);
+    if(k == kh_end(s_types))
+        return;
+    kh_value(s_types, k).reach = reach;
+}
+
+float G_Cluster_ReachOf(uint32_t uid)
+{
+    khiter_t k = kh_get(type, s_types, uid);
+    return (k == kh_end(s_types)) ? 0.0f : kh_value(s_types, k).reach;
+}
+
+float G_Cluster_Reach(int cluster_id)
+{
+    struct cluster *cl = cluster_get(cluster_id);
+    if(!cl)
+        return 0.0f;
+    float ret = 0.0f;
+    const vec_entity_t *from = vec_size(&cl->members) ? &cl->members : &cl->pending;
+    for(int i = 0; i < vec_size(from); i++) {
+        ret = MAX(ret, G_Cluster_ReachOf(vec_AT(from, i)));
+    }
+    return ret;
+}
+
+size_t G_Cluster_GetAllWithPending(size_t maxout, int out[])
+{
+    size_t ret = 0;
+    for(khiter_t k = kh_begin(s_clusters); k != kh_end(s_clusters) && ret < maxout; k++) {
+        if(!kh_exist(s_clusters, k))
+            continue;
+        out[ret++] = kh_key(s_clusters, k);
+    }
+    return ret;
+}
+
+size_t G_Cluster_Pending(int cluster_id, size_t maxout, uint32_t out[])
+{
+    struct cluster *cl = cluster_get(cluster_id);
+    if(!cl)
+        return 0;
+    size_t ret = 0;
+    for(int i = 0; i < vec_size(&cl->pending) && ret < maxout; i++) {
+        out[ret++] = vec_AT(&cl->pending, i);
+    }
+    return ret;
 }
 
 size_t G_Cluster_Members(int cluster_id, size_t maxout, uint32_t out[])
@@ -879,6 +938,12 @@ bool G_Cluster_SaveState(struct SDL_RWops *stream)
             .val.as_float = ct.radius
         };
         CHK_TRUE_RET(Attr_Write(stream, &radius, "radius"));
+
+        struct attr reach = (struct attr){
+            .type = TYPE_FLOAT,
+            .val.as_float = ct.reach
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &reach, "reach"));
     });
 
     struct attr num_clusters = (struct attr){
@@ -975,6 +1040,13 @@ bool G_Cluster_LoadState(struct SDL_RWops *stream)
         CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
         CHK_TRUE_RET(attr.type == TYPE_FLOAT);
         ct.radius = attr.val.as_float;
+
+        ct.reach = 0.0f;
+        if(Attr_NextKeyIs(stream, "reach")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_FLOAT);
+            ct.reach = attr.val.as_float;
+        }
 
         int status;
         khiter_t k = kh_put(type, s_types, uid, &status);

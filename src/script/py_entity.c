@@ -134,11 +134,12 @@ static PyObject *PyEntity_remove_tag(PyEntityObject *self, PyObject *args);
 static PyObject *PyEntity_is_garrisoned(PyEntityObject *self);
 static PyObject *PyEntity_set_icons(PyEntityObject *self, PyObject *value);
 static PyObject *PyEntity_set_cluster_type(PyEntityObject *self, PyObject *args);
+static PyObject *PyEntity_set_district_reach(PyEntityObject *self, PyObject *args);
+static PyObject *PyEntity_get_district_reach(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_set_provision(PyEntityObject *self, PyObject *args);
 static PyObject *PyEntity_replenish(PyEntityObject *self);
-static PyObject *PyEntity_feed(PyEntityObject *self, PyObject *args, PyObject *kwargs);
-static PyObject *PyEntity_set_provider(PyEntityObject *self, PyObject *args);
-static PyObject *PyEntity_get_provider(PyEntityObject *self, void *closure);
+static PyObject *PyEntity_set_serve_radius(PyEntityObject *self, PyObject *args);
+static PyObject *PyEntity_get_serve_radius(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_provision_tier(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_provision_timer_ms(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_provision_fetching(PyEntityObject *self, void *closure);
@@ -261,6 +262,10 @@ static PyMethodDef PyEntity_methods[] = {
     (PyCFunction)PyEntity_set_ammo, METH_VARARGS,
     "Sets the shots the unit has left; a negative number makes them unlimited."},
 
+    {"set_district_reach",
+    (PyCFunction)PyEntity_set_district_reach, METH_VARARGS,
+    "Takes a path cost: how far the district of this hub reaches. Set after its cluster type."},
+
     {"set_cluster_type", 
     (PyCFunction)PyEntity_set_cluster_type, METH_VARARGS,
     "Takes a type name and a link radius. Once completed, the building joins the oldest cluster of "
@@ -329,6 +334,10 @@ static PyGetSetDef PyEntity_getset[] = {
     {"auto_resupply",
     (getter)PyEntity_get_auto_resupply, (setter)PyEntity_set_auto_resupply,
     "Whether the unit goes to fill its quiver by itself when it runs low.",
+    NULL},
+    {"district_reach",
+    (getter)PyEntity_get_district_reach, NULL,
+    "How far by path the district of this hub reaches, or 0.",
     NULL},
     {"cluster_id",
     (getter)PyEntity_get_cluster_id, NULL,
@@ -2888,6 +2897,24 @@ static PyObject *PyEntity_set_cluster_type(PyEntityObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+static PyObject *PyEntity_set_district_reach(PyEntityObject *self, PyObject *args)
+{
+    float reach;
+    if(!PyArg_ParseTuple(args, "f", &reach)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a path cost.");
+        return NULL;
+    }
+    if(G_FlagsGet(self->ent) & ENTITY_FLAG_ZOMBIE)
+        Py_RETURN_NONE;
+    G_Cluster_SetReach(self->ent, reach);
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyEntity_get_district_reach(PyEntityObject *self, void *closure)
+{
+    return PyFloat_FromDouble(G_Cluster_ReachOf(self->ent));
+}
+
 static PyObject *PyEntity_get_cluster_id(PyEntityObject *self, void *closure)
 {
     return PyInt_FromLong(G_Cluster_Of(self->ent));
@@ -4447,6 +4474,11 @@ static PyObject *PyBuildableEntity_mark(PyBuildableEntityObject *self)
         return NULL;
     }
 
+    if(!G_District_AllowsBuilding(self->super.ent)) {
+        PyErr_SetString(PyExc_RuntimeError, "Unable to mark building. A hub must stand outside every district, "
+            "and any other building in one of its faction's.");
+        return NULL;
+    }
     if(!G_Building_Mark(self->super.ent)) {
         PyErr_SetString(PyExc_RuntimeError, "Unable to mark building. It must be in the PLACEMENT state.");
         return NULL;

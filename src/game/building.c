@@ -1020,7 +1020,7 @@ bool G_Building_Unobstructed(uint32_t uid)
 
 bool G_Building_Placeable(uint32_t uid)
 {
-    return building_buildable(uid, G_GetFactionID(uid), true);
+    return building_buildable(uid, G_GetFactionID(uid), true) && G_District_AllowsBuilding(uid);
 }
 
 bool G_Building_Foundable(uint32_t uid)

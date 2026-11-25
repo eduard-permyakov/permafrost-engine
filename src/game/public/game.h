@@ -345,6 +345,16 @@ struct kh_footprint_s *G_Cluster_CopyFootprintsInto(struct kh_footprint_s *dst);
 uint32_t              G_Cluster_NearestMember(int cluster_id, vec2_t pos);
 void                  G_Cluster_SetIcon(const char *path);
 size_t                G_Cluster_GetAll(size_t maxout, int out[]);
+/* Every cluster, those of sites alone among them 
+ */
+size_t                G_Cluster_GetAllWithPending(size_t maxout, int out[]);
+size_t                G_Cluster_Pending(int cluster_id, size_t maxout, uint32_t out[]);
+/* How far by path the district of a hub reaches; a cluster's is its members' farthest, or with
+ * none standing its sites' 
+ */
+void                  G_Cluster_SetReach(uint32_t uid, float reach);
+float                 G_Cluster_ReachOf(uint32_t uid);
+float                 G_Cluster_Reach(int cluster_id);
 const char           *G_Cluster_Type(int cluster_id);
 int                   G_Cluster_Faction(int cluster_id);
 
@@ -362,10 +372,10 @@ bool                  G_Cluster_TypeOf(uint32_t uid, char *out_type, size_t len,
 /* GAME DISTRICTS                                                            */
 /*###########################################################################*/
 
-/* Every cell of the map belongs, for each faction, to the hub cluster nearest
- * by path; within this cost of it, the cell is the hub's own territory. 
+/* A cell of the map belongs, for each faction, to the hub cluster that reaches it by path with the
+ * least share of its own reach spent, and to none past a whole reach; a building, to the district
+ * of the land it stands on. 
  */
-#define G_DISTRICT_TERRITORY_COST (480.0f)
 
 int                   G_District_At(int faction, bool water, vec2_t pos, float *out_cost);
 /* A copy of the districts for the script thread, refreshed on the main thread
@@ -381,11 +391,19 @@ int                   G_District_Of(uint32_t uid);
 /* The district whose hub the building is one of the buildings of, or 0 
  */
 int                   G_District_HubOf(uint32_t building);
+/* Whether the position lies in one of the faction's districts 
+ */
 bool                  G_District_InTerritory(int faction, bool water, vec2_t pos);
 
 /* A node on the water counts for the land at its edge 
  */
 int                   G_District_OfNode(int faction, uint32_t node, float *out_cost);
+
+/* The district of the cell of the faction's land nearest the position for which 'pred' holds,
+ * and that cell's centre; 0 for none 
+ */
+int                   G_District_NearestCell(int faction, vec2_t pos, bool (*pred)(int district, void *arg),
+                                             void *arg, vec2_t *out_pos);
 void                  G_District_Update(void);
 void                  G_District_SetShow(bool on);
 bool                  G_District_GetShow(void);
@@ -405,9 +423,19 @@ bool                  G_District_LensShown(void);
 void                  G_District_SetFocus(int district);
 int                   G_District_GetFocus(void);
 
-/* Shows the cells a hub placed at 'pos' would take over; returns how many 
+/* Shows the cells a hub of the given reach placed at 'pos' would take over; returns how many 
  */
-int                   G_District_SetPreview(bool on, int faction, vec2_t pos);
+int                   G_District_SetPreview(bool on, int faction, vec2_t pos, float reach);
+
+/* With the rules on, a hub may only be placed outside every faction's land, its hubs' and those
+ * being built's, and any other building only in its own faction's 
+ */
+void                  G_District_SetRules(bool on);
+bool                  G_District_GetRules(void);
+bool                  G_District_AllowsBuilding(uint32_t uid);
+/* The district, standing or being built, that holds the position for the faction 
+ */
+int                   G_District_ClaimAt(int faction, vec2_t pos);
 
 /*###########################################################################*/
 /* GAME PROVISIONS                                                           */
