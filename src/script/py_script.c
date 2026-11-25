@@ -415,6 +415,7 @@ static PyObject *PyPf_set_duty_by(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_group_ui_style(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_group_ui_font_color(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_group_ui_bonus_color(PyObject *self, PyObject *args);
+static PyObject *PyPf_set_group_banner_goods(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_group_highlight(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_clear_group_highlight(PyObject *self);
 static PyObject *PyPf_group_for_ent(PyObject *self, PyObject *args);
@@ -1745,6 +1746,12 @@ static PyMethodDef pf_module_methods[] = {
     {"set_group_ui_bonus_color",
     (PyCFunction)PyPf_set_group_ui_bonus_color, METH_VARARGS,
     "Set the color of the group bonus labels on the group banner to an (R, G, B, A) color."},
+
+    {"set_group_banner_goods",
+    (PyCFunction)PyPf_set_group_banner_goods, METH_VARARGS,
+    "Takes a list of (resource name, icon path) pairs, at most 4: a group's banner shows the stock of "
+    "each that the group's storage sites hold, while one of them has room for it and one of its members "
+    "eats or shoots it."},
 
     {"set_group_highlight",
     (PyCFunction)PyPf_set_group_highlight, METH_VARARGS | METH_KEYWORDS,
@@ -6380,6 +6387,30 @@ static PyObject *PyPf_set_group_ui_bonus_color(PyObject *self, PyObject *args)
 
     struct nk_color clr = (struct nk_color){r, g, b, a};
     G_Group_SetBonusColor(&clr);
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_set_group_banner_goods(PyObject *self, PyObject *args)
+{
+    PyObject *list;
+    if(!PyArg_ParseTuple(args, "O", &list) || !PyList_Check(list)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a list of (resource name, icon path) pairs.");
+        return NULL;
+    }
+    const char *goods[4], *icons[4];
+    size_t n = PyList_Size(list);
+    if(n > ARR_SIZE(goods)) {
+        PyErr_SetString(PyExc_ValueError, "Expecting at most 4 pairs.");
+        return NULL;
+    }
+    for(int i = 0; i < n; i++) {
+        PyObject *item = PyList_GetItem(list, i);
+        if(!PyTuple_Check(item) || !PyArg_ParseTuple(item, "ss", &goods[i], &icons[i])) {
+            PyErr_SetString(PyExc_TypeError, "Every member must be a (resource name, icon path) pair.");
+            return NULL;
+        }
+    }
+    G_Group_SetBannerGoods(n, goods, icons);
     Py_RETURN_NONE;
 }
 

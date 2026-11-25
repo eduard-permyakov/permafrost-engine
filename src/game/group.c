@@ -80,6 +80,11 @@
 #define BONUS_ROW_HEIGHT    (13)
 #define BONUS_ICON_WIDTH    BONUS_ROW_HEIGHT
 #define BONUS_TEXT_WIDTH    (23)
+/* The goods whose stock among a group's stores its banner shows */
+#define MAX_BANNER_GOODS    (4)
+#define GOOD_LEN            (32)
+/* Room a label takes beyond its text, so that the text is never clipped */
+#define STOCK_TEXT_PAD      (4)
 
 #define CHK_TRUE_RET(_pred)             \
     do{                                 \
@@ -120,6 +125,10 @@ static struct nk_style_item s_bg_style;
 static struct nk_color      s_font_clr;
 static struct nk_color      s_bonus_clr;
 static bool                 s_ui_style_set = false;
+
+static size_t               s_nbanner_goods;
+static char                 s_banner_goods[MAX_BANNER_GOODS][GOOD_LEN];
+static char                 s_banner_icons[MAX_BANNER_GOODS][256];
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -233,6 +242,33 @@ static vec2_t group_screen_pos(vec3_t ws_pos, int screenw, int screenh)
     return (vec2_t){screen_x, screen_y};
 }
 
+/* The group's stock of each banner good that one of its stores holds room for and one of
+ * its members lives on or shoots; returns how many there are */
+static int group_stocks(const vec_entity_t *members, int out_goods[], int out_amounts[])
+{
+    int ret = 0;
+    for(int g = 0; g < s_nbanner_goods; g++) {
+        bool stored = false, used = false;
+        int total = 0;
+        for(int i = 0; i < vec_size(members); i++) {
+            uint32_t uid = vec_AT(members, i);
+            if((G_FlagsGet(uid) & ENTITY_FLAG_STORAGE_SITE)
+            && G_StorageSite_GetCapacity(uid, s_banner_goods[g]) > 0) {
+                stored = true;
+                total += G_StorageSite_GetCurr(uid, s_banner_goods[g]);
+            }else if(G_Provision_Uses(uid, s_banner_goods[g])) {
+                used = true;
+            }
+        }
+        if(!stored || !used)
+            continue;
+        out_goods[ret] = g;
+        out_amounts[ret] = total;
+        ret++;
+    }
+    return ret;
+}
+
 static int group_at_position(int mouse_x, int mouse_y)
 {
     int w, h;
@@ -312,11 +348,13 @@ static void on_update_ui(void *user, void *event)
 
         struct group_bonus_desc bonuses[MAX_BANNER_BONUSES];
         int nbonuses = G_Group_GetBonuses(gid, bonuses, ARR_SIZE(bonuses));
+        int stock_goods[MAX_BANNER_GOODS], stocks[MAX_BANNER_GOODS];
+        int nstocks = group_stocks(&members, stock_goods, stocks);
 
         /* The cloth only has room for the count, so it lengthens to carry the
-         * bonuses rather than the labels spilling off it.
+         * bonuses and stocks rather than the labels spilling off it.
          */
-        const int height = UI_HEIGHT + nbonuses * BONUS_ROW_HEIGHT;
+        const int height = UI_HEIGHT + (nbonuses + nstocks) * BONUS_ROW_HEIGHT;
         const vec2_t pos = (vec2_t){ss_pos.x - UI_WIDTH/2, ss_pos.y - height/2};
         const int flags = NK_WINDOW_NOT_INTERACTIVE | NK_WINDOW_BACKGROUND
                         | NK_WINDOW_NO_SCROLLBAR;
@@ -340,7 +378,7 @@ static void on_update_ui(void *user, void *event)
             nk_layout_row_dynamic(ctx, 24, 1);
             nk_label_colored(ctx, count, NK_TEXT_CENTERED, s_font_clr);
 
-            if(nbonuses > 0) {
+            if(nbonuses + nstocks > 0) {
                 /* Zero spacing so the indent below actually centres the pair. */
                 nk_style_push_vec2(ctx, &ctx->style.window.spacing, nk_vec2(0.0f, 2.0f));
                 const char *font = UI_GetActiveFont();
@@ -371,6 +409,26 @@ static void on_update_ui(void *user, void *event)
                         nk_label_colored(ctx, amount, NK_TEXT_ALIGN_LEFT | NK_TEXT_ALIGN_MIDDLE,
                             s_bonus_clr);
                     }
+                    nk_layout_row_end(ctx);
+                }
+
+                for(int i = 0; i < nstocks; i++) {
+
+                    char amount[16];
+                    pf_snprintf(amount, sizeof(amount), "%d", stocks[i]);
+                    /* The icon and its stock together centred under the count */
+                    const struct nk_user_font *ufont = ctx->style.font;
+                    const int text_width = (int)ceilf(ufont->width(ufont->userdata, ufont->height,
+                        amount, strlen(amount))) + STOCK_TEXT_PAD;
+                    const int indent = MAX((UI_WIDTH - BONUS_ICON_WIDTH - text_width) / 2, 0);
+
+                    nk_layout_row_begin(ctx, NK_STATIC, BONUS_ROW_HEIGHT, 3);
+                    nk_layout_row_push(ctx, indent);
+                    nk_label_colored(ctx, "", NK_TEXT_ALIGN_LEFT, s_bonus_clr);
+                    nk_layout_row_push(ctx, BONUS_ICON_WIDTH);
+                    nk_image_texpath(ctx, s_banner_icons[stock_goods[i]]);
+                    nk_layout_row_push(ctx, text_width);
+                    nk_label_colored(ctx, amount, NK_TEXT_ALIGN_LEFT | NK_TEXT_ALIGN_MIDDLE, s_bonus_clr);
                     nk_layout_row_end(ctx);
                 }
 
@@ -722,6 +780,18 @@ void G_Group_SetFontColor(const struct nk_color *clr)
 void G_Group_SetBonusColor(const struct nk_color *clr)
 {
     s_bonus_clr = *clr;
+}
+
+bool G_Group_SetBannerGoods(size_t ngoods, const char *goods[], const char *icons[])
+{
+    if(ngoods > MAX_BANNER_GOODS)
+        return false;
+    for(int i = 0; i < ngoods; i++) {
+        pf_strlcpy(s_banner_goods[i], goods[i], sizeof(s_banner_goods[i]));
+        pf_strlcpy(s_banner_icons[i], icons[i], sizeof(s_banner_icons[i]));
+    }
+    s_nbanner_goods = ngoods;
+    return true;
 }
 
 bool G_Group_MouseOverUI(int mouse_x, int mouse_y)

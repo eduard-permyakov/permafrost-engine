@@ -530,6 +530,10 @@ const vec_entity_t   *G_Group_Members(int group_id);
 void                  G_Group_SetBackgroundStyle(const struct nk_style_item *style);
 void                  G_Group_SetFontColor(const struct nk_color *clr);
 void                  G_Group_SetBonusColor(const struct nk_color *clr);
+/* Under its bonuses a group's banner shows, for each good, the stock of it the group's stores
+ * hold, while one of them has room for it and one of its members lives on or shoots it 
+ */
+bool                  G_Group_SetBannerGoods(size_t ngoods, const char *goods[], const char *icons[]);
 bool                  G_Group_MouseOverUI(int mouse_x, int mouse_y);
 
 
