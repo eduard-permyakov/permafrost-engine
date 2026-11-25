@@ -55,6 +55,10 @@ bool G_Garrison_InTargetMode(void);
 void G_Garrison_Stop(uint32_t uid);
 void G_Garrison_GetUnits(uint32_t uid, vec_entity_t *out);
 void G_Garrison_GetDefenders(uint32_t uid, vec_entity_t *out);
+/* The defenders of a fallen building come out onto the nearest free tiles about it, on the land
+ * they went in from; those there is no room for are written to 'out_left' 
+ */
+void G_Garrison_SpillDefenders(uint32_t garrisonable, vec_entity_t *out_left);
 bool G_Garrison_EjectIngredients(uint32_t garrisonable);
 void G_Garrison_ClearGarrison(uint32_t uid);
 bool G_Garrison_SaveState(struct SDL_RWops *stream);

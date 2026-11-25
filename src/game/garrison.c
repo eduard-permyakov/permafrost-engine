@@ -82,6 +82,9 @@
 #define COUNT_UI_H              (32)
 #define COUNT_UI_DROP           (20)
 #define EPSILON                 (1.0f/1024)
+/* The defenders of a fallen building come out this far beyond its edge at most */
+#define SPILL_REACH             (80.0f)
+#define MAX_SPILL_TILES         (256)
 
 #define CHK_TRUE_RET(_pred)             \
     do{                                 \
@@ -1144,6 +1147,69 @@ bool G_Garrison_Evict(uint32_t garrisonable, uint32_t unit, vec2_t target)
     Move_SetDest(unit, target, false);
 
     return true;
+}
+
+void G_Garrison_SpillDefenders(uint32_t garrisonable, vec_entity_t *out_left)
+{
+    struct garrisonable_state *gbs = gb_state_get(garrisonable);
+    if(!gbs)
+        return;
+    vec_entity_t defenders;
+    vec_entity_init(&defenders);
+    get_units(garrisonable, false, &defenders);
+
+    vec2_t centre = G_Pos_GetXZ(garrisonable);
+    float reach = G_GetSelectionRadius(garrisonable) + SPILL_REACH;
+    vec2_t taken[MAX_SPILL_TILES];
+    int ntaken = 0;
+
+    for(int i = 0; i < vec_size(&defenders); i++) {
+
+        uint32_t unit = vec_AT(&defenders, i);
+        struct garrison_state *gus = gu_state_get(unit);
+        /* From where it went in, so that it comes out on the land it came from */
+        vec2_t from = (gus && gus->has_entered_from) ? gus->entered_from : centre;
+        vec2_t tiles[MAX_SPILL_TILES];
+        int ntiles = M_NavClosestConnectedPathableTiles(s_map, Entity_NavLayer(unit), from, tiles,
+            MAX_SPILL_TILES, reach + (gus && gus->has_entered_from ? reach : 0.0f));
+
+        int pick = -1;
+        float best = INFINITY;
+        for(int j = 0; j < ntiles; j++) {
+            bool used = false;
+            for(int t = 0; t < ntaken && !used; t++) {
+                used = (fabsf(taken[t].x - tiles[j].x) < EPSILON && fabsf(taken[t].z - tiles[j].z) < EPSILON);
+            }
+            if(used)
+                continue;
+            vec2_t delta;
+            PFM_Vec2_Sub(&tiles[j], &centre, &delta);
+            float dist = PFM_Vec2_Len(&delta);
+            if(dist > reach || dist >= best)
+                continue;
+            best = dist;
+            pick = j;
+        }
+        if(pick < 0 || ntaken == MAX_SPILL_TILES) {
+            vec_entity_push(out_left, unit);
+            continue;
+        }
+        taken[ntaken++] = tiles[pick];
+
+        int idx = vec_entity_indexof(&gbs->garrisoned, unit, compare_uids);
+        if(idx >= 0) {
+            vec_entity_del(&gbs->garrisoned, idx);
+        }
+        if(gus) {
+            gbs->current -= gus->capacity_consumed;
+            gus->state = STATE_NOT_GARRISONED;
+        }
+        G_FlagsSet(unit, G_FlagsGet(unit) & ~ENTITY_FLAG_GARRISONED);
+        vec3_t pos = (vec3_t){tiles[pick].x, M_HeightAtPoint(s_map, tiles[pick]), tiles[pick].z};
+        G_Pos_Ungarrison(unit, pos);
+        Move_BlockAt(unit, pos);
+    }
+    vec_entity_destroy(&defenders);
 }
 
 bool G_Garrison_EvictAll(uint32_t garrisonable, vec2_t target)

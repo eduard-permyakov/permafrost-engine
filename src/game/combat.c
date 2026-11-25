@@ -1180,14 +1180,19 @@ static void entity_die(uint32_t uid)
         G_StorageSite_OnDeath(uid);
     }
 
-    /* The units defending a 'dead' entity die also, while the ones it 
-     * held as ingredients walk out of it.
+    /* The units defending a fallen building come out about it while there is
+     * room, and those it held as ingredients walk out of it; the ones aboard a
+     * transport go down with it.
      */
     if(flags & ENTITY_FLAG_GARRISONABLE) {
         G_Garrison_EjectIngredients(uid);
         vec_entity_t garrisoned;
         vec_entity_init(&garrisoned);
-        G_Garrison_GetDefenders(uid, &garrisoned);
+        if(flags & ENTITY_FLAG_MOVABLE) {
+            G_Garrison_GetDefenders(uid, &garrisoned);
+        }else{
+            G_Garrison_SpillDefenders(uid, &garrisoned);
+        }
         for(int i = 0; i < vec_size(&garrisoned); i++) {
             uint32_t unit = vec_AT(&garrisoned, i);
             E_Global_Notify(EVENT_ENTITY_DIED, (void*)((uintptr_t)unit), ES_ENGINE);
@@ -2484,8 +2489,9 @@ static void entity_compute_update(uint32_t uid, struct combat_work_out *out)
             break;
         }
 
-        /* Perform combat simulation between entities with targets within range */
-        if(flags & ENTITY_FLAG_ANIMATED) {
+        /* Perform combat simulation between entities with targets within range. A
+         * building's animation is no attack of its own: it shoots on the clock */
+        if((flags & ENTITY_FLAG_ANIMATED) && !(flags & ENTITY_FLAG_BUILDING)) {
             curr->state = STATE_ATTACK_ANIM_PLAYING;
             out->action = COMBAT_ACTION_ANIMATED_ATTACK;
             out->action_args[0] = (struct attr){
