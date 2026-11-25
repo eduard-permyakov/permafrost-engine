@@ -126,6 +126,9 @@ struct provision{
      * starving, it waits for it rather than walk off to eat
      */
     uint32_t provider;
+    /* Within its realm's territory it is fed from its district's stores where
+     * it stands, as a garrison is, rather than walk to one */
+    bool     billet;
 };
 
 KHASH_MAP_INIT_INT(prov, struct provision)
@@ -163,6 +166,7 @@ static bool at_store(uint32_t uid, uint32_t site, int tries);
 static bool free_to_fetch(uint32_t uid);
 static bool awaits_provider(const struct provision *p);
 static uint32_t nearest_food(uint32_t uid, const struct provision *p);
+static bool billet_meal(uint32_t uid, struct provision *p);
 static void on_arrive_quiver(void *user, void *event);
 static void on_ordered_quiver(void *user, void *event);
 
@@ -280,6 +284,64 @@ static uint32_t nearest_food(uint32_t uid, const struct provision *p)
         .eater = uid
     };
     return G_StorageSite_NearestWithPred(G_Pos_GetXZ(uid), has_food, &arg, 0.0f);
+}
+
+struct billet_search{
+    int         faction;
+    const char *good;
+    int         district;
+};
+
+static bool has_billet_food(uint32_t site, void *arg)
+{
+    struct billet_search *bs = arg;
+    if(!(G_FlagsGet(site) & ENTITY_FLAG_STORAGE_SITE))
+        return false;
+    if(G_EntityIsZombie(site) || G_GetFactionID(site) != bs->faction)
+        return false;
+    if(G_StorageSite_GetUseAlt(site))
+        return false;
+    if(G_StorageSite_GetCurr(site, bs->good) <= 0)
+        return false;
+    if(bs->district && G_District_Of(site) != bs->district)
+        return false;
+    return G_District_InTerritory(bs->faction, false, G_Pos_GetXZ(site));
+}
+
+/* A billeted unit in its realm's territory eats from the nearest store of its
+ * district with food, or failing that of any district, without going there */
+static bool billet_meal(uint32_t uid, struct provision *p)
+{
+    if(!p->billet || !p->automatic)
+        return false;
+    if(G_FlagsGet(uid) & ENTITY_FLAG_WATER)
+        return false;
+    int faction = G_GetFactionID(uid);
+    vec2_t pos = G_Pos_GetXZ(uid);
+    if(!G_District_InTerritory(faction, false, pos))
+        return false;
+    struct billet_search arg = (struct billet_search){
+        .faction = faction,
+        .good = p->good,
+        .district = G_District_At(faction, false, pos, NULL)
+    };
+    uint32_t site = G_StorageSite_NearestWithPred(pos, has_billet_food, &arg, 0.0f);
+    if(site == NULL_UID) {
+        arg.district = 0;
+        site = G_StorageSite_NearestWithPred(pos, has_billet_food, &arg, 0.0f);
+    }
+    if(site == NULL_UID)
+        return false;
+    eat(uid, p, site);
+    p->no_food = false;
+    if(p->fetching != NULL_UID) {
+        E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive);
+        p->fetching = NULL_UID;
+        if(p->go_back && G_Duty_Kind(uid) == DUTY_NONE) {
+            Move_SetDest(uid, p->post, true);
+        }
+    }
+    return true;
 }
 
 static bool fetch(uint32_t uid, struct provision *p)
@@ -454,6 +516,15 @@ static void update(uint32_t uid, struct provision *p)
     }
     if(p->tier == PROVISION_HUNGRY && s_now_ms - p->tier_since_ms >= p->starve_after_ms) {
         set_tier(uid, p, PROVISION_STARVING);
+    }
+    /* One billeted is fed ahead, so that it is never hungry while its district has food */
+    if(p->billet && p->meals == 0 && s_now_ms >= p->retry_ms
+    && (p->tier != PROVISION_FED || s_now_ms + ahead_ms(p, EAT_AHEAD_SHARE) >= p->next_due_ms)) {
+        if(billet_meal(uid, p))
+            return;
+        /* A hungry one goes to eat as any other */
+        if(p->tier == PROVISION_FED)
+            p->retry_ms = s_now_ms + FETCH_RETRY_MS;
     }
     /* One jostled at the store gets no second arrival, and one kept moving in
      * the crowd about it none at all */
@@ -909,6 +980,20 @@ uint32_t G_Provision_GetProvider(uint32_t uid)
     return p ? p->provider : NULL_UID;
 }
 
+void G_Provision_SetBillet(uint32_t uid, bool on)
+{
+    struct provision *p = prov_get(uid);
+    if(p) {
+        p->billet = on;
+    }
+}
+
+bool G_Provision_GetBillet(uint32_t uid)
+{
+    struct provision *p = prov_get(uid);
+    return p && p->billet;
+}
+
 bool G_Provision_EatFirst(uint32_t uid, uint32_t target)
 {
     struct provision *p = prov_get(uid);
@@ -1053,6 +1138,27 @@ bool G_Provision_SaveState(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "provider"));
         }
     });
+
+    int nbillets = 0;
+    kh_foreach(s_table, uid, p, {
+        nbillets += p.billet;
+    });
+    struct attr num_billets = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = nbillets
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_billets, "num_billets"));
+
+    kh_foreach(s_table, uid, p, {
+
+        if(!p.billet)
+            continue;
+        struct attr billet = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = uid
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &billet, "billet"));
+    });
     return true;
 }
 
@@ -1143,6 +1249,23 @@ bool G_Provision_LoadState(struct SDL_RWops *stream)
         struct provision *p = prov_get(a[0].val.as_int);
         if(p) {
             p->provider = a[1].val.as_int;
+        }
+    }
+
+    /* Saves from before units were billeted have none */
+    if(!Attr_NextKeyIs(stream, "num_billets"))
+        return true;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const size_t num_billets = attr.val.as_int;
+
+    for(int i = 0; i < num_billets; i++) {
+
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        struct provision *p = prov_get(attr.val.as_int);
+        if(p) {
+            p->billet = true;
         }
     }
     return true;

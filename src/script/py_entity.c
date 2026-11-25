@@ -143,6 +143,8 @@ static PyObject *PyEntity_get_provision_tier(PyEntityObject *self, void *closure
 static PyObject *PyEntity_get_provision_timer_ms(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_provision_fetching(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_auto_replenish(PyEntityObject *self, void *closure);
+static PyObject *PyEntity_get_billeted(PyEntityObject *self, void *closure);
+static int       PyEntity_set_billeted(PyEntityObject *self, PyObject *value, void *closure);
 static int       PyEntity_set_auto_replenish(PyEntityObject *self, PyObject *value, void *closure);
 static PyObject *PyEntity_set_quiver(PyEntityObject *self, PyObject *args);
 static PyObject *PyEntity_resupply(PyEntityObject *self);
@@ -310,6 +312,11 @@ static PyGetSetDef PyEntity_getset[] = {
     {"auto_replenish",
     (getter)PyEntity_get_auto_replenish, (setter)PyEntity_set_auto_replenish,
     "Whether the unit goes for food by itself as soon as it is hungry.",
+    NULL},
+    {"billeted",
+    (getter)PyEntity_get_billeted, (setter)PyEntity_set_billeted,
+    "Whether the unit, standing in its realm's territory, is fed from its district's stores where "
+    "it stands rather than walk to one.",
     NULL},
     {"ammo",
     (getter)PyEntity_get_ammo, NULL,
@@ -2791,6 +2798,19 @@ static PyObject *PyEntity_get_auto_replenish(PyEntityObject *self, void *closure
 static int PyEntity_set_auto_replenish(PyEntityObject *self, PyObject *value, void *closure)
 {
     G_Provision_SetAutomatic(self->ent, PyObject_IsTrue(value));
+    return 0;
+}
+
+static PyObject *PyEntity_get_billeted(PyEntityObject *self, void *closure)
+{
+    if(G_Provision_GetBillet(self->ent))
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+
+static int PyEntity_set_billeted(PyEntityObject *self, PyObject *value, void *closure)
+{
+    G_Provision_SetBillet(self->ent, PyObject_IsTrue(value));
     return 0;
 }
 
