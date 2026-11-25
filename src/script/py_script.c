@@ -373,7 +373,6 @@ static PyObject *PyPf_set_district_preview(PyObject *self, PyObject *args);
 static PyObject *PyPf_cluster_preview_join(PyObject *self, PyObject *args);
 static PyObject *PyPf_provision_counts(PyObject *self, PyObject *args);
 static PyObject *PyPf_provision_demand(PyObject *self, PyObject *args);
-static PyObject *PyPf_set_provision_substitutes(PyObject *self, PyObject *args);
 static PyObject *PyPf_resource_balance(PyObject *self, PyObject *args);
 static PyObject *PyPf_clusters(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_good_weight(PyObject *self, PyObject *args);
@@ -1642,11 +1641,6 @@ static PyMethodDef pf_module_methods[] = {
     (PyCFunction)PyPf_provision_demand, METH_VARARGS,
     "Takes a faction ID and returns a dictionary of the rations per minute its units eat, keyed by the "
     "ID of the district they are in, 0 for those out of every district."},
-
-    {"set_provision_substitutes",
-    (PyCFunction)PyPf_set_provision_substitutes, METH_VARARGS,
-    "Takes a resource name that units live on and a list of resource names: where no store within reach "
-    "holds the first, a unit eats one of the first of the others a store holds for a meal."},
 
     {"cluster_preview_join",
     (PyCFunction)PyPf_cluster_preview_join, METH_VARARGS,
@@ -7174,35 +7168,6 @@ static PyObject *PyPf_set_duty_by(PyObject *self, PyObject *args)
     uint32_t uid;
     S_Entity_UIDForObj(obj, &uid);
     G_Duty_SetBy(uid, by);
-    Py_RETURN_NONE;
-}
-
-static PyObject *PyPf_set_provision_substitutes(PyObject *self, PyObject *args)
-{
-    const char *name;
-    PyObject *list;
-    if(!PyArg_ParseTuple(args, "sO", &name, &list) || !PyList_Check(list)) {
-        PyErr_SetString(PyExc_TypeError, "Arguments must be a resource name and a list of resource names.");
-        return NULL;
-    }
-    const char *subs[8];
-    size_t n = PyList_Size(list);
-    if(n > ARR_SIZE(subs)) {
-        PyErr_SetString(PyExc_ValueError, "Expecting at most 8 resource names.");
-        return NULL;
-    }
-    for(int i = 0; i < n; i++) {
-        PyObject *item = PyList_GetItem(list, i);
-        if(!PyString_Check(item)) {
-            PyErr_SetString(PyExc_TypeError, "Every member must be a resource name (string).");
-            return NULL;
-        }
-        subs[i] = PyString_AS_STRING(item);
-    }
-    if(!G_Provision_SetSubstitutes(name, n, subs)) {
-        PyErr_SetString(PyExc_RuntimeError, "Could not set the substitutes.");
-        return NULL;
-    }
     Py_RETURN_NONE;
 }
 

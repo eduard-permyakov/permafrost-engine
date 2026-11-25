@@ -470,11 +470,6 @@ uint32_t G_Provision_GetProvider(uint32_t uid);
 void G_Provision_SetBillet(uint32_t uid, bool on);
 bool G_Provision_GetBillet(uint32_t uid);
 
-/* Where no store within reach holds 'good', a unit living on it eats one of
- * the first of 'subs' a store holds, a meal that lasts half as long 
- */
-bool G_Provision_SetSubstitutes(const char *good, size_t nsubs, const char *subs[]);
-
 /* Sent on an order it would be hungry before the end of, a unit eats first and
  * its duty takes it on afterwards; whether it went to eat 
  */
