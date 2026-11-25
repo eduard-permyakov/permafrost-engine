@@ -89,6 +89,7 @@
 /* A unit kept off a crowded store by others takes what it came for this close */
 #define STORE_REACH         (30.0f)
 #define MAX_UPKEEP_GOODS    (4)
+#define MAX_SUBSTITUTES     (8)
 
 #define CHK_TRUE_RET(_pred)             \
     do{                                 \
@@ -182,6 +183,9 @@ static uint32_t       s_tick;
 /* Every good some unit lives on */
 static char           s_upkeep_goods[MAX_UPKEEP_GOODS][GOOD_LEN];
 static int            s_num_upkeep_goods;
+/* For each upkeep good, the goods eaten a meal each in its place where none of it is to be had */
+static char           s_substitutes[MAX_UPKEEP_GOODS][MAX_SUBSTITUTES][GOOD_LEN];
+static int            s_num_substitutes[MAX_UPKEEP_GOODS];
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -229,6 +233,31 @@ static void note_upkeep_good(const char *good)
     pf_strlcpy(s_upkeep_goods[s_num_upkeep_goods++], good, GOOD_LEN);
 }
 
+static int upkeep_index(const char *good)
+{
+    for(int i = 0; i < s_num_upkeep_goods; i++) {
+        if(!strcmp(s_upkeep_goods[i], good))
+            return i;
+    }
+    return -1;
+}
+
+/* What the site feeds a unit that lives on 'good': the good itself, or with 
+ * 'subs' the first of its substitutes it holds; NULL for nothing */
+static const char *meal_at(uint32_t site, const char *good, bool subs)
+{
+    if(G_StorageSite_GetCurr(site, good) > 0)
+        return good;
+    int idx = subs ? upkeep_index(good) : -1;
+    if(idx < 0)
+        return NULL;
+    for(int i = 0; i < s_num_substitutes[idx]; i++) {
+        if(G_StorageSite_GetCurr(site, s_substitutes[idx][i]) > 0)
+            return s_substitutes[idx][i];
+    }
+    return NULL;
+}
+
 static void set_tier(uint32_t uid, struct provision *p, int tier)
 {
     if(p->tier == tier)
@@ -241,8 +270,18 @@ static void set_tier(uint32_t uid, struct provision *p, int tier)
 static void eat(uint32_t uid, struct provision *p, uint32_t site)
 {
     int stock = G_StorageSite_GetCurr(site, p->good);
-    if(stock <= 0)
+    if(stock <= 0) {
+        /* Without its own food, a meal of a substitute that lasts half as long, and none to carry away */
+        const char *sub = meal_at(site, p->good, true);
+        if(!sub)
+            return;
+        G_StorageSite_SetCurr(site, sub, G_StorageSite_GetCurr(site, sub) - 1);
+        G_StorageSite_RecordConsumed(G_GetFactionID(site), sub, 1);
+        p->meals = 0;
+        p->next_due_ms = s_now_ms + p->interval_ms / 2;
+        set_tier(uid, p, PROVISION_FED);
         return;
+    }
     /* The meal eaten there, and one for each it carries away out of what the store holds
      * over its reserve: a store running low feeds everyone a meal before anyone a second
      */
@@ -258,6 +297,7 @@ struct food_search{
     int         faction;
     const char *good;
     uint32_t    eater;
+    bool        subs;
 };
 
 static bool has_food(uint32_t site, void *arg)
@@ -269,7 +309,7 @@ static bool has_food(uint32_t site, void *arg)
         return false;
     if(G_StorageSite_GetUseAlt(site))
         return false;
-    if(G_StorageSite_GetCurr(site, fs->good) <= 0)
+    if(!meal_at(site, fs->good, fs->subs))
         return false;
     if((G_FlagsGet(fs->eater) & ENTITY_FLAG_HARVESTER) && !G_Harvester_CanReachSite(fs->eater, site))
         return false;
@@ -281,8 +321,13 @@ static uint32_t nearest_food(uint32_t uid, const struct provision *p)
     struct food_search arg = (struct food_search){
         .faction = G_GetFactionID(uid),
         .good = p->good,
-        .eater = uid
+        .eater = uid,
+        .subs = false
     };
+    uint32_t ret = G_StorageSite_NearestWithPred(G_Pos_GetXZ(uid), has_food, &arg, 0.0f);
+    if(ret != NULL_UID)
+        return ret;
+    arg.subs = true;
     return G_StorageSite_NearestWithPred(G_Pos_GetXZ(uid), has_food, &arg, 0.0f);
 }
 
@@ -290,6 +335,7 @@ struct billet_search{
     int         faction;
     const char *good;
     int         district;
+    bool        subs;
 };
 
 static bool has_billet_food(uint32_t site, void *arg)
@@ -301,7 +347,7 @@ static bool has_billet_food(uint32_t site, void *arg)
         return false;
     if(G_StorageSite_GetUseAlt(site))
         return false;
-    if(G_StorageSite_GetCurr(site, bs->good) <= 0)
+    if(!meal_at(site, bs->good, bs->subs))
         return false;
     if(bs->district && G_District_Of(site) != bs->district)
         return false;
@@ -320,14 +366,16 @@ static bool billet_meal(uint32_t uid, struct provision *p)
     vec2_t pos = G_Pos_GetXZ(uid);
     if(!G_District_InTerritory(faction, false, pos))
         return false;
+    int district = G_District_At(faction, false, pos, NULL);
     struct billet_search arg = (struct billet_search){
         .faction = faction,
-        .good = p->good,
-        .district = G_District_At(faction, false, pos, NULL)
+        .good = p->good
     };
-    uint32_t site = G_StorageSite_NearestWithPred(pos, has_billet_food, &arg, 0.0f);
-    if(site == NULL_UID) {
-        arg.district = 0;
+    /* Its own district's food first, then any district's, then a substitute in the same order */
+    uint32_t site = NULL_UID;
+    for(int i = 0; i < 4 && site == NULL_UID; i++) {
+        arg.subs = (i >= 2);
+        arg.district = (i % 2 == 0) ? district : 0;
         site = G_StorageSite_NearestWithPred(pos, has_billet_food, &arg, 0.0f);
     }
     if(site == NULL_UID)
@@ -703,6 +751,7 @@ bool G_Provision_Init(const struct map *map)
     s_now_ms = 0;
     s_tick = 0;
     s_num_upkeep_goods = 0;
+    memset(s_num_substitutes, 0, sizeof(s_num_substitutes));
     s_map = map;
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     return true;
@@ -849,6 +898,19 @@ bool G_Provision_DueSoon(uint32_t uid)
     if(p->tier != PROVISION_FED)
         return true;
     return p->meals == 0 && p->next_due_ms <= s_now_ms + ahead_ms(p, WORK_AHEAD_SHARE);
+}
+
+bool G_Provision_SetSubstitutes(const char *good, size_t nsubs, const char *subs[])
+{
+    note_upkeep_good(good);
+    int idx = upkeep_index(good);
+    if(idx < 0 || nsubs > MAX_SUBSTITUTES)
+        return false;
+    for(int i = 0; i < nsubs; i++) {
+        pf_strlcpy(s_substitutes[idx][i], subs[i], GOOD_LEN);
+    }
+    s_num_substitutes[idx] = nsubs;
+    return true;
 }
 
 bool G_Provision_IsUpkeepGood(const char *good)
