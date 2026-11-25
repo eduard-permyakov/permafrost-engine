@@ -1077,7 +1077,8 @@ static bool worth_asking(uint32_t site, const char *rname, int want, int shortfa
 {
     enum ss_chip chip = G_StorageSite_GetChip(site, rname);
     int curr = G_StorageSite_GetCurr(site, rname);
-    bool larder = (chip == SS_CHIP_COLLECT || chip == SS_CHIP_RELAY) && G_StorageSite_GetKeep(site, rname) > 0;
+    bool larder = (chip == SS_CHIP_COLLECT || chip == SS_CHIP_RELAY || chip == SS_CHIP_EXPORT)
+               && G_StorageSite_GetKeep(site, rname) > 0;
     bool buffering = G_StorageSite_GetDraw(site, rname) > 0.0f && curr >= G_StorageSite_LowMark(site, rname);
     if(!larder && !buffering)
         return true;
@@ -1349,8 +1350,10 @@ static int source_surplus(uint32_t site, const char *rname, uint32_t dest)
 static void collect_sources(vec_source_t *out, const vec_entity_t *sites, const char *rname, 
                             int faction, uint32_t exclude)
 {
-    /* Relays pass goods on to the sites that want them, never to each other */
-    bool relaying = G_StorageSite_GetChip(exclude, rname) == SS_CHIP_RELAY;
+    /* Relays pass goods on to the sites that want them, never to each other;
+     * an exporter passes them on to relays too, but takes from none */
+    enum ss_chip want_chip = G_StorageSite_GetChip(exclude, rname);
+    bool relaying = (want_chip == SS_CHIP_RELAY || want_chip == SS_CHIP_EXPORT);
     for(int i = 0; i < vec_size(sites); i++) {
         uint32_t site = vec_AT(sites, i);
         if(G_EntityIsZombie(site) || !is_representative(site))
@@ -1360,7 +1363,10 @@ static void collect_sources(vec_source_t *out, const vec_entity_t *sites, const 
         /* A pool holds its goods in common: nothing is carried within it */
         if(site == exclude || pool_representative(site) == pool_representative(exclude))
             continue;
-        if(relaying && G_StorageSite_GetChip(site, rname) == SS_CHIP_RELAY)
+        enum ss_chip chip = G_StorageSite_GetChip(site, rname);
+        if(relaying && chip == SS_CHIP_RELAY)
+            continue;
+        if(want_chip == SS_CHIP_EXPORT && chip == SS_CHIP_EXPORT)
             continue;
         /* Counting the pickups pending walks every carrier, so it is left for
          * the sites with something to spare */

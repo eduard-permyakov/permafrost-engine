@@ -2533,6 +2533,7 @@ int G_StorageSite_Request(uint32_t uid, const char *rname)
     switch(G_StorageSite_GetChip(uid, rname)) {
     case SS_CHIP_COLLECT:
     case SS_CHIP_RELAY:
+    case SS_CHIP_EXPORT:
         return MAX(desired, G_StorageSite_GetKeep(uid, rname) + G_StorageSite_GetHeld(uid, rname));
     case SS_CHIP_OFF:
         return 0;
@@ -2561,6 +2562,7 @@ int G_StorageSite_Surplus(uint32_t uid, const char *rname)
     case SS_CHIP_OFF:
         return curr;
     case SS_CHIP_RELAY:
+    case SS_CHIP_EXPORT:
         /* A relay passes on even what it would work from */
         return MAX(curr - (desired + held), 0);
     default:
@@ -2602,6 +2604,7 @@ int G_StorageSite_SurplusForSite(uint32_t uid, const char *rname)
         return 0;
     case SS_CHIP_OFF:
     case SS_CHIP_RELAY:
+    case SS_CHIP_EXPORT:
         return curr;
     default:
         return MAX(curr - MAX(G_StorageSite_GetKeep(uid, rname), draw_reserve(ss, rname)), 0);
@@ -2626,6 +2629,7 @@ int G_StorageSite_SurplusForSowing(uint32_t uid, const char *rname)
         return 0;
     case SS_CHIP_OFF:
     case SS_CHIP_RELAY:
+    case SS_CHIP_EXPORT:
         return curr;
     default:
         return MAX(curr - G_StorageSite_GetKeep(uid, rname), 0);

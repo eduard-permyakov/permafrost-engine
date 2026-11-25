@@ -6236,7 +6236,7 @@ static PyObject *PyStorageSiteEntity_set_chip(PyStorageSiteEntityObject *self, P
     SS_CHECK_ALIVE(NULL);
     const char *name;
     int chip;
-    if(!PyArg_ParseTuple(args, "si", &name, &chip) || chip < SS_CHIP_STORE || chip > SS_CHIP_RELAY) {
+    if(!PyArg_ParseTuple(args, "si", &name, &chip) || chip < SS_CHIP_STORE || chip > SS_CHIP_EXPORT) {
         PyErr_SetString(PyExc_TypeError, "Expecting two arguments: name (string) and one of the pf.CHIP_ values.");
         return NULL;
     }

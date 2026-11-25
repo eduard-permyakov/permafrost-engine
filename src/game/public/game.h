@@ -1022,6 +1022,11 @@ enum ss_chip{
      * such as a dock between boats and carts 
      */
     SS_CHIP_RELAY,
+    /* A relay that sends it away: asks for it up to its Keep from any but a
+     * relay or another such, and lets all of it go on, to relays too. The
+     * dock that ships a good off to a relay across the water 
+     */
+    SS_CHIP_EXPORT,
 };
 
 enum ss_priority{
