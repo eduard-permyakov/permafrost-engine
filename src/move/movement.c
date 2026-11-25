@@ -2835,9 +2835,10 @@ static vec2_t separation_force_gap(uint32_t uid, float buffer_dist, float *out_m
         if((ent_flags & ENTITY_FLAG_AIR) != (flags & ENTITY_FLAG_AIR))
             continue;
 
-        if(phasing
+        const struct movestate *cms = movestate_get(curr);
+        if(phasing && cms
         && G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, curr) == ent_faction
-        && ent_still(movestate_get(curr)))
+        && ent_still(cms))
             continue;
 
         vec2_t diff;
