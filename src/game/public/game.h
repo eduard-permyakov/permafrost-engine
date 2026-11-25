@@ -464,8 +464,8 @@ bool G_Provision_Feed(uint32_t uid, bool early);
 void G_Provision_SetProvider(uint32_t uid, uint32_t provider);
 uint32_t G_Provision_GetProvider(uint32_t uid);
 
-/* Billeted, a unit standing in its realm's territory is fed from its district's
- * stores where it stands, before it goes hungry, and never walks to one 
+/* Billeted, a unit standing in or near its realm's territory is fed from its
+ * district's stores where it stands, before it goes hungry, and never walks to one 
  */
 void G_Provision_SetBillet(uint32_t uid, bool on);
 bool G_Provision_GetBillet(uint32_t uid);

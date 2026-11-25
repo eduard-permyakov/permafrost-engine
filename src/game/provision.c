@@ -90,6 +90,8 @@
 #define STORE_REACH         (30.0f)
 #define MAX_UPKEEP_GOODS    (4)
 #define MAX_SUBSTITUTES     (8)
+/* A billeted unit is fed from home this far out, as a share of the territory's own reach */
+#define BILLET_REACH        (1.5f)
 
 #define CHK_TRUE_RET(_pred)             \
     do{                                 \
@@ -364,7 +366,8 @@ static bool billet_meal(uint32_t uid, struct provision *p)
         return false;
     int faction = G_GetFactionID(uid);
     vec2_t pos = G_Pos_GetXZ(uid);
-    if(!G_District_InTerritory(faction, false, pos))
+    float cost;
+    if(!G_District_At(faction, false, pos, &cost) || cost > G_DISTRICT_TERRITORY_COST * BILLET_REACH)
         return false;
     int district = G_District_At(faction, false, pos, NULL);
     struct billet_search arg = (struct billet_search){
