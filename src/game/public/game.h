@@ -480,17 +480,13 @@ bool G_Provision_Fetching(uint32_t uid);
  */
 bool G_Provision_EatAt(uint32_t uid, uint32_t site);
 
-/* Feeds the unit a meal where it stands, if it has room for one: hungry, or its ration nearly
- * used up, or with 'early' over half used up. One on its way to a store to eat turns back. False
- * if it took none. 
+/* A store with a reach hands what it holds to the units of its faction within it, where they
+ * stand, as they need it; one in a group, to that group's units alone. 0 for none 
  */
-bool G_Provision_Feed(uint32_t uid, bool early);
-
-/* The store on wheels the unit waits for when hungry rather than walk off to eat, until it
- * starves; NULL_UID for none 
- */
-void G_Provision_SetProvider(uint32_t uid, uint32_t provider);
-uint32_t G_Provision_GetProvider(uint32_t uid);
+void  G_Provision_SetServeRadius(uint32_t site, float radius);
+float G_Provision_GetServeRadius(uint32_t site);
+/* Whether the unit lives on the good or shoots it */
+bool  G_Provision_Uses(uint32_t uid, const char *good);
 
 /* Billeted, a unit standing in or near its realm's territory is fed from its
  * district's stores where it stands, before it goes hungry, and never walks to one 

@@ -89,8 +89,28 @@
 /* A unit kept off a crowded store by others takes what it came for this close */
 #define STORE_REACH         (30.0f)
 #define MAX_UPKEEP_GOODS    (4)
-/* A billeted unit is fed from home this far out, as a share of the territory's own reach */
-#define BILLET_REACH        (1.5f)
+/* A unit on its way to food or shots checks this often that they are still there */
+#define TRIP_CHECK_MS       (2 * 1000)
+/* A unit going to a store with a reach makes for this far into it, just past
+ * its edge, and stops wherever it is once inside */
+#define SERVE_INSIDE        (0.85f)
+#define MAX_SPARE_DISTRICTS (64)
+#define UNREACHED           (1e30f)
+
+/* Where a unit goes for what it lives on or shoots: a store's door, the reach
+ * of a store that hands it out, or the edge of a district that can spare it */
+enum trip_kind{
+    TRIP_STORE,
+    TRIP_SERVER,
+    TRIP_DISTRICT,
+};
+
+struct trip_target{
+    int      kind;
+    uint32_t site;
+    int      district;
+    vec2_t   pos;
+};
 
 #define CHK_TRUE_RET(_pred)             \
     do{                                 \
@@ -111,11 +131,17 @@ struct provision{
     uint32_t tier_since_ms;
     /* Goes for food by itself as soon as it is hungry */
     bool     automatic;
-    /* On its way to eat at this site */
+    /* On its way to eat at this site, or in its reach, or in its district */
     uint32_t fetching;
+    int      trip;
+    vec2_t   trip_pos;
     uint32_t fetch_ms;
+    uint32_t check_ms;
     /* How far from the store it was when the stall was last looked at */
     float    fetch_dist;
+    /* Left where it was to eat, and not yet fed: the post is kept through
+     * every turn the trip takes */
+    bool     away;
     /* No store had food the last time it looked: look again then, and work meanwhile */
     uint32_t retry_ms;
     bool     no_food;
@@ -124,10 +150,6 @@ struct provision{
     vec2_t   post;
     /* Got there this many times without reaching the store, each time from further out */
     int      tries;
-    /* A store on wheels that comes to it, such as an oboz: hungry but not yet
-     * starving, it waits for it rather than walk off to eat
-     */
-    uint32_t provider;
     /* Within its realm's territory it is fed from its district's stores where
      * it stands, as a garrison is, rather than walk to one */
     bool     billet;
@@ -144,16 +166,21 @@ struct quiver{
     /* Goes for more by itself when running low */
     bool     automatic;
     uint32_t fetching;
+    int      trip;
     uint32_t fetch_ms;
+    uint32_t check_ms;
     uint32_t retry_ms;
     /* Empty when last told, to tell again only on a change */
     bool     empty;
-    /* Where it stood when it went for more, to go back to */
+    /* Where it stood when it went for more, to go back to once it has some */
     vec2_t   post;
+    bool     away;
     int      tries;
 };
 
 KHASH_MAP_INIT_INT(quiver, struct quiver)
+/* The stores that hand out what they hold to units in their reach, and how far it is */
+KHASH_MAP_INIT_INT(server, float)
 
 static void on_20hz_tick(void *user, void *event);
 static void on_arrive(void *user, void *event);
@@ -166,11 +193,11 @@ static uint32_t ahead_ms(const struct provision *p, float share);
 static bool carrying(uint32_t uid);
 static bool at_store(uint32_t uid, uint32_t site, int tries);
 static bool free_to_fetch(uint32_t uid);
-static bool awaits_provider(const struct provision *p);
-static uint32_t nearest_food(uint32_t uid, const struct provision *p);
-static bool billet_meal(uint32_t uid, struct provision *p);
+static uint32_t nearest_food(uint32_t uid, const char *good);
 static void on_arrive_quiver(void *user, void *event);
 static void on_ordered_quiver(void *user, void *event);
+static struct quiver *quiver_get(uint32_t uid);
+static int quiver_max_shots(const struct quiver *q);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -179,6 +206,7 @@ static void on_ordered_quiver(void *user, void *event);
 static const struct map *s_map;
 static khash_t(prov) *s_table;
 static khash_t(quiver) *s_quivers;
+static khash_t(server) *s_servers;
 static uint32_t       s_now_ms;
 static uint32_t       s_tick;
 /* Every good some unit lives on */
@@ -240,20 +268,94 @@ static void set_tier(uint32_t uid, struct provision *p, int tier)
     E_Global_Notify(EVENT_PROVISION_CHANGED, (void*)(uintptr_t)uid, ES_ENGINE);
 }
 
+static bool serving(uint32_t site)
+{
+    return kh_get(server, s_servers, site) != kh_end(s_servers);
+}
+
+/* What a store can give of a good: one that shoots it keeps two quivers' worth back for itself */
+static int spare_of(uint32_t site, const char *good)
+{
+    int curr = G_StorageSite_GetCurr(site, good);
+    struct quiver *q = quiver_get(site);
+    if(q && q->shots_per_unit && !strcmp(q->good, good)) {
+        curr -= 2 * q->max_units;
+    }
+    return curr;
+}
+
+static float dist_from(vec2_t pos, uint32_t site)
+{
+    vec2_t b = G_Pos_GetXZ(site);
+    vec2_t delta;
+    PFM_Vec2_Sub(&pos, &b, &delta);
+    return PFM_Vec2_Len(&delta);
+}
+
 static void eat(uint32_t uid, struct provision *p, uint32_t site)
 {
-    int stock = G_StorageSite_GetCurr(site, p->good);
-    if(stock <= 0)
+    int spare = spare_of(site, p->good);
+    if(spare <= 0)
         return;
     /* The meal eaten there, and one for each it carries away out of what the store holds
      * over its reserve: a store running low feeds everyone a meal before anyone a second
      */
-    int taken = 1 + MAX(0, MIN(p->max_meals, stock - 1 - CARRY_AWAY_RESERVE));
-    G_StorageSite_SetCurr(site, p->good, stock - taken);
+    int taken = 1 + MAX(0, MIN(p->max_meals, spare - 1 - CARRY_AWAY_RESERVE));
+    G_StorageSite_SetCurr(site, p->good, G_StorageSite_GetCurr(site, p->good) - taken);
     G_StorageSite_RecordConsumed(G_GetFactionID(site), p->good, taken);
     p->meals = taken - 1;
     p->next_due_ms = s_now_ms + p->interval_ms;
     set_tier(uid, p, PROVISION_FED);
+}
+
+static void refill(uint32_t uid, struct quiver *q, uint32_t site, int avail)
+{
+    int shots = MAX(G_Combat_GetAmmo(uid), 0);
+    int want = (quiver_max_shots(q) - shots + q->shots_per_unit - 1) / q->shots_per_unit;
+    int take = MIN(want, avail);
+    if(take <= 0)
+        return;
+    G_StorageSite_SetCurr(site, q->good, G_StorageSite_GetCurr(site, q->good) - take);
+    G_StorageSite_RecordConsumed(G_GetFactionID(site), q->good, take);
+    G_Combat_SetAmmo(uid, MIN(shots + take * q->shots_per_unit, quiver_max_shots(q)));
+}
+
+/* Whether the store hands out the good to units of the faction and group in
+ * its reach: one in a group serves that group alone */
+static bool serves(uint32_t site, int faction, int group, const char *good)
+{
+    if(!G_EntityExists(site) || G_EntityIsZombie(site))
+        return false;
+    if(!(G_FlagsGet(site) & ENTITY_FLAG_STORAGE_SITE) || G_GetFactionID(site) != faction)
+        return false;
+    if(spare_of(site, good) <= 0)
+        return false;
+    int site_group = G_Group_ForEnt(site);
+    return site_group == 0 || site_group == group;
+}
+
+/* The nearest store with a reach that serves the unit the good, and how far
+ * the unit stands outside that reach (0 inside it) */
+static uint32_t nearest_server(uint32_t uid, const char *good, float *out_gap)
+{
+    int faction = G_GetFactionID(uid);
+    int group = G_Group_ForEnt(uid);
+    vec2_t pos = G_Pos_GetXZ(uid);
+    uint32_t ret = NULL_UID;
+    float best = UNREACHED;
+    uint32_t site;
+    float radius;
+    kh_foreach(s_servers, site, radius, {
+        if(!serves(site, faction, group, good))
+            continue;
+        float gap = MAX(0.0f, dist_from(pos, site) - radius);
+        if(gap < best) {
+            best = gap;
+            ret = site;
+        }
+    });
+    *out_gap = best;
+    return ret;
 }
 
 struct food_search{
@@ -271,18 +373,21 @@ static bool has_food(uint32_t site, void *arg)
         return false;
     if(G_StorageSite_GetUseAlt(site))
         return false;
-    if(G_StorageSite_GetCurr(site, fs->good) <= 0)
+    /* A store with a reach is gone to only as far as its reach */
+    if(serving(site))
+        return false;
+    if(spare_of(site, fs->good) <= 0)
         return false;
     if((G_FlagsGet(fs->eater) & ENTITY_FLAG_HARVESTER) && !G_Harvester_CanReachSite(fs->eater, site))
         return false;
     return true;
 }
 
-static uint32_t nearest_food(uint32_t uid, const struct provision *p)
+static uint32_t nearest_food(uint32_t uid, const char *good)
 {
     struct food_search arg = (struct food_search){
         .faction = G_GetFactionID(uid),
-        .good = p->good,
+        .good = good,
         .eater = uid
     };
     return G_StorageSite_NearestWithPred(G_Pos_GetXZ(uid), has_food, &arg, 0.0f);
@@ -301,31 +406,33 @@ static bool has_billet_food(uint32_t site, void *arg)
         return false;
     if(G_EntityIsZombie(site) || G_GetFactionID(site) != bs->faction)
         return false;
-    if(G_StorageSite_GetUseAlt(site))
+    if(G_StorageSite_GetUseAlt(site) || serving(site))
         return false;
-    if(G_StorageSite_GetCurr(site, bs->good) <= 0)
+    if(spare_of(site, bs->good) <= 0)
         return false;
     if(bs->district && G_District_Of(site) != bs->district)
         return false;
     return G_District_InTerritory(bs->faction, false, G_Pos_GetXZ(site));
 }
 
-/* A billeted unit in its realm's territory eats from the nearest store of its
- * district with food, or failing that of any district, without going there */
-static bool billet_meal(uint32_t uid, struct provision *p)
+static bool in_billet_land(int faction, vec2_t pos)
 {
-    if(!p->billet || !p->automatic)
-        return false;
+    return G_District_InTerritory(faction, false, pos);
+}
+
+/* The store a billeted unit standing in its realm's land takes the good from
+ * without going there: the nearest of its district's, else of any district's */
+static uint32_t billet_site(uint32_t uid, const char *good)
+{
     if(G_FlagsGet(uid) & ENTITY_FLAG_WATER)
-        return false;
+        return NULL_UID;
     int faction = G_GetFactionID(uid);
     vec2_t pos = G_Pos_GetXZ(uid);
-    float cost;
-    if(!G_District_At(faction, false, pos, &cost) || cost > G_DISTRICT_TERRITORY_COST * BILLET_REACH)
-        return false;
+    if(!in_billet_land(faction, pos))
+        return NULL_UID;
     struct billet_search arg = (struct billet_search){
         .faction = faction,
-        .good = p->good,
+        .good = good,
         .district = G_District_At(faction, false, pos, NULL)
     };
     uint32_t site = G_StorageSite_NearestWithPred(pos, has_billet_food, &arg, 0.0f);
@@ -333,26 +440,239 @@ static bool billet_meal(uint32_t uid, struct provision *p)
         arg.district = 0;
         site = G_StorageSite_NearestWithPred(pos, has_billet_food, &arg, 0.0f);
     }
-    if(site == NULL_UID)
+    return site;
+}
+
+static bool billeted(uint32_t uid)
+{
+    struct provision *p = prov_get(uid);
+    return p && p->billet && p->automatic;
+}
+
+struct spare_search{
+    int         faction;
+    const char *good;
+    /* Only districts holding more than their stores keep, or any with some */
+    bool        over_keep;
+    size_t      ndistricts;
+    int         districts[MAX_SPARE_DISTRICTS];
+    uint32_t    sites[MAX_SPARE_DISTRICTS];
+};
+
+static void note_spare(struct spare_search *ss, uint32_t site)
+{
+    if(!(G_FlagsGet(site) & ENTITY_FLAG_STORAGE_SITE) || G_EntityIsZombie(site))
+        return;
+    if(G_GetFactionID(site) != ss->faction || G_StorageSite_GetUseAlt(site) || serving(site))
+        return;
+    int floor = ss->over_keep ? G_StorageSite_GetKeep(site, ss->good) : 0;
+    if(spare_of(site, ss->good) <= floor)
+        return;
+    vec2_t pos = G_Pos_GetXZ(site);
+    if(!G_District_InTerritory(ss->faction, false, pos))
+        return;
+    int district = G_District_At(ss->faction, false, pos, NULL);
+    for(size_t i = 0; i < ss->ndistricts; i++) {
+        if(ss->districts[i] == district)
+            return;
+    }
+    if(ss->ndistricts == MAX_SPARE_DISTRICTS)
+        return;
+    ss->districts[ss->ndistricts] = district;
+    ss->sites[ss->ndistricts] = site;
+    ss->ndistricts++;
+}
+
+static bool spare_district(int district, void *arg)
+{
+    const struct spare_search *ss = arg;
+    for(size_t i = 0; i < ss->ndistricts; i++) {
+        if(ss->districts[i] == district)
+            return true;
+    }
+    return false;
+}
+
+static uint32_t spare_district_site(const struct spare_search *ss, int district)
+{
+    for(size_t i = 0; i < ss->ndistricts; i++) {
+        if(ss->districts[i] == district)
+            return ss->sites[i];
+    }
+    return NULL_UID;
+}
+
+/* The nearest point of a district whose stores can spare the good, to step
+ * into: those holding more than they keep first, else any holding some */
+static bool nearest_spare_district(uint32_t uid, const char *good, struct trip_target *out)
+{
+    vec_entity_t sites;
+    vec_entity_init(&sites);
+    G_StorageSite_GetAll(&sites);
+
+    struct spare_search ss = (struct spare_search){
+        .faction = G_GetFactionID(uid),
+        .good = good,
+        .over_keep = true
+    };
+    for(int pass = 0; pass < 2 && ss.ndistricts == 0; pass++) {
+        ss.over_keep = (pass == 0);
+        for(int i = 0; i < vec_size(&sites); i++) {
+            note_spare(&ss, vec_AT(&sites, i));
+        }
+    }
+    vec_entity_destroy(&sites);
+    if(ss.ndistricts == 0)
         return false;
-    eat(uid, p, site);
+
+    vec2_t cell;
+    int district = G_District_NearestCell(ss.faction, G_Pos_GetXZ(uid), spare_district, &ss, &cell);
+    if(!district)
+        return false;
+    *out = (struct trip_target){
+        .kind = TRIP_DISTRICT,
+        .site = spare_district_site(&ss, district),
+        .district = district,
+        .pos = cell
+    };
+    return true;
+}
+
+/* Where a unit goes for the good: the nearest of a store with a reach (as far
+ * as its reach), for one billeted a district that can spare it (as far as its
+ * edge), and a store (to its door) */
+static bool find_trip(uint32_t uid, const char *good, struct trip_target *out)
+{
+    vec2_t pos = G_Pos_GetXZ(uid);
+    float best = UNREACHED;
+
+    float gap;
+    uint32_t server = nearest_server(uid, good, &gap);
+    if(server != NULL_UID) {
+        best = gap;
+        *out = (struct trip_target){TRIP_SERVER, server, 0, G_Pos_GetXZ(server)};
+    }
+
+    struct trip_target district;
+    if(billeted(uid) && !(G_FlagsGet(uid) & ENTITY_FLAG_WATER)
+    && nearest_spare_district(uid, good, &district)) {
+        vec2_t delta;
+        PFM_Vec2_Sub(&district.pos, &pos, &delta);
+        float dist = PFM_Vec2_Len(&delta);
+        if(dist < best) {
+            best = dist;
+            *out = district;
+        }
+    }
+
+    uint32_t store = nearest_food(uid, good);
+    if(store != NULL_UID && dist_from(pos, store) < best) {
+        best = dist_from(pos, store);
+        *out = (struct trip_target){TRIP_STORE, store, 0, G_Pos_GetXZ(store)};
+    }
+    return best < UNREACHED;
+}
+
+/* Whether what a unit is on its way to still has the good for it */
+static bool trip_holds(uint32_t uid, int kind, uint32_t site, const char *good)
+{
+    if(!G_EntityExists(site) || G_EntityIsZombie(site))
+        return false;
+    switch(kind) {
+    case TRIP_SERVER:
+        return serves(site, G_GetFactionID(uid), G_Group_ForEnt(uid), good);
+    default:
+        return spare_of(site, good) > 0;
+    }
+}
+
+/* How far a unit is from what it is on its way to: a district's edge it heads
+ * for, or a store */
+static float trip_dist(uint32_t uid, int kind, uint32_t site, vec2_t pos)
+{
+    if(kind != TRIP_DISTRICT)
+        return dist_to(uid, site);
+    vec2_t here = G_Pos_GetXZ(uid);
+    vec2_t delta;
+    PFM_Vec2_Sub(&pos, &here, &delta);
+    return PFM_Vec2_Len(&delta);
+}
+
+/* Whether the unit stands within the reach of the store with a reach it is going to */
+static bool in_reach_of(uint32_t uid, int kind, uint32_t site)
+{
+    return kind == TRIP_SERVER && dist_to(uid, site) <= G_Provision_GetServeRadius(site);
+}
+
+static void head_for(uint32_t uid, const struct trip_target *t)
+{
+    switch(t->kind) {
+    case TRIP_DISTRICT:
+        Move_SetDest(uid, t->pos, false);
+        break;
+    case TRIP_SERVER:
+        /* Each to the nearest point of the reach it can get to, not one spot all crowd to */
+        Move_SetEnterRange(uid, t->site, G_Provision_GetServeRadius(t->site) * SERVE_INSIDE);
+        break;
+    default:
+        Move_SetSurroundEntity(uid, t->site);
+    }
+}
+
+/* A unit with no food anywhere waits where it is rather than walk on to food that is gone */
+static void halt(uint32_t uid)
+{
+    if(!Move_Still(uid)) {
+        Move_Stop(uid);
+    }
+}
+
+/* Fed, a unit sent off to eat ends its trip and, with no duty to take it on,
+ * goes back to where it was */
+static void end_meal_trip(uint32_t uid, struct provision *p)
+{
     p->no_food = false;
     if(p->fetching != NULL_UID) {
         E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive);
         p->fetching = NULL_UID;
-        if(p->go_back && G_Duty_Kind(uid) == DUTY_NONE) {
-            Move_SetDest(uid, p->post, true);
-        }
     }
+    p->tries = 0;
+    if(!p->away)
+        return;
+    p->away = false;
+    if(p->go_back && G_Duty_Kind(uid) == DUTY_NONE) {
+        Move_SetDest(uid, p->post, true);
+    }
+}
+
+/* A meal where the unit stands: from a store whose reach it is in, or,
+ * billeted, from its district's stores; whether it ate */
+static bool meal_here(uint32_t uid, struct provision *p)
+{
+    float gap;
+    uint32_t site = nearest_server(uid, p->good, &gap);
+    if(site == NULL_UID || gap > 0.0f) {
+        site = (p->billet && p->automatic) ? billet_site(uid, p->good) : NULL_UID;
+    }
+    if(site == NULL_UID)
+        return false;
+    eat(uid, p, site);
+    end_meal_trip(uid, p);
     return true;
 }
 
 static bool fetch(uint32_t uid, struct provision *p)
 {
-    uint32_t site = nearest_food(uid, p);
-    p->no_food = (site == NULL_UID);
-    if(site == NULL_UID) {
+    struct trip_target t;
+    bool found = find_trip(uid, p->good, &t);
+    p->no_food = !found;
+    if(!found) {
         p->retry_ms = s_now_ms + FETCH_RETRY_MS;
+        if(p->fetching != NULL_UID) {
+            E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive);
+            p->fetching = NULL_UID;
+            halt(uid);
+        }
         return false;
     }
 
@@ -364,45 +684,46 @@ static bool fetch(uint32_t uid, struct provision *p)
      * One starving eats first whatever it holds, as nothing watches over a
      * drop-off that never ends.
      */
-    if(carrying(uid) && p->tier != PROVISION_STARVING) {
+    if(t.kind == TRIP_STORE && carrying(uid) && p->tier != PROVISION_STARVING) {
         bool back = (G_Duty_Kind(uid) == DUTY_GATHER);
-        if(G_Harvester_BringInLoad(uid, site, back) || G_Harvester_BringInLoad(uid, NULL_UID, back)) {
+        if(G_Harvester_BringInLoad(uid, t.site, back) || G_Harvester_BringInLoad(uid, NULL_UID, back)) {
             uint32_t drop = G_Harvester_DropOffSite(uid);
-            if(drop == NULL_UID || drop == site || dist_to(uid, drop) <= dist_to(uid, site)) {
-                G_Automation_TraceFollowOn(uid, "meal", "due", NULL, site);
+            if(drop == NULL_UID || drop == t.site || dist_to(uid, drop) <= dist_to(uid, t.site)) {
+                G_Automation_TraceFollowOn(uid, "meal", "due", NULL, t.site);
                 return true;
             }
         }
     }
 
-    if(p->fetching == NULL_UID) {
-        G_Automation_TraceFollowOn(uid, "meal", "due", NULL, site);
+    if(!p->away) {
+        G_Automation_TraceFollowOn(uid, "meal", "due", NULL, t.site);
         p->go_back = !(G_FlagsGet(uid) & ENTITY_FLAG_HARVESTER);
         p->post = G_Pos_GetXZ(uid);
         p->tries = 0;
+        p->away = true;
         /* A builder waiting at its site would not leave it for the meal; its duty brings it back */
         if((G_FlagsGet(uid) & ENTITY_FLAG_BUILDER) && G_Builder_WaitingSupply(uid)) {
             G_Builder_Stop(uid);
         }
     }
-    p->fetching = site;
+    p->fetching = t.site;
+    p->trip = t.kind;
     p->fetch_ms = s_now_ms;
-    p->fetch_dist = dist_to(uid, site);
+    p->check_ms = s_now_ms;
+    p->trip_pos = t.pos;
+    p->fetch_dist = trip_dist(uid, p->trip, t.site, t.pos);
     if(G_FlagsGet(uid) & ENTITY_FLAG_HARVESTER) {
         G_Harvester_Stop(uid);
     }
     E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive);
     E_Entity_Register(EVENT_MOTION_END, uid, on_arrive, (void*)(uintptr_t)uid, G_RUNNING);
-    Move_SetSurroundEntity(uid, site);
+    head_for(uid, &t);
     return true;
 }
 
 static float dist_to(uint32_t uid, uint32_t site)
 {
-    vec2_t a = G_Pos_GetXZ(uid), b = G_Pos_GetXZ(site);
-    vec2_t delta;
-    PFM_Vec2_Sub(&a, &b, &delta);
-    return PFM_Vec2_Len(&delta);
+    return dist_from(G_Pos_GetXZ(uid), site);
 }
 
 static void on_arrive(void *user, void *event)
@@ -421,29 +742,23 @@ static void arrive(uint32_t uid)
     if(!p || p->fetching == NULL_UID)
         return;
     uint32_t site = p->fetching;
-    bool free = free_to_fetch(uid);
-    p->fetching = NULL_UID;
-    if(!G_EntityExists(site) || G_EntityIsZombie(site))
-        return;
     /* Sent to build on the way, it eats once the building is done */
-    if(!free)
-        return;
-    /* Others crowding the store kept it out of reach: try again */
-    if(!at_store(uid, site, p->tries)) {
-        bool go_back = p->go_back;
-        vec2_t post = p->post;
-        int tries = p->tries + 1;
-        fetch(uid, p);
-        p->go_back = go_back;
-        p->post = post;
-        p->tries = tries;
+    if(!free_to_fetch(uid)) {
+        p->fetching = NULL_UID;
+        p->away = false;
         return;
     }
-    eat(uid, p, site);
-    /* One with a duty takes it up again by itself */
-    if(p->go_back && G_Duty_Kind(uid) == DUTY_NONE) {
-        Move_SetDest(uid, p->post, true);
+    if(meal_here(uid, p))
+        return;
+    if(p->trip == TRIP_STORE && trip_holds(uid, TRIP_STORE, site, p->good) && at_store(uid, site, p->tries)) {
+        eat(uid, p, site);
+        end_meal_trip(uid, p);
+        return;
     }
+    /* Kept off by a crowd, short of a reach that moved on, or come to food
+     * that is gone: it looks again from where it stands */
+    p->tries++;
+    fetch(uid, p);
 }
 
 static bool at_store(uint32_t uid, uint32_t site, int tries)
@@ -473,8 +788,9 @@ static bool free_to_fetch(uint32_t uid)
     /* The player's order comes first while it is under way: one walking where
      * it was sent eats once there, and one gathering by it at its drop-off */
     const struct provision *p = prov_get(uid);
-    bool meal = (p && p->fetching != NULL_UID);
-    if(G_Automation_PlayerManaged(uid) && !Move_Still(uid) && !meal
+    const struct quiver *q = quiver_get(uid);
+    bool trip = (p && p->fetching != NULL_UID) || (q && q->fetching != NULL_UID);
+    if(G_Automation_PlayerManaged(uid) && !Move_Still(uid) && !trip
     && !(G_Duty_Kind(uid) == DUTY_GATHER && G_Duty_ByPlayer(uid)))
         return false;
     /* A load on its way to the store that asked for it is delivered first */
@@ -489,13 +805,6 @@ static bool free_to_fetch(uint32_t uid)
     if((flags & ENTITY_FLAG_BUILDER) && !G_Builder_Idle(uid) && !G_Builder_WaitingSupply(uid))
         return p && p->tier == PROVISION_STARVING;
     return true;
-}
-
-static bool awaits_provider(const struct provision *p)
-{
-    if(p->tier != PROVISION_HUNGRY || p->provider == NULL_UID)
-        return false;
-    return G_EntityExists(p->provider) && !G_EntityIsZombie(p->provider);
 }
 
 static void update(uint32_t uid, struct provision *p)
@@ -520,19 +829,33 @@ static void update(uint32_t uid, struct provision *p)
     if(p->tier == PROVISION_HUNGRY && s_now_ms - p->tier_since_ms >= p->starve_after_ms) {
         set_tier(uid, p, PROVISION_STARVING);
     }
-    /* One billeted is fed ahead, so that it is never hungry while its district has food */
-    if(p->billet && p->meals == 0 && s_now_ms >= p->retry_ms
-    && (p->tier != PROVISION_FED || s_now_ms + ahead_ms(p, EAT_AHEAD_SHARE) >= p->next_due_ms)) {
-        if(billet_meal(uid, p))
+    /* Fed where it stands ahead of going hungry, in a store's reach or billeted
+     * in its realm's land, so that it never goes hungry beside food */
+    bool due = (p->tier != PROVISION_FED || s_now_ms + ahead_ms(p, EAT_AHEAD_SHARE) >= p->next_due_ms);
+    if(p->meals == 0 && due && (s_now_ms >= p->retry_ms || p->fetching != NULL_UID)) {
+        if(meal_here(uid, p))
             return;
+        /* In the reach it went for, it pushes no further into the crowd there */
+        if(p->fetching != NULL_UID && in_reach_of(uid, p->trip, p->fetching)) {
+            halt(uid);
+        }
         /* A hungry one goes to eat as any other */
-        if(p->tier == PROVISION_FED)
+        if(p->tier == PROVISION_FED && p->fetching == NULL_UID)
             p->retry_ms = s_now_ms + FETCH_RETRY_MS;
+    }
+    if(p->fetching != NULL_UID && s_now_ms - p->check_ms >= TRIP_CHECK_MS) {
+        p->check_ms = s_now_ms;
+        /* The food it went for is gone: on to the next from where it stands. A
+         * store with a reach may have moved on: after it again */
+        if(!trip_holds(uid, p->trip, p->fetching, p->good) || p->trip == TRIP_SERVER) {
+            fetch(uid, p);
+            return;
+        }
     }
     /* One jostled at the store gets no second arrival, and one kept moving in
      * the crowd about it none at all */
     if(p->fetching != NULL_UID && s_now_ms - p->fetch_ms >= FETCH_STALL_MS) {
-        float dist = dist_to(uid, p->fetching);
+        float dist = trip_dist(uid, p->trip, p->fetching, p->trip_pos);
         if(Move_Still(uid) || dist > p->fetch_dist - FETCH_MIN_PROGRESS) {
             arrive(uid);
         }else{
@@ -540,15 +863,15 @@ static void update(uint32_t uid, struct provision *p)
             p->fetch_dist = dist;
         }
     }
-    if(p->tier != PROVISION_FED && p->automatic && p->fetching == NULL_UID 
-    && s_now_ms >= p->retry_ms && !awaits_provider(p)) {
+    if(p->tier != PROVISION_FED && p->automatic && p->fetching == NULL_UID && s_now_ms >= p->retry_ms) {
         if(free_to_fetch(uid)) {
             fetch(uid, p);
         }else if(p->no_food) {
             /* One kept where it is looks again all the same: whoever holds it
              * lets it go once there is food to go for
              */
-            p->no_food = (nearest_food(uid, p) == NULL_UID);
+            struct trip_target t;
+            p->no_food = !find_trip(uid, p->good, &t);
             p->retry_ms = s_now_ms + FETCH_RETRY_MS;
         }
     }
@@ -567,39 +890,62 @@ static int quiver_max_shots(const struct quiver *q)
     return q->shots_per_unit * q->max_units;
 }
 
-static void refill(uint32_t uid, struct quiver *q, uint32_t site)
+static void end_arms_trip(uint32_t uid, struct quiver *q)
 {
-    int shots = MAX(G_Combat_GetAmmo(uid), 0);
-    int want = (quiver_max_shots(q) - shots + q->shots_per_unit - 1) / q->shots_per_unit;
-    int take = MIN(want, G_StorageSite_GetCurr(site, q->good));
-    if(take <= 0)
+    if(q->fetching != NULL_UID) {
+        E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive_quiver);
+        E_Entity_Unregister(EVENT_ORDER_ISSUED, uid, on_ordered_quiver);
+        q->fetching = NULL_UID;
+    }
+    q->tries = 0;
+    if(!q->away)
         return;
-    G_StorageSite_SetCurr(site, q->good, G_StorageSite_GetCurr(site, q->good) - take);
-    G_StorageSite_RecordConsumed(G_GetFactionID(site), q->good, take);
-    G_Combat_SetAmmo(uid, MIN(shots + take * q->shots_per_unit, quiver_max_shots(q)));
+    q->away = false;
+    Move_SetDest(uid, q->post, true);
+}
+
+/* Shots where the unit stands: from a store whose reach it is in, or, billeted,
+ * from its district's stores; whether it got any */
+static bool arms_here(uint32_t uid, struct quiver *q)
+{
+    float gap;
+    uint32_t site = nearest_server(uid, q->good, &gap);
+    if(site == NULL_UID || gap > 0.0f) {
+        site = billeted(uid) ? billet_site(uid, q->good) : NULL_UID;
+    }
+    if(site == NULL_UID)
+        return false;
+    refill(uid, q, site, spare_of(site, q->good));
+    end_arms_trip(uid, q);
+    return true;
 }
 
 static bool fetch_quiver(uint32_t uid, struct quiver *q)
 {
-    struct food_search arg = (struct food_search){
-        .faction = G_GetFactionID(uid),
-        .good = q->good,
-        .eater = uid
-    };
-    uint32_t site = G_StorageSite_NearestWithPred(G_Pos_GetXZ(uid), has_food, &arg, 0.0f);
-    if(site == NULL_UID) {
+    struct trip_target t;
+    if(!find_trip(uid, q->good, &t)) {
         q->retry_ms = s_now_ms + FETCH_RETRY_MS;
+        if(q->fetching != NULL_UID) {
+            E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive_quiver);
+            q->fetching = NULL_UID;
+            halt(uid);
+        }
         return false;
     }
-    q->fetching = site;
+    if(!q->away) {
+        q->post = G_Pos_GetXZ(uid);
+        q->tries = 0;
+        q->away = true;
+    }
+    q->fetching = t.site;
+    q->trip = t.kind;
     q->fetch_ms = s_now_ms;
-    q->post = G_Pos_GetXZ(uid);
-    q->tries = 0;
+    q->check_ms = s_now_ms;
     E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive_quiver);
     E_Entity_Unregister(EVENT_ORDER_ISSUED, uid, on_ordered_quiver);
     E_Entity_Register(EVENT_MOTION_END, uid, on_arrive_quiver, (void*)(uintptr_t)uid, G_RUNNING);
     E_Entity_Register(EVENT_ORDER_ISSUED, uid, on_ordered_quiver, (void*)(uintptr_t)uid, G_RUNNING);
-    Move_SetSurroundEntity(uid, site);
+    head_for(uid, &t);
     return true;
 }
 
@@ -609,26 +955,20 @@ static void on_arrive_quiver(void *user, void *event)
     if(!Move_Still(uid))
         return;
     E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive_quiver);
-    E_Entity_Unregister(EVENT_ORDER_ISSUED, uid, on_ordered_quiver);
 
     struct quiver *q = quiver_get(uid);
     if(!q || q->fetching == NULL_UID)
         return;
     uint32_t site = q->fetching;
-    q->fetching = NULL_UID;
-    if(!G_EntityExists(site) || G_EntityIsZombie(site))
+    if(arms_here(uid, q))
         return;
-    if(!at_store(uid, site, q->tries)) {
-        vec2_t post = q->post;
-        int tries = q->tries + 1;
-        if(fetch_quiver(uid, q)) {
-            q->post = post;
-            q->tries = tries;
-        }
+    if(q->trip == TRIP_STORE && trip_holds(uid, TRIP_STORE, site, q->good) && at_store(uid, site, q->tries)) {
+        refill(uid, q, site, spare_of(site, q->good));
+        end_arms_trip(uid, q);
         return;
     }
-    refill(uid, q, site);
-    Move_SetDest(uid, q->post, true);
+    q->tries++;
+    fetch_quiver(uid, q);
 }
 
 static void on_ordered_quiver(void *user, void *event)
@@ -640,6 +980,7 @@ static void on_ordered_quiver(void *user, void *event)
     struct quiver *q = quiver_get(uid);
     if(q) {
         q->fetching = NULL_UID;
+        q->away = false;
     }
 }
 
@@ -659,11 +1000,34 @@ static void update_quiver(uint32_t uid, struct quiver *q)
         q->empty = empty;
         E_Global_Notify(EVENT_PROVISION_CHANGED, (void*)(uintptr_t)uid, ES_ENGINE);
     }
-    bool low = (shots >= 0) && (shots * 4 <= quiver_max_shots(q));
+    if(shots < 0)
+        return;
+    /* Short of at least one unit of its shots */
+    bool short_one = (shots <= quiver_max_shots(q) - q->shots_per_unit);
+    /* A store that shoots fills its quiver out of its own stock */
+    if(G_FlagsGet(uid) & ENTITY_FLAG_STORAGE_SITE) {
+        if(short_one) {
+            refill(uid, q, uid, G_StorageSite_GetCurr(uid, q->good));
+        }
+        return;
+    }
+    if(short_one && arms_here(uid, q))
+        return;
+    if(q->fetching != NULL_UID && in_reach_of(uid, q->trip, q->fetching)) {
+        halt(uid);
+    }
+    if(q->fetching != NULL_UID && s_now_ms - q->check_ms >= TRIP_CHECK_MS) {
+        q->check_ms = s_now_ms;
+        if(!trip_holds(uid, q->trip, q->fetching, q->good) || q->trip == TRIP_SERVER) {
+            fetch_quiver(uid, q);
+            return;
+        }
+    }
     if(q->fetching != NULL_UID && s_now_ms - q->fetch_ms >= FETCH_STALL_MS && Move_Still(uid)) {
         on_arrive_quiver((void*)(uintptr_t)uid, NULL);
     }
-    if(low && q->automatic && q->fetching == NULL_UID && s_now_ms >= q->retry_ms 
+    bool low = (shots * 4 <= quiver_max_shots(q));
+    if(low && q->automatic && q->fetching == NULL_UID && s_now_ms >= q->retry_ms
     && !eating(uid) && free_to_fetch(uid)) {
         fetch_quiver(uid, q);
     }
@@ -703,6 +1067,11 @@ bool G_Provision_Init(const struct map *map)
         kh_destroy(prov, s_table);
         return false;
     }
+    if(!(s_servers = kh_init(server))) {
+        kh_destroy(quiver, s_quivers);
+        kh_destroy(prov, s_table);
+        return false;
+    }
     s_now_ms = 0;
     s_tick = 0;
     s_num_upkeep_goods = 0;
@@ -716,6 +1085,7 @@ void G_Provision_Shutdown(void)
     E_Global_Unregister(EVENT_20HZ_TICK, on_20hz_tick);
     kh_destroy(prov, s_table);
     kh_destroy(quiver, s_quivers);
+    kh_destroy(server, s_servers);
 }
 
 void G_Provision_RemoveEntity(uint32_t uid)
@@ -730,6 +1100,10 @@ void G_Provision_RemoveEntity(uint32_t uid)
         E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive_quiver);
         E_Entity_Unregister(EVENT_ORDER_ISSUED, uid, on_ordered_quiver);
         kh_del(quiver, s_quivers, k);
+    }
+    k = kh_get(server, s_servers, uid);
+    if(k != kh_end(s_servers)) {
+        kh_del(server, s_servers, k);
     }
 }
 
@@ -819,7 +1193,6 @@ bool G_Provision_Set(uint32_t uid, const char *good, int max_meals, float interv
         *p = (struct provision){0};
         p->tier = PROVISION_FED;
         p->fetching = NULL_UID;
-        p->provider = NULL_UID;
         p->meals = max_meals;
     }
     pf_strlcpy(p->good, good, sizeof(p->good));
@@ -899,7 +1272,6 @@ void G_Provision_SetAutomatic(uint32_t uid, bool on)
         *p = (struct provision){0};
         p->tier = PROVISION_FED;
         p->fetching = NULL_UID;
-        p->provider = NULL_UID;
     }
     if(p) {
         p->automatic = on;
@@ -937,50 +1309,35 @@ bool G_Provision_EatAt(uint32_t uid, uint32_t site)
     return true;
 }
 
-bool G_Provision_Feed(uint32_t uid, bool early)
+void G_Provision_SetServeRadius(uint32_t site, float radius)
 {
-    struct provision *p = prov_get(uid);
-    if(!p || !p->interval_ms)
-        return false;
-    if(G_FlagsGet(uid) & (ENTITY_FLAG_GARRISONED | ENTITY_FLAG_ZOMBIE))
-        return false;
-    if(p->tier == PROVISION_FED && p->meals > 0)
-        return false;
-    float share = early ? EARLY_AHEAD_SHARE : WORK_AHEAD_SHARE;
-    if(p->tier == PROVISION_FED && p->next_due_ms > s_now_ms + ahead_ms(p, share))
-        return false;
-
-    /* The one meal it is handed; whoever hands it out has taken it from a store already */
-    p->meals = 0;
-    p->next_due_ms = s_now_ms + p->interval_ms;
-    p->no_food = false;
-    set_tier(uid, p, PROVISION_FED);
-
-    if(p->fetching != NULL_UID) {
-        E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive);
-        p->fetching = NULL_UID;
-        /* One with a duty takes it up again by itself once it stands */
-        if(p->go_back && G_Duty_Kind(uid) == DUTY_NONE) {
-            Move_SetDest(uid, p->post, true);
-        }else{
-            Move_Stop(uid);
+    khiter_t k = kh_get(server, s_servers, site);
+    if(radius <= 0.0f) {
+        if(k != kh_end(s_servers)) {
+            kh_del(server, s_servers, k);
         }
+        return;
     }
-    return true;
+    int status;
+    k = kh_put(server, s_servers, site, &status);
+    if(status == -1)
+        return;
+    kh_value(s_servers, k) = radius;
 }
 
-void G_Provision_SetProvider(uint32_t uid, uint32_t provider)
+float G_Provision_GetServeRadius(uint32_t site)
 {
-    struct provision *p = prov_get(uid);
-    if(p) {
-        p->provider = provider;
-    }
+    khiter_t k = kh_get(server, s_servers, site);
+    return (k == kh_end(s_servers)) ? 0.0f : kh_value(s_servers, k);
 }
 
-uint32_t G_Provision_GetProvider(uint32_t uid)
+bool G_Provision_Uses(uint32_t uid, const char *good)
 {
     struct provision *p = prov_get(uid);
-    return p ? p->provider : NULL_UID;
+    if(p && p->interval_ms && !strcmp(p->good, good))
+        return true;
+    struct quiver *q = quiver_get(uid);
+    return q && q->shots_per_unit && !strcmp(q->good, good);
 }
 
 void G_Provision_SetBillet(uint32_t uid, bool on)
@@ -1119,29 +1476,6 @@ bool G_Provision_SaveState(struct SDL_RWops *stream)
         Sched_TryYield();
     });
 
-    int nproviders = 0;
-    kh_foreach(s_table, uid, p, {
-        nproviders += (p.provider != NULL_UID);
-    });
-    struct attr num_providers = (struct attr){
-        .type = TYPE_INT,
-        .val.as_int = nproviders
-    };
-    CHK_TRUE_RET(Attr_Write(stream, &num_providers, "num_providers"));
-
-    kh_foreach(s_table, uid, p, {
-
-        if(p.provider == NULL_UID)
-            continue;
-        struct attr attrs[] = {
-            {.type = TYPE_INT,  .val.as_int = uid},
-            {.type = TYPE_INT,  .val.as_int = p.provider},
-        };
-        for(int i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
-            CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "provider"));
-        }
-    });
-
     int nbillets = 0;
     kh_foreach(s_table, uid, p, {
         nbillets += p.billet;
@@ -1161,6 +1495,24 @@ bool G_Provision_SaveState(struct SDL_RWops *stream)
             .val.as_int = uid
         };
         CHK_TRUE_RET(Attr_Write(stream, &billet, "billet"));
+    });
+
+    struct attr num_servers = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = kh_size(s_servers)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_servers, "num_servers"));
+
+    float radius;
+    kh_foreach(s_servers, uid, radius, {
+
+        struct attr attrs[] = {
+            {.type = TYPE_INT,   .val.as_int = uid},
+            {.type = TYPE_FLOAT, .val.as_float = radius},
+        };
+        for(int i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
+            CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "server"));
+        }
     });
     return true;
 }
@@ -1202,7 +1554,7 @@ bool G_Provision_LoadState(struct SDL_RWops *stream)
         p->tier_since_ms = a[8].val.as_int;
         p->automatic = a[9].val.as_bool;
         p->fetching = NULL_UID;
-        p->provider = NULL_UID;
+        p->away = false;
         p->retry_ms = 0;
         p->no_food = false;
         Sched_TryYield();
@@ -1235,26 +1587,6 @@ bool G_Provision_LoadState(struct SDL_RWops *stream)
         Sched_TryYield();
     }
 
-    /* Saves from before units waited for a provider have none */
-    if(!Attr_NextKeyIs(stream, "num_providers"))
-        return true;
-    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-    CHK_TRUE_RET(attr.type == TYPE_INT);
-    const size_t num_providers = attr.val.as_int;
-
-    for(int i = 0; i < num_providers; i++) {
-
-        struct attr a[2];
-        for(int j = 0; j < 2; j++) {
-            CHK_TRUE_RET(Attr_Parse(stream, &a[j], true));
-            CHK_TRUE_RET(a[j].type == TYPE_INT);
-        }
-        struct provision *p = prov_get(a[0].val.as_int);
-        if(p) {
-            p->provider = a[1].val.as_int;
-        }
-    }
-
     /* Saves from before units were billeted have none */
     if(!Attr_NextKeyIs(stream, "num_billets"))
         return true;
@@ -1270,6 +1602,23 @@ bool G_Provision_LoadState(struct SDL_RWops *stream)
         if(p) {
             p->billet = true;
         }
+    }
+
+    /* Saves from before stores handed out what they hold have none */
+    if(!Attr_NextKeyIs(stream, "num_servers"))
+        return true;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const size_t num_servers = attr.val.as_int;
+
+    for(int i = 0; i < num_servers; i++) {
+
+        struct attr a[2];
+        CHK_TRUE_RET(Attr_Parse(stream, &a[0], true));
+        CHK_TRUE_RET(a[0].type == TYPE_INT);
+        CHK_TRUE_RET(Attr_Parse(stream, &a[1], true));
+        CHK_TRUE_RET(a[1].type == TYPE_FLOAT);
+        G_Provision_SetServeRadius(a[0].val.as_int, a[1].val.as_float);
     }
     return true;
 }
