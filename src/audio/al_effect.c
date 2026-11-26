@@ -577,8 +577,9 @@ bool Audio_Effect_Add(vec3_t pos, const char *track)
 
     ALuint source;
     audio_make_effect_source(&source, pos, buffer);
+    /* Every source of the device is playing: the effect is dropped, not failed */
     if(source == INVALID_SOURCE)
-        return false;
+        return true;
 
     uint32_t start_tick = SDL_GetTicks();
     float duration = Audio_BufferDuration(buffer);
