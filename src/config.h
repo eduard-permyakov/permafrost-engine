@@ -91,9 +91,10 @@
  */
 #define CONFIG_BILLBOARD_MIN_PX_PER_WU (2.0f)
 /* Under an orthographic camera a model renders as a billboard once its sprite
- * is magnified by no more than this on screen
+ * is magnified by no more than this on screen: a sprite drawn larger than it
+ * was baked reads as a blur next to the meshes about it
  */
-#define CONFIG_BILLBOARD_MAX_MAGNIFICATION (1.5f)
+#define CONFIG_BILLBOARD_MAX_MAGNIFICATION (1.0f)
 /* Stale atlases re-bake in the background, at most this many at once and
  * this many cells per frame between them, so a mid-session variant change
  * (camera pitch, shadow toggle, light change) is spread over frames rather
