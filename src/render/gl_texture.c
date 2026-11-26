@@ -78,6 +78,8 @@
 /* Tilesets are baked as RGBA layers (TILESET_NUM_TILES per material, from
  * gl_image_quilt.h), matching the final on-GPU format. */
 #define TILESET_CACHE_CHANNELS  (4)
+/* The RTS camera foreshortens upright walls and cloth as much as the ground */
+#define ARR_ANISOTROPY          (4.0f)
 
 KHASH_MAP_INIT_STR(tex, GLuint)
 
@@ -196,6 +198,15 @@ static void arr_alloc_levels(size_t num_elems)
         glTexImage3D(GL_TEXTURE_2D_ARRAY, lvl, ifmt, res, res, num_elems, 0,
             GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     }
+}
+
+static void arr_set_anisotropy(void)
+{
+    if(!GLEW_EXT_texture_filter_anisotropic)
+        return;
+    GLfloat max_aniso = 1.0f;
+    glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_aniso);
+    glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, MIN(ARR_ANISOTROPY, max_aniso));
 }
 
 /* Uploads a slice and its own mip chain, halved on the CPU; the driver
@@ -501,6 +512,7 @@ void R_GL_Texture_ArrayAlloc(size_t num_elems, struct texture_arr *out, GLuint t
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_LOD_BIAS, LOD_BIAS);
+    arr_set_anisotropy();
 
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
@@ -652,6 +664,7 @@ void R_GL_Texture_ArrayMake(const struct material *mats, size_t num_mats,
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_LOD_BIAS, LOD_BIAS);
+    arr_set_anisotropy();
 
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     GL_ASSERT_OK();
