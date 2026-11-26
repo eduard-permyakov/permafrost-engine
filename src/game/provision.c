@@ -91,9 +91,9 @@
 #define MAX_UPKEEP_GOODS    (4)
 /* A unit on its way to food or shots checks this often that they are still there */
 #define TRIP_CHECK_MS       (2 * 1000)
-/* A unit going to a store with a reach makes for this far into it, just past
- * its edge, and stops wherever it is once inside */
+/* A unit going to a store with a reach makes for this far into it, just past its edge */
 #define SERVE_INSIDE        (0.85f)
+#define REACH_SLACK         (8.0f)
 #define MAX_SPARE_DISTRICTS (64)
 #define UNREACHED           (1e30f)
 
@@ -348,7 +348,8 @@ static uint32_t nearest_server(uint32_t uid, const char *good, float *out_gap)
     kh_foreach(s_servers, site, radius, {
         if(!serves(site, faction, group, good))
             continue;
-        float gap = MAX(0.0f, dist_from(pos, site) - radius);
+        /* One nudged just past the edge by those about it is in reach all the same */
+        float gap = MAX(0.0f, dist_from(pos, site) - radius - REACH_SLACK);
         if(gap < best) {
             best = gap;
             ret = site;
@@ -598,12 +599,6 @@ static float trip_dist(uint32_t uid, int kind, uint32_t site, vec2_t pos)
     return PFM_Vec2_Len(&delta);
 }
 
-/* Whether the unit stands within the reach of the store with a reach it is going to */
-static bool in_reach_of(uint32_t uid, int kind, uint32_t site)
-{
-    return kind == TRIP_SERVER && dist_to(uid, site) <= G_Provision_GetServeRadius(site);
-}
-
 static void head_for(uint32_t uid, const struct trip_target *t)
 {
     switch(t->kind) {
@@ -835,10 +830,7 @@ static void update(uint32_t uid, struct provision *p)
     if(p->meals == 0 && due && (s_now_ms >= p->retry_ms || p->fetching != NULL_UID)) {
         if(meal_here(uid, p))
             return;
-        /* In the reach it went for, it pushes no further into the crowd there */
-        if(p->fetching != NULL_UID && in_reach_of(uid, p->trip, p->fetching)) {
-            halt(uid);
-        }
+
         /* A hungry one goes to eat as any other */
         if(p->tier == PROVISION_FED && p->fetching == NULL_UID)
             p->retry_ms = s_now_ms + FETCH_RETRY_MS;
@@ -846,8 +838,8 @@ static void update(uint32_t uid, struct provision *p)
     if(p->fetching != NULL_UID && s_now_ms - p->check_ms >= TRIP_CHECK_MS) {
         p->check_ms = s_now_ms;
         /* The food it went for is gone: on to the next from where it stands. A
-         * store with a reach may have moved on: after it again */
-        if(!trip_holds(uid, p->trip, p->fetching, p->good) || p->trip == TRIP_SERVER) {
+         * store with a reach it follows as it moves, so it is ordered there once */
+        if(!trip_holds(uid, p->trip, p->fetching, p->good)) {
             fetch(uid, p);
             return;
         }
@@ -1013,12 +1005,9 @@ static void update_quiver(uint32_t uid, struct quiver *q)
     }
     if(short_one && arms_here(uid, q))
         return;
-    if(q->fetching != NULL_UID && in_reach_of(uid, q->trip, q->fetching)) {
-        halt(uid);
-    }
     if(q->fetching != NULL_UID && s_now_ms - q->check_ms >= TRIP_CHECK_MS) {
         q->check_ms = s_now_ms;
-        if(!trip_holds(uid, q->trip, q->fetching, q->good) || q->trip == TRIP_SERVER) {
+        if(!trip_holds(uid, q->trip, q->fetching, q->good)) {
             fetch_quiver(uid, q);
             return;
         }
