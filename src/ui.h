@@ -88,6 +88,8 @@ void               UI_LoadingScreenTick(void);
 vec2_t             UI_ArAdjustedVRes(vec2_t vres);
 struct rect        UI_BoundsForAspectRatio(struct rect from_bounds, vec2_t from_res, 
                                            vec2_t to_res, int resize_mask);
+/* Whether any of the rectangle lies on the screen of the given virtual resolution */
+bool               UI_RectInVres(struct rect bounds, vec2_t vres);
 struct nk_context *UI_GetContext(void);
 /* The context the scripts' windows are drawn into */
 struct nk_context *UI_GetScriptContext(void);

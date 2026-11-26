@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2017-2023 Eduard Permyakov 
+ *  Copyright (C) 2017-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -1103,6 +1103,12 @@ struct rect UI_BoundsForAspectRatio(struct rect from_bounds, vec2_t from_res,
         right_x - left_x, 
         bot_y - top_y
     };
+}
+
+bool UI_RectInVres(struct rect bounds, vec2_t vres)
+{
+    return bounds.x + bounds.w > 0 && bounds.x < vres.x
+        && bounds.y + bounds.h > 0 && bounds.y < vres.y;
 }
 
 struct nk_context *UI_GetContext(void)

@@ -523,6 +523,8 @@ static void draw_badge(struct nk_context *ctx, uint32_t uid, int colour, bool li
         (struct rect){pos.x, pos.y, width, ICON_SIZE},
         vres, adj_vres, ANCHOR_DEFAULT
     );
+    if(!UI_RectInVres(adj_bounds, adj_vres))
+        return;
 
     if(nk_begin_with_vres(ctx, name,
         (struct nk_rect){adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h},

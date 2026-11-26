@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2024 Eduard Permyakov 
+ *  Copyright (C) 2024-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -270,6 +270,8 @@ static void on_update_ui(void *user, void *event)
             (struct rect){pos.x, pos.y, width, height}, 
             vres, adj_vres, ANCHOR_DEFAULT
         );
+        if(!UI_RectInVres(adj_bounds, adj_vres))
+            continue;
 
         if(nk_begin_with_vres(ctx, name, 
             (struct nk_rect){adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h}, 
