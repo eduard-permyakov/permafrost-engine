@@ -705,6 +705,9 @@ bool     M_NavIsAdjacentToIslandOBB(const struct map *map, enum nav_layer layer,
  * standing units in the way now, not the terrain alone */
 bool     M_NavObjReachableNowOBB(const struct map *map, enum nav_layer layer,
                                  vec2_t xz_src, const struct obb *obb);
+/* The ground M_NavObjReachableNowOBB judges 'xz_src' from, the same for every
+ * source on it, or 0 when there is none to judge from */
+uint64_t M_NavReachNowSourceKey(const struct map *map, enum nav_layer layer, vec2_t xz_src);
 
 size_t   M_NavCostBaseBufferSize(const struct map *map);
 size_t   M_NavBlockersBufferSize(const struct map *map);

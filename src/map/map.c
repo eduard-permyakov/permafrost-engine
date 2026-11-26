@@ -1498,6 +1498,11 @@ bool M_NavObjReachableNowOBB(const struct map *map, enum nav_layer layer,
     return N_ObjReachableNowOBB(map->nav_private, layer, map->pos, xz_src, obb);
 }
 
+uint64_t M_NavReachNowSourceKey(const struct map *map, enum nav_layer layer, vec2_t xz_src)
+{
+    return N_ReachNowSourceKey(map->nav_private, layer, map->pos, xz_src);
+}
+
 size_t M_NavCostBaseBufferSize(const struct map *map)
 {
     return N_CostBaseBufferSize(map->nav_private);

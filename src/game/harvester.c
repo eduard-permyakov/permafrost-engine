@@ -81,6 +81,10 @@
 #define STILL_ARRIVAL_TICKS (60)
 /* How often a harvester on its way to a building checks it can still get there */
 #define REACH_CHECK_TICKS   (40)
+/* How long, in 20 Hz ticks, a store's building is taken as open or walled in
+ * to movers on the same ground before it is looked at again */
+#define REACH_MEMO_TICKS    (40)
+#define REACH_MEMO_MAX      (16384)
 /* Pressing at a crowded resource this long without coming nearer, a gatherer
  * goes on to the next one, as it would have had it come up against the crowd
  * and stopped */
@@ -267,6 +271,27 @@ MPOOL_ALLOCATOR_IMPL(static, buff, buff_t)
 
 KHASH_MAP_INIT_INT(state, struct hstate)
 
+/* Movers on the same free ground (as nav judges it) and a store's building */
+struct reach_key{
+    uint64_t ground;
+    uint32_t member;
+};
+
+struct reach_memo{
+    bool     open;
+    uint32_t tick;
+};
+
+static inline khint_t reach_key_hash(struct reach_key key)
+{
+    uint64_t mixed = key.ground ^ (((uint64_t)key.member) * 0x9E3779B97F4A7C15ull);
+    return kh_int64_hash_func(mixed);
+}
+
+#define reach_key_equal(a, b) ((a).ground == (b).ground && (a).member == (b).member)
+
+KHASH_INIT(reach, struct reach_key, struct reach_memo, 1, reach_key_hash, reach_key_equal)
+
 static void on_motion_begin_harvest(void *user, void *event);
 static void on_motion_begin_travel(void *user, void *event);
 static void on_arrive_at_resource(void *user, void *event);
@@ -308,6 +333,8 @@ static khash_t(stridx)  *s_stridx;
 static bool              s_for_site;
 static mp_strbuff_t      s_stringpool;
 static khash_t(state)   *s_entity_state_table;
+/* Whether movers get beside a store's building now, as last worked out */
+static khash_t(reach)   *s_reach_memo;
 static const struct map *s_map;
 /* The 20 Hz ticks so far, to spread the reach checks over */
 static uint32_t          s_tick;
@@ -561,6 +588,33 @@ static void hstate_insert_prio(struct hstate *hs, const char *name)
     }
 }
 
+static bool member_reachable_now(enum nav_layer layer, vec2_t src, uint64_t ground, uint32_t member)
+{
+    struct obb obb;
+    if(!ground) {
+        Entity_CurrentOBB(member, &obb, false);
+        return M_NavObjReachableNowOBB(s_map, layer, src, &obb);
+    }
+
+    struct reach_key key = (struct reach_key){ground, member};
+    khiter_t k = kh_get(reach, s_reach_memo, key);
+    if(k != kh_end(s_reach_memo) && (s_tick - kh_value(s_reach_memo, k).tick) < REACH_MEMO_TICKS)
+        return kh_value(s_reach_memo, k).open;
+
+    Entity_CurrentOBB(member, &obb, false);
+    bool open = M_NavObjReachableNowOBB(s_map, layer, src, &obb);
+
+    if(kh_size(s_reach_memo) >= REACH_MEMO_MAX) {
+        kh_clear(reach, s_reach_memo);
+    }
+    int ret;
+    k = kh_put(reach, s_reach_memo, key, &ret);
+    if(ret != -1) {
+        kh_value(s_reach_memo, k) = (struct reach_memo){open, s_tick};
+    }
+    return open;
+}
+
 static bool storage_site_reachable(uint32_t ent, uint32_t site)
 {
     enum nav_layer ent_layer = Entity_NavLayer(ent);
@@ -590,11 +644,10 @@ static bool storage_site_reachable(uint32_t ent, uint32_t site)
          * cluster */
         uint32_t members[CLUSTER_FOOTPRINT_MAX];
         size_t nmembers = G_Cluster_Footprint(site, ARR_SIZE(members), members);
+        uint64_t ground = M_NavReachNowSourceKey(s_map, ent_layer, ent_pos);
         bool open = false;
         for(int i = 0; i < nmembers && !open; i++) {
-            struct obb obb;
-            Entity_CurrentOBB(members[i], &obb, false);
-            open = M_NavObjReachableNowOBB(s_map, ent_layer, ent_pos, &obb);
+            open = member_reachable_now(ent_layer, ent_pos, ground, members[i]);
         }
         if(!open)
             return false;
@@ -634,8 +687,6 @@ static bool valid_storage_site_dropoff(uint32_t curr, void *arg)
     /* Not back into the pool the load was just taken from */
     if(curr == sarg->storage || same_pool(curr, sarg->storage))
         return false;
-    if(!storage_site_reachable(sarg->ent, curr))
-        return false;
 
     int stored = G_StorageSite_GetCurr(curr, sarg->rname);
     int cap = ss_capacity(curr, sarg->rname);
@@ -645,6 +696,9 @@ static bool valid_storage_site_dropoff(uint32_t curr, void *arg)
     if(stored == cap || cap - stored < sarg->room)
         return false;
     if(!G_StorageSite_Accepts(curr, sarg->rname))
+        return false;
+    /* Last, as it walks the ground about the store */
+    if(!storage_site_reachable(sarg->ent, curr))
         return false;
 
     return true;
@@ -708,8 +762,6 @@ static bool valid_storage_site_source(uint32_t curr, void *arg)
         return false;
     if(G_StorageSite_GetDoNotTake(ent_flags, curr))
         return false;
-    if(!storage_site_reachable(sarg->ent, curr))
-        return false;
 
     /* Don't get resources from build sites - this prevents builders 
      * from 'stealing' resources back-and-forth from two nearby 
@@ -732,6 +784,9 @@ static bool valid_storage_site_source(uint32_t curr, void *arg)
         return false;
     /* Nor is what is kept, held or worked from for carrying off, whoever asks */
     if(!building_site(sarg->storage) && G_StorageSite_Surplus(curr, sarg->rname) <= 0)
+        return false;
+    /* Last, as it walks the ground about the store */
+    if(!storage_site_reachable(sarg->ent, curr))
         return false;
 
     return true;
@@ -3041,6 +3096,8 @@ bool G_Harvester_Init(const struct map *map)
         goto fail_mpool; 
     if(!(s_entity_state_table = kh_init(state)))
         goto fail_table;
+    if(!(s_reach_memo = kh_init(reach)))
+        goto fail_reach;
     if(!si_init(&s_stringpool, &s_stridx, 512))
         goto fail_strintern;
 
@@ -3051,6 +3108,8 @@ bool G_Harvester_Init(const struct map *map)
     return true;
 
 fail_strintern:
+    kh_destroy(reach, s_reach_memo);
+fail_reach:
     kh_destroy(state, s_entity_state_table);
 fail_table:
     mpa_buff_destroy(&s_mpool);
@@ -3066,6 +3125,7 @@ void G_Harvester_Shutdown(void)
     E_Global_Unregister(SDL_MOUSEBUTTONDOWN, on_mousedown);
 
     si_shutdown(&s_stringpool, s_stridx);
+    kh_destroy(reach, s_reach_memo);
     kh_destroy(state, s_entity_state_table);
     mpa_buff_destroy(&s_mpool);
 }

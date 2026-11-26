@@ -299,6 +299,8 @@ KHASH_SET_INIT_INT64(td)
 
 /* How far a ball flood looks for open ground when its goal tile is taken */
 #define OPEN_TILE_SEARCH_RINGS   (16)
+/* How far from a unit to look for the free ground it is judged to stand on */
+#define REACH_NOW_SRC_RINGS      (4)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -7506,20 +7508,33 @@ static bool n_free_island_near(struct nav_private *priv, enum nav_layer layer, v
     return false;
 }
 
+uint64_t N_ReachNowSourceKey(void *nav_private, enum nav_layer layer, vec3_t map_pos, vec2_t xz_src)
+{
+    struct nav_private *priv = nav_private;
+    struct island_ref src;
+    if(!n_free_island_near(priv, layer, map_pos, xz_src, REACH_NOW_SRC_RINGS, &src))
+        return 0;
+    return 1
+        + (((uint64_t)layer) << 56)
+        + (((uint64_t)src.chunk.r) << 40)
+        + (((uint64_t)src.chunk.c) << 24)
+        + src.liid;
+}
+
 bool N_ObjReachableNowOBB(void *nav_private, enum nav_layer layer, vec3_t map_pos,
                           vec2_t xz_src, const struct obb *obb)
 {
     PERF_ENTER();
     assert(Sched_UsingBigStack());
 
-    enum{ MAX_COMPONENTS = 64, MAX_ISLANDS = 32, SRC_REACH = 4, CROWD_RINGS = 2 };
+    enum{ MAX_COMPONENTS = 64, MAX_ISLANDS = 32, CROWD_RINGS = 2 };
     struct nav_private *priv = nav_private;
     struct map_resolution res;
     N_GetResolution(priv, &res);
 
     /* With no free ground about it to judge from, the unit is taken at its word */
     struct island_ref src;
-    if(!n_free_island_near(priv, layer, map_pos, xz_src, SRC_REACH, &src))
+    if(!n_free_island_near(priv, layer, map_pos, xz_src, REACH_NOW_SRC_RINGS, &src))
         PERF_RETURN(true);
 
     int src_comps[MAX_COMPONENTS];

@@ -707,6 +707,14 @@ bool N_ObjReachableNowOBB(void *nav_private, enum nav_layer layer, vec3_t map_po
                           vec2_t xz_src, const struct obb *obb);
 
 /* ------------------------------------------------------------------------
+ * Returns the free ground N_ObjReachableNowOBB judges a unit at the source
+ * from, as a key equal for every source on the same ground, or 0 with none
+ * near, when the unit is taken at its word.
+ * ------------------------------------------------------------------------
+ */
+uint64_t N_ReachNowSourceKey(void *nav_private, enum nav_layer layer, vec3_t map_pos, vec2_t xz_src);
+
+/* ------------------------------------------------------------------------
  * Returns 'true' if the two locations are currenntly reachable from one another.
  * ------------------------------------------------------------------------
  */
