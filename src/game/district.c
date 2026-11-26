@@ -1470,5 +1470,7 @@ bool G_District_AllowsBuilding(uint32_t uid)
     int faction = G_GetFactionID(uid);
     if(faction < 0 || faction >= MAX_FACTIONS)
         return false;
-    return building_district(&s_claims[faction], uid) != 0;
+    /* Only a hub standing holds land to build on: one being built holds it
+     * only from other hubs */
+    return building_district(&s_fields[faction][LAYER_GROUND], uid) != 0;
 }
