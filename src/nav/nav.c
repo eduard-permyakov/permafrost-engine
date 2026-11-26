@@ -1,6 +1,6 @@
 /* 
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -1801,20 +1801,20 @@ static int n_closest_island_tiles(const struct nav_private *priv,
     struct map_resolution res;
     N_GetResolution(priv, &res);
 
+    /* The tiles reached, not a flag for every tile of the map: the search
+     * mostly ends a few tiles out, and clearing the map's worth each time
+     * was most of its cost */
+    khash_t(td) *visited = kh_init(td);
+    if(!visited || kh_resize(td, visited, 256) < 0) {
+        kh_destroy(td, visited);
+        return 0;
+    }
+    int put;
+    kh_put(td, visited, td_key(&target), &put);
+
     queue_td_t frontier;
     queue_td_init(&frontier, 1024);
     queue_td_push(&frontier, &target);
-
-    const size_t count = res.chunk_h * res.chunk_w * res.tile_h * res.tile_w;
-    STALLOC(bool, visited, count);
-    memset(visited, 0, count);
-
-    const size_t stride_a = res.chunk_w * res.tile_h * res.tile_w;
-    const size_t stride_b = res.tile_h * res.tile_w;
-    const size_t stride_c = res.tile_w;
-
-    visited[target.chunk_r * stride_a + target.chunk_c * stride_b 
-          + target.tile_r  * stride_c + target.tile_c] = true;
 
     int ret = 0;
     int first_mh_dist = -1;
@@ -1845,8 +1845,7 @@ static int n_closest_island_tiles(const struct nav_private *priv,
             const struct nav_chunk *chunk = 
                 &priv->chunks[layer][IDX(neighb.chunk_r, priv->width, neighb.chunk_c)];
 
-            if(visited[neighb.chunk_r * stride_a + neighb.chunk_c * stride_b
-                     + neighb.tile_r  * stride_c + neighb.tile_c])
+            if(kh_get(td, visited, td_key(&neighb)) != kh_end(visited))
                 continue;
 
             bool skip = (chunk->islands[neighb.tile_r][neighb.tile_c] != global_iid);
@@ -1869,8 +1868,7 @@ static int n_closest_island_tiles(const struct nav_private *priv,
                     goto done;
             }
 
-            visited[neighb.chunk_r * stride_a + neighb.chunk_c * stride_b
-                  + neighb.tile_r  * stride_c + neighb.tile_c] = true;
+            kh_put(td, visited, td_key(&neighb), &put);
             if(n_tile_walled(chunk, neighb.tile_r, neighb.tile_c)
             && (!through || kh_get(td, through, td_key(&neighb)) == kh_end(through)))
                 continue;
@@ -1879,7 +1877,7 @@ static int n_closest_island_tiles(const struct nav_private *priv,
     }
 
 done:
-    STFREE(visited);
+    kh_destroy(td, visited);
     queue_td_destroy(&frontier);
     return ret; 
 }
