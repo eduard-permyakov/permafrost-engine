@@ -2073,12 +2073,15 @@ static void g_scene_minimap(struct scene_minimap *out)
     vec3_t color_map[MAX_FACTIONS];
     G_GetFactions(NULL, color_map, NULL);
 
-    uint32_t curr;
-    kh_foreach_key(s_gs.active, curr, {
+    /* Over the flags, not the active entities: the trees and other scenery that
+     * the minimap leaves out are skipped without a lookup each */
+    uint32_t curr, flags;
+    kh_foreach(s_gs.ent_flag_map, curr, flags, {
 
-        uint32_t flags = G_FlagsGet(curr);
         if(!s_gs.minimap_render_all 
         && !(flags & (ENTITY_FLAG_MOVABLE | ENTITY_FLAG_BUILDING)))
+            continue;
+        if(kh_get(entity, s_gs.active, curr) == kh_end(s_gs.active))
             continue;
         vec2_t xz_pos = G_Pos_GetXZ(curr);
         if(!G_Fog_PlayerVisible(xz_pos))
