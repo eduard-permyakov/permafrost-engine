@@ -69,7 +69,7 @@
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
 #define MAX(a, b)           ((a) > (b) ? (a) : (b))
-#define MIN_ARRAY_LAYERS    (4)
+#define ARRAY_LAYER_STEP    (8)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -99,6 +99,16 @@ static int num_mip_levels(int res)
     return ret;
 }
 
+/* Layers are kept DXT5-compressed where the driver allows. Growing the array
+ * then copies them with ARB_copy_image, as a blit cannot write a compressed texture.
+ */
+static GLenum array_internal_format(void)
+{
+    if(GLEW_EXT_texture_compression_s3tc && GLEW_ARB_copy_image)
+        return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+    return GL_RGBA8;
+}
+
 static void array_alloc(int layers, struct texture_arr *out)
 {
     out->tunit = DECAL_TUNIT;
@@ -107,9 +117,10 @@ static void array_alloc(int layers, struct texture_arr *out)
     glBindTexture(GL_TEXTURE_2D_ARRAY, out->id);
 
     int nmips = num_mip_levels(s_tex_res);
+    GLenum ifmt = array_internal_format();
     for(int i = 0; i < nmips; i++) {
         int res = MAX(s_tex_res >> i, 1);
-        glTexImage3D(GL_TEXTURE_2D_ARRAY, i, GL_RGBA8, res, res, layers, 0,
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, i, ifmt, res, res, layers, 0,
             GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     }
 
@@ -128,9 +139,7 @@ static bool array_reserve(int layer)
     if(layer < s_tex_layers)
         return true;
 
-    int new_layers = MAX(s_tex_layers * 2, MIN_ARRAY_LAYERS);
-    while(new_layers <= layer)
-        new_layers *= 2;
+    int new_layers = (layer / ARRAY_LAYER_STEP + 1) * ARRAY_LAYER_STEP;
 
     GLint max_layers;
     glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &max_layers);
