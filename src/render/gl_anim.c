@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2025 Eduard Permyakov 
+ *  Copyright (C) 2025-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -63,8 +63,8 @@
 #define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_RENDER, MEM_SUB_RENDER_GL_ANIM)
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_RENDER, MEM_SUB_RENDER_GL_ANIM)
 
-#define MAX(a, b)               ((a) > (b) ? (a) : (b))
 #define DEFAULT_POSE_BUFF_SIZE  (16*1024*1024)
+#define POSE_BUFF_HEADROOM(_n)  ((_n) / 4)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -154,8 +154,8 @@ void R_GL_AnimAppendData(GLfloat *data, size_t *size)
     size_t left = s_pose_buff_size - s_pose_buff_used;
 
     if(left < *size) {
-        size_t newsize = MAX(s_pose_buff_size * 2, s_pose_buff_size + *size);
-        realloc_vbo(s_pose_buff_size, newsize);
+        size_t need = s_pose_buff_used + *size;
+        realloc_vbo(s_pose_buff_used, need + POSE_BUFF_HEADROOM(need));
     }
 
     glBindBuffer(GL_TEXTURE_BUFFER, s_pose_buff_vbo);

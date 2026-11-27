@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2025 Eduard Permyakov 
+ *  Copyright (C) 2025-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -73,6 +73,7 @@ struct anim_data_desc{
 
 KHASH_MAP_INIT_STR(id, uint32_t)
 KHASH_MAP_INIT_INT(desc, struct anim_data_desc)
+KHASH_MAP_INIT_INT64(content, uint32_t)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -82,6 +83,8 @@ static uint32_t          s_next_id = 0;
 static uint32_t          s_next_offset = 0;
 static khash_t(id)      *s_pfobj_id_map;
 static khash_t(desc)    *s_id_desc_map;
+/* Pose data hash to the id of the first data with those contents */
+static khash_t(content) *s_content_id_map;
 
 static khash_t(stridx)  *s_stridx;
 static mp_strbuff_t      s_stringpool;
@@ -142,16 +145,74 @@ static struct anim_data_desc anim_copy_data(const struct anim_data *data, GLfloa
     return ret;
 }
 
-static void add_mappings(const char *pfobj, uint32_t id, const struct anim_data_desc *desc)
+/* FNV-1a over 64-bit words, with a fold of the high bits into the low after
+ * each one, as the multiply alone only carries low bits upwards
+ */
+static uint64_t anim_buff_hash(const GLfloat *buff, size_t size)
+{
+    const uint64_t *words = (const uint64_t*)buff;
+    uint64_t ret = 14695981039346656037ull;
+
+    for(size_t i = 0; i < size / sizeof(uint64_t); i++) {
+        ret ^= words[i];
+        ret *= 1099511628211ull;
+        ret ^= ret >> 29;
+    }
+    return ret;
+}
+
+static bool same_layout(const struct anim_data_desc *a, const struct anim_data_desc *b)
+{
+    if(a->size != b->size || a->njoints != b->njoints || a->nanims != b->nanims)
+        return false;
+    for(int i = 0; i < a->nanims; i++) {
+        if(a->anim_set_offsets[i] - a->base_offset != b->anim_set_offsets[i] - b->base_offset)
+            return false;
+    }
+    return true;
+}
+
+/* The LODs of a model carry its skeleton and clips, so they share its pose data
+ * rather than append another copy of it
+ */
+static bool find_same_data(uint64_t hash, const struct anim_data_desc *desc, uint32_t *out_id)
+{
+    khiter_t k = kh_get(content, s_content_id_map, hash);
+    if(k == kh_end(s_content_id_map))
+        return false;
+
+    uint32_t id = kh_val(s_content_id_map, k);
+    k = kh_get(desc, s_id_desc_map, id);
+    assert(k != kh_end(s_id_desc_map));
+    if(!same_layout(&kh_val(s_id_desc_map, k), desc))
+        return false;
+
+    *out_id = id;
+    return true;
+}
+
+static void add_pfobj_mapping(const char *pfobj, uint32_t id)
 {
     int status;
     khiter_t k = kh_put(id, s_pfobj_id_map, pfobj, &status);
     assert(status != -1);
     kh_value(s_pfobj_id_map, k) = id;
+}
 
-    k = kh_put(desc, s_id_desc_map, id, &status);
+static void add_mappings(const char *pfobj, uint32_t id, const struct anim_data_desc *desc,
+                         uint64_t hash)
+{
+    int status;
+    add_pfobj_mapping(pfobj, id);
+
+    khiter_t k = kh_put(desc, s_id_desc_map, id, &status);
     assert(status != -1);
     kh_value(s_id_desc_map, k) = *desc;
+
+    k = kh_put(content, s_content_id_map, hash, &status);
+    assert(status != -1);
+    if(status != 0)
+        kh_value(s_content_id_map, k) = id;
 }
 
 /*****************************************************************************/
@@ -171,8 +232,14 @@ bool A_Texture_Init(void)
     if(!s_id_desc_map)
         goto fail_id_desc_map;
 
+    s_content_id_map = kh_init(content);
+    if(!s_content_id_map)
+        goto fail_content_id_map;
+
     return true;
 
+fail_content_id_map:
+    kh_destroy(desc, s_id_desc_map);
 fail_id_desc_map:
     kh_destroy(id, s_pfobj_id_map);
 fail_pfobj_id_map:
@@ -183,6 +250,7 @@ fail_strintern:
 
 void A_Texture_Shutdown(void)
 {
+    kh_destroy(content, s_content_id_map);
     kh_destroy(desc, s_id_desc_map);
     kh_destroy(id, s_pfobj_id_map);
     si_shutdown(&s_stringpool, s_stridx);
@@ -207,10 +275,17 @@ bool A_Texture_AppendData(const char *pfobj, const struct anim_data *data, uint3
 
     struct anim_data_desc desc = anim_copy_data(data, buff);
     assert(desc.size == size);
+
+    uint64_t hash = anim_buff_hash(buff, size);
+    if(find_same_data(hash, &desc, out_id)) {
+        add_pfobj_mapping(str, *out_id);
+        return true;
+    }
+
     uint32_t new_id = s_next_id++;
     s_next_offset += desc.size;
 
-    add_mappings(str, new_id, &desc);
+    add_mappings(str, new_id, &desc, hash);
     R_PushCmd((struct rcmd){
         .func = R_GL_AnimAppendData,
         .nargs = 2,
