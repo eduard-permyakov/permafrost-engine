@@ -76,6 +76,8 @@
  * changing any of them invalidates the on-disk atlases.
  */
 #define CONFIG_BILLBOARD_AZIMUTHS   (8)
+/* Animated models, the units, turn freely and are seen most: twice the azimuths */
+#define CONFIG_BILLBOARD_AZIMUTHS_ANIMATED  (16)
 /* Static models at least this elongated in footprint bake the finer azimuth
  * set below: coarse bins visibly rotate a long sprite about its centre, and
  * 72 bins are exactly the editor's 5-degree rotation step.

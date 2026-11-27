@@ -290,7 +290,7 @@ static void bb_extend_metrics(const struct aabb *aabb, float *inout_radius,
 static int bb_azimuth_count(const struct aabb *aabb, int nclips)
 {
     if(nclips > 0)
-        return CONFIG_BILLBOARD_AZIMUTHS;
+        return CONFIG_BILLBOARD_AZIMUTHS_ANIMATED;
 
     float xspan = aabb->x_max - aabb->x_min;
     float zspan = aabb->z_max - aabb->z_min;
