@@ -5956,13 +5956,15 @@ void N_ServicePathRequest(void *nav_private, vec3_t map_pos, struct target targe
         layer = N_DestLayer(id);
         faction_id = N_DestFactionID(id);
 
+        /* A destination walled in since the order resolves to the nearest ground
+         * the unit can reach, whose fields are kept under that ground's id */
         if(!N_FC_GetDestFFMapping(priv->fieldcache, id, chunk, n_lookup_island(priv, layer, tile), &ffid)) {
             dest_id_t ret;
             if(!n_request_path(nav_private, xz, target.point_seek.dest_xz, faction_id, map_pos, layer,
                                N_DestUsesRoads(id), &ret))
                 return;
-            assert(ret == id);
-            N_FC_GetDestFFMapping(priv->fieldcache, id, chunk, n_lookup_island(priv, layer, tile), &ffid);
+            if(!N_FC_GetDestFFMapping(priv->fieldcache, ret, chunk, n_lookup_island(priv, layer, tile), &ffid))
+                return;
         }
         const struct flow_field *cur = N_FC_FlowFieldAt(priv->fieldcache, ffid);
         if(!cur || cur->field[tile.tile_r][tile.tile_c].dir_idx == FD_NONE
@@ -5971,8 +5973,8 @@ void N_ServicePathRequest(void *nav_private, vec3_t map_pos, struct target targe
             if(!n_request_path(nav_private, xz, target.point_seek.dest_xz, faction_id, map_pos, layer,
                                N_DestUsesRoads(id), &ret))
                 return;
-            assert(ret == id);
-            N_FC_GetDestFFMapping(priv->fieldcache, id, chunk, n_lookup_island(priv, layer, tile), &ffid);
+            if(!N_FC_GetDestFFMapping(priv->fieldcache, ret, chunk, n_lookup_island(priv, layer, tile), &ffid))
+                return;
         }
     }else{
 
