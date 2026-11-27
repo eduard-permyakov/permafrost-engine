@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -185,6 +185,52 @@ union top_face_vbuff{
         struct terrain_vert e1;
         struct terrain_vert se1;
     };
+};
+
+/* Indices into 'terrain_tile_attrs.wall_v' and the corners of a face */
+enum{
+    CORNER_NW = 0,
+    CORNER_NE,
+    CORNER_SE,
+    CORNER_SW,
+};
+
+/* Indices into 'terrain_tile_attrs.corners' */
+enum{
+    ADJ_SW = 0,
+    ADJ_SE,
+    ADJ_NW,
+    ADJ_NE,
+};
+
+/* The mirror of the terrain vertex shader's tables, which rebuild a tile's
+ * vertex attributes from its 'terrain_tile_attrs'. The walls are in the order
+ * R_TileGetVertices writes them: front, back, left, right.
+ */
+static const int s_wall_vert_corner[VERTS_PER_SIDE_FACE] = {
+    CORNER_NW, CORNER_NE, CORNER_SW, CORNER_SE, CORNER_SW, CORNER_NE
+};
+static const int s_wall_top_corner[4][2] = {
+    {CORNER_SW, CORNER_SE}, {CORNER_NE, CORNER_NW}, {CORNER_NW, CORNER_SW}, {CORNER_SE, CORNER_NE}
+};
+static const vec3_t s_wall_normals[4] = {
+    {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, -1.0f}, {1.0f, 0.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}
+};
+static const vec2_t s_top_uvs[VERTS_PER_TOP_FACE] = {
+    {1.0f, 0.0f}, {0.5f, 0.0f}, {0.5f, 0.5f},
+    {0.5f, 0.5f}, {0.5f, 0.0f}, {0.0f, 0.0f},
+    {0.0f, 0.0f}, {0.0f, 0.5f}, {0.5f, 0.5f},
+    {0.5f, 0.5f}, {0.0f, 0.5f}, {0.0f, 1.0f},
+    {0.0f, 1.0f}, {0.5f, 1.0f}, {0.5f, 0.5f},
+    {0.5f, 0.5f}, {0.5f, 1.0f}, {1.0f, 1.0f},
+    {1.0f, 1.0f}, {1.0f, 0.5f}, {0.5f, 0.5f},
+    {0.5f, 0.5f}, {1.0f, 0.5f}, {1.0f, 0.0f},
+};
+/* The corners whose materials the triangles of each top-face quadrant (south,
+ * west, north, east) blend between
+ */
+static const int s_quadrant_adj[4][2] = {
+    {ADJ_SW, ADJ_SE}, {ADJ_SW, ADJ_NW}, {ADJ_NW, ADJ_NE}, {ADJ_SE, ADJ_NE}
 };
 
 /*****************************************************************************/
@@ -986,6 +1032,141 @@ static void tile_build_verts(const struct map *map, const struct tile_desc *td, 
     }
 }
 
+static void tile_attrs_pack(const struct terrain_vert *verts, struct terrain_tile_attrs *out)
+{
+    const struct terrain_vert *top = verts + 4 * VERTS_PER_SIDE_FACE;
+    const struct terrain_vert *south_provoking = top + 0*3;
+    const struct terrain_vert *north_provoking = top + 4*3;
+
+    out->wang_index = verts[0].wang_index;
+    out->mid_no_bump = top[0].middle_indices | ((uint32_t)verts[0].no_bump_map << 16);
+    out->tb_indices = top[0].tb_indices;
+    out->lr_indices = top[0].lr_indices;
+
+    CPY2(out->corners[ADJ_SW], south_provoking->c1_indices);
+    CPY2(out->corners[ADJ_SE], south_provoking->c2_indices);
+    CPY2(out->corners[ADJ_NW], north_provoking->c1_indices);
+    CPY2(out->corners[ADJ_NE], north_provoking->c2_indices);
+
+    for(int i = 0; i < ARR_SIZE(out->tris); i++) {
+        const struct terrain_vert *provoking = verts + i * 3;
+        out->tris[i] = ((uint32_t)provoking->material_idx & 0xffff)
+                     | ((uint32_t)provoking->blend_mode << 16);
+    }
+    for(int f = 0; f < 4; f++) {
+        out->wall_v[s_wall_top_corner[f][0]] = verts[f * VERTS_PER_SIDE_FACE + 0].uv.y;
+        out->wall_v[s_wall_top_corner[f][1]] = verts[f * VERTS_PER_SIDE_FACE + 1].uv.y;
+    }
+    for(int i = 0; i < VERTS_PER_TOP_FACE; i++) {
+        memcpy(out->top_normals[i], top[i].normal.raw, sizeof(out->top_normals[i]));
+    }
+}
+
+#ifndef NDEBUG
+
+/* The vertex attributes the terrain vertex shader rebuilds from a tile's record;
+ * the flat ones are only meaningful for a triangle's provoking (first) vertex.
+ */
+static struct terrain_vert tile_attrs_vert(const struct terrain_tile_attrs *attrs, int vert)
+{
+    struct terrain_vert ret = {0};
+    int tri = vert / 3;
+
+    ret.wang_index = attrs->wang_index;
+    ret.no_bump_map = attrs->mid_no_bump >> 16;
+    ret.material_idx = attrs->tris[tri] & 0xffff;
+    ret.blend_mode = attrs->tris[tri] >> 16;
+
+    if(vert < 4 * VERTS_PER_SIDE_FACE) {
+
+        int face = vert / VERTS_PER_SIDE_FACE;
+        int corner = s_wall_vert_corner[vert % VERTS_PER_SIDE_FACE];
+
+        ret.normal = s_wall_normals[face];
+        ret.uv.x = (corner == CORNER_NE || corner == CORNER_SE) ? 1.0f : 0.0f;
+        ret.uv.y = (corner == CORNER_NW) ? attrs->wall_v[s_wall_top_corner[face][0]]
+                 : (corner == CORNER_NE) ? attrs->wall_v[s_wall_top_corner[face][1]]
+                 : 0.0f;
+        return ret;
+    }
+
+    int top_vert = vert - 4 * VERTS_PER_SIDE_FACE;
+    int quadrant = top_vert / 6;
+
+    memcpy(ret.normal.raw, attrs->top_normals[top_vert], sizeof(ret.normal.raw));
+    ret.uv = s_top_uvs[top_vert];
+    ret.middle_indices = attrs->mid_no_bump & 0xffff;
+    ret.tb_indices = attrs->tb_indices;
+    ret.lr_indices = attrs->lr_indices;
+    CPY2(ret.c1_indices, attrs->corners[s_quadrant_adj[quadrant][0]]);
+    CPY2(ret.c2_indices, attrs->corners[s_quadrant_adj[quadrant][1]]);
+    return ret;
+}
+
+static bool tile_attrs_match(const struct terrain_tile_attrs *attrs, const struct terrain_vert *verts)
+{
+    for(int i = 0; i < VERTS_PER_TILE; i++) {
+
+        struct terrain_vert vert = tile_attrs_vert(attrs, i);
+        if(memcmp(vert.uv.raw, verts[i].uv.raw, sizeof(vert.uv.raw))
+        || memcmp(vert.normal.raw, verts[i].normal.raw, sizeof(vert.normal.raw)))
+            return false;
+
+        if(i % 3)
+            continue;
+
+        if(vert.material_idx   != verts[i].material_idx
+        || vert.blend_mode     != verts[i].blend_mode
+        || vert.no_bump_map    != verts[i].no_bump_map
+        || vert.middle_indices != verts[i].middle_indices
+        || vert.c1_indices[0]  != verts[i].c1_indices[0]
+        || vert.c1_indices[1]  != verts[i].c1_indices[1]
+        || vert.c2_indices[0]  != verts[i].c2_indices[0]
+        || vert.c2_indices[1]  != verts[i].c2_indices[1]
+        || vert.tb_indices     != verts[i].tb_indices
+        || vert.lr_indices     != verts[i].lr_indices
+        || vert.wang_index     != verts[i].wang_index)
+            return false;
+    }
+    return true;
+}
+
+#endif
+
+void R_GL_TileUpload(const struct render_private *priv, const struct terrain_vert *verts,
+                     size_t first, size_t ntiles)
+{
+    ASSERT_IN_RENDER_THREAD();
+
+    vec3_t *pos = PF_MALLOC(ntiles * VERTS_PER_TILE * sizeof(vec3_t));
+    struct terrain_tile_attrs *attrs = PF_MALLOC(ntiles * sizeof(struct terrain_tile_attrs));
+    if(!pos || !attrs)
+        goto out;
+
+    for(size_t t = 0; t < ntiles; t++) {
+
+        const struct terrain_vert *tile_verts = verts + t * VERTS_PER_TILE;
+        for(int i = 0; i < VERTS_PER_TILE; i++) {
+            pos[t * VERTS_PER_TILE + i] = tile_verts[i].pos;
+        }
+        tile_attrs_pack(tile_verts, &attrs[t]);
+        assert(tile_attrs_match(&attrs[t], tile_verts));
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, priv->mesh.VBO);
+    glBufferSubData(GL_ARRAY_BUFFER, first * VERTS_PER_TILE * sizeof(vec3_t),
+        ntiles * VERTS_PER_TILE * sizeof(vec3_t), pos);
+
+    glBindBuffer(GL_TEXTURE_BUFFER, priv->mesh.tile_attrs_buff);
+    glBufferSubData(GL_TEXTURE_BUFFER, first * sizeof(struct terrain_tile_attrs),
+        ntiles * sizeof(struct terrain_tile_attrs), attrs);
+
+out:
+    PF_FREE(pos);
+    PF_FREE(attrs);
+    GL_ASSERT_OK();
+}
+
 /* The chunk buffers are only ever written with glBufferSubData: the driver keeps
  * a buffer that gets mapped in host memory and streams it on every draw.
  */
@@ -1006,8 +1187,7 @@ void R_GL_TilePatchChunk(void *chunk_rprivate, const struct map *map, const int 
         tile_build_verts(map, &td, vbuff + (r * TILES_PER_CHUNK_WIDTH + c) * VERTS_PER_TILE);
     }}
 
-    glBindBuffer(GL_ARRAY_BUFFER, priv->mesh.VBO);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, nverts * sizeof(struct terrain_vert), vbuff);
+    R_GL_TileUpload(priv, vbuff, 0, TILES_PER_CHUNK_WIDTH * TILES_PER_CHUNK_HEIGHT);
     PF_FREE(vbuff);
 
     GL_ASSERT_OK();
@@ -1021,7 +1201,6 @@ void R_GL_TileUpdate(void *chunk_rprivate, const struct map *map,
     ASSERT_IN_RENDER_THREAD();
 
     const struct render_private *priv = chunk_rprivate;
-    glBindBuffer(GL_ARRAY_BUFFER, priv->mesh.VBO);
 
     for(size_t i = 0; i < *num_descs; i++) {
 
@@ -1029,7 +1208,7 @@ void R_GL_TileUpdate(void *chunk_rprivate, const struct map *map,
         size_t idx = descs[i].tile_r * TILES_PER_CHUNK_WIDTH + descs[i].tile_c;
 
         tile_build_verts(map, &descs[i], verts);
-        glBufferSubData(GL_ARRAY_BUFFER, idx * sizeof(verts), sizeof(verts), verts);
+        R_GL_TileUpload(priv, verts, idx, 1);
     }
 
     GL_ASSERT_OK();

@@ -167,12 +167,23 @@ static GLuint terrain_baked_prog(void)
     return s_terrain_baked_prog;
 }
 
+static void chunk_tile_attrs_bind(const struct render_private *priv)
+{
+    R_GL_StateSet(GL_U_TILE_ATTRS, (struct uval){
+        .type = UTYPE_INT,
+        .val.as_int = TILE_ATTRS_TUNIT - GL_TEXTURE0
+    });
+    glActiveTexture(TILE_ATTRS_TUNIT);
+    glBindTexture(GL_TEXTURE_BUFFER, priv->mesh.tile_attrs_tex);
+}
+
 static void chunk_draw_tops(const struct render_private *priv, const mat4x4_t *model, GLuint prog)
 {
     R_GL_StateSet(GL_U_MODEL, (struct uval){
         .type = UTYPE_MAT4,
         .val.as_mat4 = *model
     });
+    chunk_tile_attrs_bind(priv);
     R_GL_Shader_InstallProg(prog);
     R_GL_ShadowMapBind();
 
@@ -213,7 +224,7 @@ void R_GL_LoadingScreenPopModel(void)
     LoadingScreen_PopRenderStatus();
 }
 
-void R_GL_InitChunk(struct render_private *priv, const char *shader, const struct vertex *vbuff)
+void R_GL_InitChunk(struct render_private *priv, const char *shader, const struct terrain_vert *vbuff)
 {
     GL_PERF_ENTER();
     ASSERT_IN_RENDER_THREAD();
@@ -227,71 +238,27 @@ void R_GL_InitChunk(struct render_private *priv, const char *shader, const struc
 
     glGenBuffers(1, &mesh->VBO);
     glBindBuffer(GL_ARRAY_BUFFER, mesh->VBO);
-    glBufferData(GL_ARRAY_BUFFER, mesh->num_verts * priv->vertex_stride, vbuff, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, mesh->num_verts * priv->vertex_stride, NULL, GL_STATIC_DRAW);
 
     /* Attribute 0 - position */
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, priv->vertex_stride, (void*)0);
     glEnableVertexAttribArray(0);
 
-    /* Attribute 1 - texture coordinates */
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, priv->vertex_stride, 
-        (void*)offsetof(struct vertex, uv));
-    glEnableVertexAttribArray(1);
+    assert(sizeof(struct terrain_tile_attrs) == TILE_ATTR_TEXELS * 16);
+    glGenBuffers(1, &mesh->tile_attrs_buff);
+    glBindBuffer(GL_TEXTURE_BUFFER, mesh->tile_attrs_buff);
+    glBufferData(GL_TEXTURE_BUFFER, CHUNK_TILES * sizeof(struct terrain_tile_attrs), NULL, GL_STATIC_DRAW);
 
-    /* Attribute 2 - normal */
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, priv->vertex_stride, 
-        (void*)offsetof(struct vertex, normal));
-    glEnableVertexAttribArray(2);
-
-    /* Attribute 3 - material index */
-    glVertexAttribIPointer(3, 1, GL_INT, priv->vertex_stride, 
-        (void*)offsetof(struct vertex, material_idx));
-    glEnableVertexAttribArray(3);
-
-    /* Attribute 4 - blend mode */
-    glVertexAttribIPointer(4, 1, GL_BYTE, priv->vertex_stride,
-        (void*)offsetof(struct terrain_vert, blend_mode));
-    glEnableVertexAttribArray(4);
-
-    /* Attribute 5 - flag if bump map should be used */
-    glVertexAttribIPointer(5, 1, GL_BYTE, priv->vertex_stride,
-        (void*)offsetof(struct terrain_vert, no_bump_map));
-    glEnableVertexAttribArray(5);
-
-    /* Attribute 6 - middle material indices packed together */
-    glVertexAttribIPointer(6, 1, GL_SHORT, priv->vertex_stride,
-      (void*)offsetof(struct terrain_vert, middle_indices));
-    glEnableVertexAttribArray(6);
-
-    /* Attribute 7 - corner 1 material indices packed together */
-    glVertexAttribIPointer(7, 2, GL_INT, priv->vertex_stride,
-        (void*)offsetof(struct terrain_vert, c1_indices));
-    glEnableVertexAttribArray(7);
-
-    /* Attribute 8 - corner 2 material indices packed together */
-    glVertexAttribIPointer(8, 2, GL_INT, priv->vertex_stride,
-        (void*)offsetof(struct terrain_vert, c2_indices));
-    glEnableVertexAttribArray(8);
-
-    /* Attribute 9 - tile top and bottom material indices packed together */
-    glVertexAttribIPointer(9, 1, GL_INT, priv->vertex_stride,
-        (void*)offsetof(struct terrain_vert, tb_indices));
-    glEnableVertexAttribArray(9);
-
-    /* Attribute 10 - tile left and right material indices packed together */
-    glVertexAttribIPointer(10, 1, GL_INT, priv->vertex_stride,
-        (void*)offsetof(struct terrain_vert, lr_indices));
-    glEnableVertexAttribArray(10);
-
-    /* Attribute 11 - the index of the Wang tile in the corresponding tileset */
-    glVertexAttribIPointer(11, 1, GL_INT, priv->vertex_stride,
-        (void*)offsetof(struct terrain_vert, wang_index));
-    glEnableVertexAttribArray(11);
+    glGenTextures(1, &mesh->tile_attrs_tex);
+    glActiveTexture(TILE_ATTRS_TUNIT);
+    glBindTexture(GL_TEXTURE_BUFFER, mesh->tile_attrs_tex);
+    glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32I, mesh->tile_attrs_buff);
 
     assert(mesh->num_verts == CHUNK_TILES * VERTS_PER_TILE);
     chunk_ebo_bind();
 
     glBindVertexArray(0);
+    R_GL_TileUpload(priv, vbuff, 0, CHUNK_TILES);
 
     GL_ASSERT_OK();
     GL_PERF_RETURN_VOID();
@@ -323,6 +290,9 @@ void R_GL_Draw(const void *render_private, mat4x4_t *model, const bool *transluc
         {0}
     }, sizeof(struct material), priv->num_materials, priv->materials);
 
+    if(priv->mesh.type == MESH_TYPE_NORMAL) {
+        chunk_tile_attrs_bind(priv);
+    }
     R_GL_Shader_InstallProg(priv->shader_prog);
 
     R_GL_ShadowMapBind();
@@ -376,6 +346,7 @@ void R_GL_DrawChunkWalls(const void *render_private, mat4x4_t *model)
         .type = UTYPE_MAT4,
         .val.as_mat4 = *model
     });
+    chunk_tile_attrs_bind(priv);
     R_GL_Shader_InstallProg(priv->shader_prog);
     R_GL_ShadowMapBind();
 

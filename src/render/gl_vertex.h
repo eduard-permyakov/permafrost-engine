@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2017-2023 Eduard Permyakov 
+ *  Copyright (C) 2017-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -78,6 +78,24 @@ struct terrain_vert{
     uint32_t  lr_indices;
     uint32_t  wang_index;
 };
+
+/* A terrain chunk's vertex buffer holds only the vertex positions. The rest of
+ * a tile's 'terrain_vert' attributes live once per tile in this record, which
+ * the terrain vertex shader reads from a buffer texture of RGBA32I texels by
+ * gl_VertexID. Keep the layout in step with shaders/vertex/terrain-shadowed.glsl.
+ */
+struct terrain_tile_attrs{
+    uint32_t  wang_index;
+    uint32_t  mid_no_bump;      /* middle_indices | no_bump_map << 16 */
+    uint32_t  tb_indices;
+    uint32_t  lr_indices;
+    uint32_t  corners[4][2];    /* SW, SE, NW, NE: the 8 materials around each */
+    uint32_t  tris[16];         /* per triangle: material_idx | blend_mode << 16 */
+    float     wall_v[4];        /* wall texture V at the NW, NE, SE, SW top corners */
+    float     top_normals[24][3];
+};
+
+#define TILE_ATTR_TEXELS (26)
 
 struct colored_vert{
     vec3_t pos;

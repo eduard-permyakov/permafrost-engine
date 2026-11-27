@@ -54,11 +54,23 @@ struct mesh{
     /* Used by MESH_TYPE_NORMAL meshes. */
     GLuint           VBO;
     GLuint           VAO;
-    /* Used by MESH_TYPE_BATCHED_INDIRECT meshes; locate the vertices within
-     * the owning batch node. */
-    struct gl_batch *batch;
-    int              vbo_idx;
-    size_t           offset;
+    /* The asset cache keeps whole render_private blobs, so the terrain fields
+     * share the batch fields' space rather than change the struct's size.
+     */
+    union{
+        /* Used by MESH_TYPE_BATCHED_INDIRECT meshes; locate the vertices within
+         * the owning batch node. */
+        struct{
+            struct gl_batch *batch;
+            int              vbo_idx;
+            size_t           offset;
+        };
+        /* A terrain chunk's per-tile attributes and the buffer texture over them */
+        struct{
+            GLuint           tile_attrs_buff;
+            GLuint           tile_attrs_tex;
+        };
+    };
 };
 
 #endif

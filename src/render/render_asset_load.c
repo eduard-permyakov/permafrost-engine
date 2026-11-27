@@ -445,7 +445,7 @@ bool R_AL_InitPrivFromTiles(const struct map *map, int chunk_r, int chunk_c,
     if(!vbuff)
         goto fail_alloc;
 
-    priv->vertex_stride = sizeof(struct terrain_vert);
+    priv->vertex_stride = sizeof(vec3_t);
     priv->mesh.num_verts = num_verts;
     priv->materials = (void*)unused_base;
     priv->num_materials = 0;

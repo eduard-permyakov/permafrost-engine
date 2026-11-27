@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2017-2023 Eduard Permyakov 
+ *  Copyright (C) 2017-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -54,20 +54,27 @@
 #define SKYBOX_TUNIT     (GL_TEXTURE13)
 #define HEIGHT_MAP_TUNIT (GL_TEXTURE14)
 #define SHADOW_MAP_TUNIT (GL_TEXTURE15)
+#define TILE_ATTRS_TUNIT (GL_TEXTURE16)
 
 struct render_private;
 struct vertex;
+struct terrain_vert;
 struct tile;
 struct tile_desc;
 struct map;
 
 /* General */
 
-void   R_GL_InitChunk(struct render_private *priv, const char *shader, const struct vertex *vbuff);
+void   R_GL_InitChunk(struct render_private *priv, const char *shader, const struct terrain_vert *vbuff);
 void   R_GL_InitObject(struct render_private *priv, const char *shader, const struct vertex *vbuff);
 void   R_GL_DrawChunkTops(const struct render_private *priv, const mat4x4_t *model, GLuint prog);
 void   R_GL_GlobalConfig(void);
 void   R_GL_SetViewport(int *x, int *y, int *w, int *h);
+
+/* Tile */
+
+void   R_GL_TileUpload(const struct render_private *priv, const struct terrain_vert *verts,
+                       size_t first, size_t ntiles);
 
 /* Shadows */
 

@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2020-2023 Eduard Permyakov 
+ *  Copyright (C) 2020-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -123,6 +123,7 @@
 #define GL_U_BAKE_TEX           "bake_tex"
 #define GL_U_BAKE_LAYER         "bake_layer"
 #define GL_U_BAKE_XFORM         "bake_xform"
+#define GL_U_TILE_ATTRS         "tile_attrs"
 #define GL_U_DECAL_TEX          "decal_tex"
 #define GL_U_BAKE_VIEW_DIR      "bake_view_dir"
 #define GL_U_BC3_SRC_TEX        "bc3_src_tex"
