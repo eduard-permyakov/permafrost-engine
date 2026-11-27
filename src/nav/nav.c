@@ -1787,6 +1787,80 @@ static bool tile_touches_any(struct tile_desc td, size_t ntiles, const struct ti
     return false;
 }
 
+/* The tiles a search outward from a tile has reached: a bit each for those
+ * about where it set out, and one for every tile of the map once it goes
+ * further */
+#define VISITED_WINDOW (128)
+
+struct visited_tiles{
+    struct map_resolution res;
+    int                   r0, c0;
+    uint64_t              near[VISITED_WINDOW * VISITED_WINDOW / 64];
+    uint64_t             *far;
+    bool                  far_failed;
+};
+
+static void visited_init(struct visited_tiles *v, struct map_resolution res, struct tile_desc centre)
+{
+    v->res = res;
+    v->r0 = centre.chunk_r * res.tile_h + centre.tile_r - VISITED_WINDOW / 2;
+    v->c0 = centre.chunk_c * res.tile_w + centre.tile_c - VISITED_WINDOW / 2;
+    memset(v->near, 0, sizeof(v->near));
+    v->far = NULL;
+    v->far_failed = false;
+}
+
+static void visited_destroy(struct visited_tiles *v)
+{
+    PF_FREE(v->far);
+}
+
+static size_t visited_far_idx(const struct visited_tiles *v, struct tile_desc td)
+{
+    size_t cols = v->res.chunk_w * v->res.tile_w;
+    size_t r = td.chunk_r * v->res.tile_h + td.tile_r;
+    size_t c = td.chunk_c * v->res.tile_w + td.tile_c;
+    return r * cols + c;
+}
+
+static int visited_near_idx(const struct visited_tiles *v, struct tile_desc td)
+{
+    int r = td.chunk_r * v->res.tile_h + td.tile_r - v->r0;
+    int c = td.chunk_c * v->res.tile_w + td.tile_c - v->c0;
+    if(r < 0 || r >= VISITED_WINDOW || c < 0 || c >= VISITED_WINDOW)
+        return -1;
+    return r * VISITED_WINDOW + c;
+}
+
+static bool visited_has(const struct visited_tiles *v, struct tile_desc td)
+{
+    int idx = visited_near_idx(v, td);
+    if(idx >= 0)
+        return v->near[idx / 64] & (1ull << (idx % 64));
+    if(!v->far)
+        return v->far_failed;
+    size_t far = visited_far_idx(v, td);
+    return v->far[far / 64] & (1ull << (far % 64));
+}
+
+static void visited_add(struct visited_tiles *v, struct tile_desc td)
+{
+    int idx = visited_near_idx(v, td);
+    if(idx >= 0) {
+        v->near[idx / 64] |= (1ull << (idx % 64));
+        return;
+    }
+    if(!v->far && !v->far_failed) {
+        size_t ntiles = v->res.chunk_w * v->res.tile_w * v->res.chunk_h * v->res.tile_h;
+        v->far = PF_CALLOC((ntiles + 63) / 64, sizeof(uint64_t));
+        v->far_failed = (v->far == NULL);
+    }
+    if(!v->far)
+        return;
+    size_t far = visited_far_idx(v, td);
+    v->far[far / 64] |= (1ull << (far % 64));
+}
+
 /* The closest tiles of the island to the target tile, searched outward from it.
  * Standing bodies are passed over, so that a tile beyond a crowd is found;
  * walls are not, save those of 'through', the footprint the search sets out
@@ -1801,16 +1875,11 @@ static int n_closest_island_tiles(const struct nav_private *priv,
     struct map_resolution res;
     N_GetResolution(priv, &res);
 
-    /* The tiles reached, not a flag for every tile of the map: the search
-     * mostly ends a few tiles out, and clearing the map's worth each time
-     * was most of its cost */
-    khash_t(td) *visited = kh_init(td);
-    if(!visited || kh_resize(td, visited, 256) < 0) {
-        kh_destroy(td, visited);
-        return 0;
-    }
-    int put;
-    kh_put(td, visited, td_key(&target), &put);
+    /* Not a flag for every tile of the map: the search mostly ends a few
+     * tiles out, and clearing the map's worth each time was most of its cost */
+    struct visited_tiles visited;
+    visited_init(&visited, res, target);
+    visited_add(&visited, target);
 
     queue_td_t frontier;
     queue_td_init(&frontier, 1024);
@@ -1845,7 +1914,7 @@ static int n_closest_island_tiles(const struct nav_private *priv,
             const struct nav_chunk *chunk = 
                 &priv->chunks[layer][IDX(neighb.chunk_r, priv->width, neighb.chunk_c)];
 
-            if(kh_get(td, visited, td_key(&neighb)) != kh_end(visited))
+            if(visited_has(&visited, neighb))
                 continue;
 
             bool skip = (chunk->islands[neighb.tile_r][neighb.tile_c] != global_iid);
@@ -1868,7 +1937,7 @@ static int n_closest_island_tiles(const struct nav_private *priv,
                     goto done;
             }
 
-            kh_put(td, visited, td_key(&neighb), &put);
+            visited_add(&visited, neighb);
             if(n_tile_walled(chunk, neighb.tile_r, neighb.tile_c)
             && (!through || kh_get(td, through, td_key(&neighb)) == kh_end(through)))
                 continue;
@@ -1877,7 +1946,7 @@ static int n_closest_island_tiles(const struct nav_private *priv,
     }
 
 done:
-    kh_destroy(td, visited);
+    visited_destroy(&visited);
     queue_td_destroy(&frontier);
     return ret; 
 }
@@ -2392,6 +2461,103 @@ static khash_t(td) *n_non_collidable_buildings_tileset(struct nav_private *priv,
     return ret;
 }
 
+/* Whether any tile of the island lies on or beside the footprint. Where none
+ * does, the footprint cannot be come up to from the island, and nothing of
+ * the island is to be found by searching outward from it */
+static bool n_island_beside(const struct nav_private *priv, enum nav_layer layer, 
+                            uint16_t global_iid, size_t ntiles, const struct tile_desc tds[])
+{
+    struct map_resolution res;
+    N_GetResolution(priv, &res);
+
+    for(int i = 0; i < ntiles; i++) {
+        for(int dr = -1; dr <= 1; dr++) {
+        for(int dc = -1; dc <= 1; dc++) {
+            struct tile_desc td = tds[i];
+            if(!M_Tile_RelativeDesc(res, &td, dc, dr))
+                continue;
+            const struct nav_chunk *chunk = 
+                &priv->chunks[layer][IDX(td.chunk_r, priv->width, td.chunk_c)];
+            if(chunk->islands[td.tile_r][td.tile_c] == global_iid)
+                return true;
+        }}
+    }
+    return false;
+}
+
+static bool n_island_tile_free(const struct nav_private *priv, enum nav_layer layer,
+                               uint16_t global_iid, struct tile_desc td)
+{
+    const struct nav_chunk *chunk = &priv->chunks[layer][IDX(td.chunk_r, priv->width, td.chunk_c)];
+    return chunk->islands[td.tile_r][td.tile_c] == global_iid
+        && chunk->blockers[td.tile_r][td.tile_c] == 0;
+}
+
+/* Whether a search outward from the whole footprint at once, by the rules of
+ * 'n_closest_island_tiles', comes on a free tile of the island. Where it does
+ * not, no search from one of the footprint's tiles can, and each of them
+ * would cover the same ground to learn it */
+static bool n_free_island_tile_about(const struct nav_private *priv, enum nav_layer layer,
+                                     uint16_t global_iid, const khash_t(td) *through,
+                                     size_t ntiles, const struct tile_desc tds[])
+{
+    if(ntiles == 0)
+        return false;
+
+    struct map_resolution res;
+    N_GetResolution(priv, &res);
+
+    struct visited_tiles visited;
+    visited_init(&visited, res, tds[0]);
+
+    queue_td_t frontier;
+    queue_td_init(&frontier, 1024);
+
+    bool ret = false;
+    for(int i = 0; i < ntiles; i++) {
+        if(n_island_tile_free(priv, layer, global_iid, tds[i])) {
+            ret = true;
+            goto done;
+        }
+        struct tile_desc from = tds[i];
+        visited_add(&visited, from);
+        queue_td_push(&frontier, &from);
+    }
+
+    while(queue_size(frontier) > 0) {
+
+        struct tile_desc curr;
+        queue_td_pop(&frontier, &curr);
+
+        for(int dr = -1; dr <= 1; dr++) {
+        for(int dc = -1; dc <= 1; dc++) {
+
+            struct tile_desc neighb = curr;
+            if(!M_Tile_RelativeDesc(res, &neighb, dc, dr))
+                continue;
+            if(visited_has(&visited, neighb))
+                continue;
+            if(n_island_tile_free(priv, layer, global_iid, neighb)) {
+                ret = true;
+                goto done;
+            }
+            visited_add(&visited, neighb);
+
+            const struct nav_chunk *chunk = 
+                &priv->chunks[layer][IDX(neighb.chunk_r, priv->width, neighb.chunk_c)];
+            if(n_tile_walled(chunk, neighb.tile_r, neighb.tile_c)
+            && (!through || kh_get(td, through, td_key(&neighb)) == kh_end(through)))
+                continue;
+            queue_td_push(&frontier, &neighb);
+        }}
+    }
+
+done:
+    visited_destroy(&visited);
+    queue_td_destroy(&frontier);
+    return ret;
+}
+
 bool n_closest_adjacent_pos(void *nav_private, enum nav_layer layer, vec3_t map_pos, vec2_t xz_src, 
                             size_t ntiles, const struct tile_desc tds[], vec2_t *out)
 {
@@ -2406,6 +2572,11 @@ bool n_closest_adjacent_pos(void *nav_private, enum nav_layer layer, vec3_t map_
     const struct nav_chunk *src_chunk 
         = &priv->chunks[layer][src_desc.chunk_r * priv->width + src_desc.chunk_c];
     const uint16_t src_iid = src_chunk->islands[src_desc.tile_r][src_desc.tile_c];
+
+    /* A building on other land, a workshop across the water: asked about
+     * every time a post or a store there is offered */
+    if(!n_island_beside(priv, layer, src_iid, ntiles, tds))
+        return false;
 
     /* The footprint, and the ring about it the layer's stamp is dilated by,
      * which the search may pass through on its way out */
@@ -2422,6 +2593,11 @@ bool n_closest_adjacent_pos(void *nav_private, enum nav_layer layer, vec3_t map_
             int status;
             kh_put(td, footprint, td_key(&td), &status);
         }}
+    }
+
+    if(!n_free_island_tile_about(priv, layer, src_iid, footprint, ntiles, tds)) {
+        kh_destroy(td, footprint);
+        return false;
     }
 
     vec2_t tile_dims = N_TileDims();
