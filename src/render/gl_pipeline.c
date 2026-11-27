@@ -247,6 +247,12 @@ static void stage_overlay(const struct render_scene *scene)
     if(scene->map) {
         struct scene_minimap minimap = scene->minimap;
         if(minimap.shown) {
+            /* The UI leaves the projection in the space of whatever it drew 
+             * last: the selection box's is the window's pixels
+             */
+            mat4x4_t ortho;
+            PFM_Mat4x4_MakeOrthographic(0.0f, minimap.vres.x, minimap.vres.y, 0.0f, -1.0f, 1.0f, &ortho);
+            R_GL_SetProj(&ortho);
             R_GL_MinimapRender(scene->map, scene->cam, &minimap.center, 
                 &minimap.side_len, &minimap.border_clr);
             R_GL_MinimapRenderUnits(scene->map, &minimap.center, &minimap.side_len,

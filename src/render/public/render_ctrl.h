@@ -168,6 +168,8 @@ struct scene_healthbars{
 
 struct scene_minimap{
     bool    shown;
+    /* The virtual resolution its position and size are given in */
+    vec2_t  vres;
     vec2_t  center;
     int     side_len;
     vec4_t  border_clr;

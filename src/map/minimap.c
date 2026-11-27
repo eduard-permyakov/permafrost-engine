@@ -407,6 +407,7 @@ void M_SceneMinimap(const struct map *map, size_t nunits, const vec2_t *posbuff,
     PFM_Vec2_Sub(&curr_bounds.b, &curr_bounds.a, &ab);
 
     out->shown = true;
+    out->vres = UI_ArAdjustedVRes(map->minimap_vres);
     out->center = center;
     out->side_len = PFM_Vec2_Len(&ab);
     out->border_clr = s_border_clr;
