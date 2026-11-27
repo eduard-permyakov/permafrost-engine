@@ -107,7 +107,7 @@ struct tex_desc{
 struct tex_arr_desc{
     struct texture_arr arr;
     /* bitfield of free slots */
-    uint32_t           free;
+    uint64_t           free;
 };
 
 struct vbo_desc{
@@ -150,7 +150,9 @@ enum batch_type{
 
 struct gl_batch{
     enum batch_type     type;
-    /* Ringbuffer for draw commands for this batch */
+    /* Ringbuffer for draw commands for this batch. A batch draws its nodes one
+     * after another, so those appended to it share the first node's rings. */
+    bool                owns_rings;
     struct gl_ring     *cmd_ring;
     /* Ringbuffer for for per-instance attributes associated
      * with the draw commands */
@@ -198,7 +200,7 @@ static size_t batch_vert_alignment(enum batch_type type)
                                    : (assert(0), 0);
 }
 
-static int batch_first_free_idx(uint32_t mask)
+static int batch_first_free_idx(uint64_t mask)
 {
     int ret = 0;
     while(mask) {
@@ -284,7 +286,7 @@ static bool batch_alloc_texarray(struct gl_batch *batch)
         return false;
 
     R_GL_Texture_ArrayAlloc(TEX_ARR_SZ, &batch->textures[batch->ntexarrs].arr, GL_TEXTURE0 + batch->ntexarrs);
-    batch->textures[batch->ntexarrs].free = ~((uint32_t)0);
+    batch->textures[batch->ntexarrs].free = ~((uint64_t)0) >> (64 - TEX_ARR_SZ);
     batch->ntexarrs++;
     return true;
 }
@@ -312,7 +314,7 @@ static bool batch_alloc_vbo(struct gl_batch *batch, size_t size)
     return true;
 }
 
-static struct gl_batch *batch_init(enum batch_type type)
+static struct gl_batch *batch_init(enum batch_type type, const struct gl_batch *head)
 {
     struct gl_batch *batch = PF_MALLOC(sizeof(struct gl_batch));
     if(!batch)
@@ -322,13 +324,14 @@ static struct gl_batch *batch_init(enum batch_type type)
     batch->ntexarrs = 0;
     batch->nvbos = 0;
     batch->next = NULL;
+    batch->owns_rings = (head == NULL);
 
-    batch->cmd_ring = R_GL_RingbufferInit(CMD_RING_SZ, RING_UBYTE);
+    batch->cmd_ring = head ? head->cmd_ring : R_GL_RingbufferInit(CMD_RING_SZ, RING_UBYTE);
     if(!batch->cmd_ring)
         goto fail_cmd_ring;
 
     size_t attr_sz = (type == BATCH_TYPE_ANIM) ? ANIM_ATTR_RING_SZ : STAT_ATTR_RING_SZ;
-    batch->attr_ring = R_GL_RingbufferInit(attr_sz, RING_FLOAT);
+    batch->attr_ring = head ? head->attr_ring : R_GL_RingbufferInit(attr_sz, RING_FLOAT);
     if(!batch->attr_ring)
         goto fail_attr_ring;
         
@@ -350,9 +353,13 @@ fail_vbo:
 fail_tex_array:
     kh_destroy(tdesc, batch->tid_desc_map);
 fail_tid_desc_map:
-    R_GL_RingbufferDestroy(batch->attr_ring);
+    if(batch->owns_rings) {
+        R_GL_RingbufferDestroy(batch->attr_ring);
+    }
 fail_attr_ring:
-    R_GL_RingbufferDestroy(batch->cmd_ring);
+    if(batch->owns_rings) {
+        R_GL_RingbufferDestroy(batch->cmd_ring);
+    }
 fail_cmd_ring:
     PF_FREE(batch);
 fail_alloc:
@@ -373,14 +380,16 @@ static void batch_destroy(struct gl_batch *batch)
         pf_metamalloc_destroy(batch->vbos[i].heap_meta);
     }
     kh_destroy(tdesc, batch->tid_desc_map);
-    R_GL_RingbufferDestroy(batch->attr_ring);
-    R_GL_RingbufferDestroy(batch->cmd_ring);
+    if(batch->owns_rings) {
+        R_GL_RingbufferDestroy(batch->attr_ring);
+        R_GL_RingbufferDestroy(batch->cmd_ring);
+    }
     PF_FREE(batch);
 }
 
 static bool batch_grow(struct gl_batch *batch)
 {
-    struct gl_batch *next = batch_init(batch->type);
+    struct gl_batch *next = batch_init(batch->type, batch);
     if(!next)
         return false;
 
@@ -453,7 +462,7 @@ static bool batch_append_tex(struct gl_batch *batch, GLuint tid, struct texture_
         slice_idx = batch_first_free_idx(batch->textures[arr_idx].free);
     }
     assert(arr_idx >= 0 && arr_idx < batch->ntexarrs);
-    assert(slice_idx >= 0 && slice_idx < 32);
+    assert(slice_idx >= 0 && slice_idx < TEX_ARR_SZ);
 
     assert(glIsTexture(batch->textures[arr_idx].arr.id));
     assert(glIsTexture(src->id));
@@ -466,7 +475,7 @@ static bool batch_append_tex(struct gl_batch *batch, GLuint tid, struct texture_
         return false;
 
     kh_value(batch->tid_desc_map, k) = (struct tex_desc){batch, arr_idx, slice_idx};
-    batch->textures[arr_idx].free &= ~(((uint32_t)0x1) << slice_idx);
+    batch->textures[arr_idx].free &= ~(((uint64_t)0x1) << slice_idx);
 
     *out_new = true;
     GL_ASSERT_OK();
@@ -478,7 +487,7 @@ static void batch_free_tex(struct gl_batch *batch, GLuint tid)
     khiter_t k = kh_get(tdesc, batch->tid_desc_map, tid);
     if(k != kh_end(batch->tid_desc_map)) {
         struct tex_desc td = kh_value(batch->tid_desc_map, k);
-        batch->textures[td.arr_idx].free |= (0x1 << td.tex_idx);
+        batch->textures[td.arr_idx].free |= (((uint64_t)0x1) << td.tex_idx);
         kh_del(tdesc, batch->tid_desc_map, k);
     }
 }
@@ -1297,11 +1306,11 @@ bool R_GL_Batch_Init(void)
     /* Allocated unconditionally up front: every entity mesh's vertex and texture
      * data lives here for its lifetime, regardless of the 'use_batch_rendering'
      * setting. */
-    s_stat_batch = batch_init(BATCH_TYPE_STAT);
+    s_stat_batch = batch_init(BATCH_TYPE_STAT, NULL);
     if(!s_stat_batch)
         goto fail_stat_batch;
 
-    s_anim_batch = batch_init(BATCH_TYPE_ANIM);
+    s_anim_batch = batch_init(BATCH_TYPE_ANIM, NULL);
     if(!s_anim_batch)
         goto fail_anim_batch;
 
@@ -1357,7 +1366,7 @@ bool R_GL_Batch_AppendMesh(struct render_private *priv, const void *vbuff)
             ok = true;
             break;
         }
-        if(node->next == NULL && !batch_grow(node))
+        if(node->next == NULL && !batch_grow(batch))
             break;
     }
 
