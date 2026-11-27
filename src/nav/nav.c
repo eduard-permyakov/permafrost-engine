@@ -1755,12 +1755,12 @@ static void n_update_soft_blocks_class(struct nav_private *priv, const struct ob
 static int manhattan_dist(struct tile_desc a, struct tile_desc b)
 {
     int dr = abs(
-        (a.chunk_r * TILES_PER_CHUNK_HEIGHT + a.tile_r) 
-      - (b.chunk_r * TILES_PER_CHUNK_HEIGHT + b.tile_r)
+        (a.chunk_r * FIELD_RES_R + a.tile_r) 
+      - (b.chunk_r * FIELD_RES_R + b.tile_r)
     );
     int dc = abs(
-        (a.chunk_c * TILES_PER_CHUNK_HEIGHT + a.tile_c) 
-      - (b.chunk_c * TILES_PER_CHUNK_HEIGHT + b.tile_c)
+        (a.chunk_c * FIELD_RES_C + a.tile_c) 
+      - (b.chunk_c * FIELD_RES_C + b.tile_c)
     );
     return dr + dc;
 }
@@ -1768,12 +1768,12 @@ static int manhattan_dist(struct tile_desc a, struct tile_desc b)
 static int chebyshev_dist(struct tile_desc a, struct tile_desc b)
 {
     int dr = abs(
-        (a.chunk_r * TILES_PER_CHUNK_HEIGHT + a.tile_r)
-      - (b.chunk_r * TILES_PER_CHUNK_HEIGHT + b.tile_r)
+        (a.chunk_r * FIELD_RES_R + a.tile_r)
+      - (b.chunk_r * FIELD_RES_R + b.tile_r)
     );
     int dc = abs(
-        (a.chunk_c * TILES_PER_CHUNK_WIDTH + a.tile_c)
-      - (b.chunk_c * TILES_PER_CHUNK_WIDTH + b.tile_c)
+        (a.chunk_c * FIELD_RES_C + a.tile_c)
+      - (b.chunk_c * FIELD_RES_C + b.tile_c)
     );
     return MAX(dr, dc);
 }
