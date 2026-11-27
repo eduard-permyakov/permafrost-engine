@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2017-2023 Eduard Permyakov 
+ *  Copyright (C) 2017-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -136,7 +136,7 @@
  * coarser than the sprites; the shadow map resolves no finer.
  */
 #define CONFIG_BILLBOARD_SIL_RES_DIV (2)
-#define CONFIG_BILLBOARD_CACHE_VER  (7)
+#define CONFIG_BILLBOARD_CACHE_VER  (8)
 /* Bounds of the on-disk impostor cache: its total size, past which the least
  * recently used atlases are deleted, and the variants kept per model.
  */

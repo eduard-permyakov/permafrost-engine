@@ -76,9 +76,10 @@ struct bb_variant{
 
 /* The textures of one baked atlas, each an array with a slice per cell */
 struct bb_atlas{
-    GLuint color;   /* RGBA, mipmapped */
+    GLuint color;   /* premultiplied colour and coverage, mipmapped */
     GLuint depth;   /* the bake's window depths */
-    GLuint surface; /* mipmapped; octahedral normal, ambient and specular strengths */
+    GLuint normal;  /* mipmapped; the octahedral normal */
+    GLuint shading; /* mipmapped; the ambient and specular strengths */
     GLuint sil;     /* the model's depths as seen from the light, at 'sil_res' */
 };
 

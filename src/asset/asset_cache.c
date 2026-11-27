@@ -76,7 +76,7 @@
 #define TEXBLOB_MAGIC       "PFTB"
 #define TEXTURE_VERSION     (1)
 #define IMPOSTOR_MAGIC      "PFIM"
-#define IMPOSTOR_VERSION    (6)
+#define IMPOSTOR_VERSION    (7)
 #define IMPOSTOR_EXT        ".pfi"
 #define MAX_PATH_LEN        (512)
 #define MAX_REL_PATH_LEN    (256)
@@ -140,6 +140,9 @@ struct impostor_hdr{
     uint32_t cell_res;
     uint32_t nslices;
     uint32_t sil_res;
+    uint32_t format;
+    uint64_t color_size;
+    uint64_t surface_size;
 };
 
 /* One file of the impostor cache, for keeping the cache within its bounds */
@@ -925,7 +928,7 @@ bool AssetCache_ImpostorLoad(const char *name, uint64_t tag, struct impostor_cac
         return false;
 
     bool ret = false;
-    void *pixels = NULL;
+    void *color = NULL;
     void *depth = NULL;
     void *surface = NULL;
     void *sil = NULL;
@@ -948,20 +951,20 @@ bool AssetCache_ImpostorLoad(const char *name, uint64_t tag, struct impostor_cac
 
     ntexels = (size_t)hdr.cell_res * hdr.cell_res * hdr.nslices;
     nsil = (size_t)hdr.sil_res * hdr.sil_res * hdr.nslices;
-    if(ntexels == 0 || nsil == 0)
+    if(ntexels == 0 || nsil == 0 || hdr.color_size == 0 || hdr.surface_size == 0)
         goto out;
 
-    pixels = PF_MALLOC(ntexels * 4);
+    color = PF_MALLOC(hdr.color_size);
     depth = PF_MALLOC(ntexels * sizeof(uint16_t));
-    surface = PF_MALLOC(ntexels * 4);
+    surface = PF_MALLOC(hdr.surface_size);
     sil = PF_MALLOC(nsil * sizeof(uint16_t));
-    if(!pixels || !depth || !surface || !sil)
+    if(!color || !depth || !surface || !sil)
         goto fail;
-    if(SDL_RWread(stream, pixels, ntexels * 4, 1) != 1)
+    if(SDL_RWread(stream, color, hdr.color_size, 1) != 1)
         goto fail;
     if(SDL_RWread(stream, depth, ntexels * sizeof(uint16_t), 1) != 1)
         goto fail;
-    if(SDL_RWread(stream, surface, ntexels * 4, 1) != 1)
+    if(SDL_RWread(stream, surface, hdr.surface_size, 1) != 1)
         goto fail;
     if(SDL_RWread(stream, sil, nsil * sizeof(uint16_t), 1) != 1)
         goto fail;
@@ -977,7 +980,10 @@ bool AssetCache_ImpostorLoad(const char *name, uint64_t tag, struct impostor_cac
     out->cell_res = hdr.cell_res;
     out->nslices = hdr.nslices;
     out->sil_res = hdr.sil_res;
-    out->pixels = pixels;
+    out->format = hdr.format;
+    out->color_size = hdr.color_size;
+    out->surface_size = hdr.surface_size;
+    out->color = color;
     out->depth = depth;
     out->surface = surface;
     out->sil = sil;
@@ -985,8 +991,8 @@ bool AssetCache_ImpostorLoad(const char *name, uint64_t tag, struct impostor_cac
     goto out;
 
 fail:
-    if(pixels)
-        PF_FREE(pixels);
+    if(color)
+        PF_FREE(color);
     if(depth)
         PF_FREE(depth);
     if(surface)
@@ -1012,11 +1018,11 @@ bool AssetCache_ImpostorStore(const char *name, uint64_t tag, const struct impos
 
     size_t ntexels = (size_t)in->cell_res * in->cell_res * in->nslices;
     size_t nsil = (size_t)in->sil_res * in->sil_res * in->nslices;
-    if(ntexels == 0 || nsil == 0 || !in->pixels || !in->depth || !in->surface || !in->sil)
+    if(ntexels == 0 || nsil == 0 || !in->color || !in->depth || !in->surface || !in->sil)
         return false;
 
-    uint64_t fsize = sizeof(struct impostor_hdr) + ntexels * (4 + sizeof(uint16_t) + 4)
-                   + nsil * sizeof(uint16_t);
+    uint64_t fsize = sizeof(struct impostor_hdr) + in->color_size + ntexels * sizeof(uint16_t)
+                   + in->surface_size + nsil * sizeof(uint16_t);
     if(fsize > impostor_cap_bytes())
         return false;
 
@@ -1032,11 +1038,14 @@ bool AssetCache_ImpostorStore(const char *name, uint64_t tag, const struct impos
     hdr.cell_res = in->cell_res;
     hdr.nslices = in->nslices;
     hdr.sil_res = in->sil_res;
+    hdr.format = in->format;
+    hdr.color_size = in->color_size;
+    hdr.surface_size = in->surface_size;
 
     bool ret = (SDL_RWwrite(stream, &hdr, sizeof(hdr), 1) == 1)
-            && (SDL_RWwrite(stream, in->pixels, ntexels * 4, 1) == 1)
+            && (SDL_RWwrite(stream, in->color, in->color_size, 1) == 1)
             && (SDL_RWwrite(stream, in->depth, ntexels * sizeof(uint16_t), 1) == 1)
-            && (SDL_RWwrite(stream, in->surface, ntexels * 4, 1) == 1)
+            && (SDL_RWwrite(stream, in->surface, in->surface_size, 1) == 1)
             && (SDL_RWwrite(stream, in->sil, nsil * sizeof(uint16_t), 1) == 1);
     SDL_RWclose(stream);
 
@@ -1053,8 +1062,8 @@ bool AssetCache_ImpostorStore(const char *name, uint64_t tag, const struct impos
 
 void AssetCache_ImpostorRelease(struct impostor_cache *cache)
 {
-    if(cache->pixels)
-        PF_FREE(cache->pixels);
+    if(cache->color)
+        PF_FREE(cache->color);
     if(cache->depth)
         PF_FREE(cache->depth);
     if(cache->surface)

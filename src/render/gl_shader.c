@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2017-2023 Eduard Permyakov 
+ *  Copyright (C) 2017-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -664,6 +664,7 @@ static struct shader s_shaders[] = {
             { UTYPE_INT,       GL_U_TEX_ARRAY0        },
             { UTYPE_INT,       GL_U_TEX_ARRAY1        },
             { UTYPE_INT,       GL_U_TEX_ARRAY2        },
+            { UTYPE_INT,       GL_U_TEX_ARRAY3        },
             { UTYPE_VEC2,      GL_U_BB_WORLD_SIZE     },
             { UTYPE_VEC2,      GL_U_BB_ANCHOR_OFF     },
             { UTYPE_INT,       GL_U_BB_NAZIMUTHS      },
@@ -694,6 +695,28 @@ static struct shader s_shaders[] = {
             { UTYPE_INT,       GL_U_BB_NAZIMUTHS      },
             { UTYPE_MAT4,      GL_U_BB_SIL_UNPROJ     },
             { UTYPE_FLOAT,     GL_U_BB_SIL_DELTA      },
+            {0}
+        },
+    },
+    {
+        .prog_id        = (intptr_t)NULL,
+        .name           = "billboard.encode",
+        .vertex_path    = "shaders/vertex/fullscreen.glsl",
+        .geo_path       = NULL,
+        .compute_path   = NULL,
+        .frag_path      = "shaders/fragment/billboard-encode.glsl",
+        .uniforms       = (struct uniform[]){
+            {0}
+        },
+    },
+    {
+        .prog_id        = (intptr_t)NULL,
+        .name           = "billboard.split",
+        .vertex_path    = "shaders/vertex/fullscreen.glsl",
+        .geo_path       = NULL,
+        .compute_path   = NULL,
+        .frag_path      = "shaders/fragment/billboard-split.glsl",
+        .uniforms       = (struct uniform[]){
             {0}
         },
     },

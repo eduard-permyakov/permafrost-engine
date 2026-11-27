@@ -73,10 +73,11 @@ uniform mat4 projection;
 uniform sampler2DArray tex_array0;
 /* The bake's window depths, linear in the view distance */
 uniform sampler2DArray tex_array1;
-/* The baked surface: octahedral normal, then the ambient and specular
+/* The baked surface: the octahedral normal, and the ambient and specular
  * strengths relative to the diffuse colour, a quarter scale
  */
 uniform sampler2DArray tex_array2;
+uniform sampler2DArray tex_array3;
 
 /* Decodes a baked depth into the offset of the surface from the card plane
  * along the view direction, in model units: depth * x + y
@@ -170,12 +171,13 @@ void main()
     /* The cells are cleared to an empty surface, so minified texels carry
      * theirs scaled by their coverage
      */
-    vec4 baked = texture(tex_array2, vec3(from_vertex.uv, float(from_vertex.layer)));
+    vec2 baked_normal = texture(tex_array2, vec3(from_vertex.uv, float(from_vertex.layer))).rg;
+    vec2 baked_light = texture(tex_array3, vec3(from_vertex.uv, float(from_vertex.layer))).rg;
     vec3 albedo = texel.rgb / texel.a;
-    vec3 normal = turn_azimuth(octahedral_decode((baked.xy - 0.5) * 2.0 / texel.a),
+    vec3 normal = turn_azimuth(octahedral_decode((baked_normal - 0.5) * 2.0 / texel.a),
                                from_vertex.bake_turn);
-    float ambient = baked.z * 4.0 / texel.a;
-    float specular = baked.w * 4.0 / texel.a;
+    float ambient = baked_light.x * 4.0 / texel.a;
+    float specular = baked_light.y * 4.0 / texel.a;
 
     vec3 light_dir = normalize(light_pos);
     float diff = max(dot(normal, light_dir), 0.0);

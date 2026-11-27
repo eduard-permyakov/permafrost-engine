@@ -135,13 +135,19 @@ void AssetCache_TextureRelease(struct texture_cache *cache);
  * recently used first out; it is used from the render thread only.
  */
 struct impostor_cache{
-    int   cell_res;
-    int   nslices;
-    int   sil_res;
-    void *pixels;   /* RGBA8 */
-    void *depth;    /* 16-bit unsigned normalised depth */
-    void *surface;  /* RGBA8 */
-    void *sil;      /* 16-bit unsigned normalised depth, from the light */
+    int    cell_res;
+    int    nslices;
+    int    sil_res;
+    /* How the renderer keeps 'color' and 'surface', in its own code, and their
+     * sizes: every mip level of each, as the renderer laid them out
+     */
+    int    format;
+    size_t color_size;
+    size_t surface_size;
+    void  *color;
+    void  *depth;    /* 16-bit unsigned normalised depth */
+    void  *surface;
+    void  *sil;      /* 16-bit unsigned normalised depth, from the light */
 };
 
 bool AssetCache_ImpostorLoad(const char *name, uint64_t tag, struct impostor_cache *out);

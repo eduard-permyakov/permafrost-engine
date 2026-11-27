@@ -73,11 +73,29 @@
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_RENDER, MEM_SUB_RENDER_GL_BILLBOARD)
 
 /* The texture units of the atlas arrays, and of the look's grade past them */
-#define COLOR_TUNIT (GL_TEXTURE0)
-#define DEPTH_TUNIT (GL_TEXTURE1)
-#define SURFACE_TUNIT (GL_TEXTURE2)
-#define SIL_TUNIT   (GL_TEXTURE0)
-#define GRADE_TUNIT (GL_TEXTURE3)
+#define COLOR_TUNIT   (GL_TEXTURE0)
+#define DEPTH_TUNIT   (GL_TEXTURE1)
+#define NORMAL_TUNIT  (GL_TEXTURE2)
+#define SHADING_TUNIT (GL_TEXTURE3)
+#define SIL_TUNIT     (GL_TEXTURE0)
+#define GRADE_TUNIT   (GL_TEXTURE4)
+/* Where a bake's scratch cell is read from as it goes into the atlas */
+#define ENCODE_TUNIT  (GL_TEXTURE9)
+
+/* How an atlas keeps its colour and surface, as the disk cache records it */
+enum bb_format{
+    BB_FORMAT_PLAIN  = 1,
+    BB_FORMAT_BLOCKS = 2,
+};
+
+/* What the encoding programs write: a BC3 block from the colour, a BC5 block
+ * from the surface's first or second pair of channels, or the pair as it is
+ */
+enum bb_encode_mode{
+    ENCODE_BC3   = 0,
+    ENCODE_PAIR0 = 1,
+    ENCODE_PAIR1 = 2,
+};
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
 #define MAX(a, b)           ((a) > (b) ? (a) : (b))
@@ -108,7 +126,6 @@ struct bb_job{
     int                   gen;
     bool                  cached;     /* the variant is kept in the disk cache */
     bool                  loaded;     /* the atlas came from the disk cache */
-    bool                  mipped;     /* each cell's mip chain is built as it is baked */
     char                  cache_name[BB_CACHE_NAME_LEN];
     uint64_t              tag;
     struct bb_frame       frame;
@@ -117,6 +134,11 @@ struct bb_job{
     GLuint                fb;
     GLuint                sil_fb;
     GLuint                mip_fbs[2]; /* read and draw targets of the mip downsampling */
+    /* A cell is baked into these, mipped, then moved into its atlas slice */
+    GLuint                scratch_color;
+    GLuint                scratch_surface;
+    GLuint                blocks;     /* a level's encoded blocks, a texel a block */
+    GLuint                encode_fb;
     int                   next_slice;
 };
 
@@ -173,6 +195,8 @@ static int              s_jobs_inflight;
 static GLuint           s_quad_vbo;
 static GLuint           s_inst_vbo;
 static GLuint           s_vao;
+/* Attribute-less, for the bake's full-target encoding passes */
+static GLuint           s_encode_vao;
 static size_t           s_inst_cap;
 static struct bb_gpu_inst *s_inst_scratch;
 static size_t           s_inst_scratch_cap;
@@ -549,27 +573,112 @@ static void bb_atlas_free(struct bb_atlas *atlas)
 {
     glDeleteTextures(1, &atlas->color);
     glDeleteTextures(1, &atlas->depth);
-    glDeleteTextures(1, &atlas->surface);
+    glDeleteTextures(1, &atlas->normal);
+    glDeleteTextures(1, &atlas->shading);
     glDeleteTextures(1, &atlas->sil);
     *atlas = (struct bb_atlas){0};
 }
 
-/* An array with every mip level allocated, the first filled from 'data' if
- * given; leaves it bound
+/* Whether the atlases keep their colour and surface block-compressed: the bake
+ * encodes the blocks itself and copies them in
  */
-static void bb_alloc_mipped(GLuint *out, GLint ifmt, GLenum fmt, int cell_res, int nslices,
-                            const void *data)
+static bool bb_blocks(void)
+{
+    return GLEW_EXT_texture_compression_s3tc && GLEW_ARB_copy_image;
+}
+
+static enum bb_format bb_format(void)
+{
+    return bb_blocks() ? BB_FORMAT_BLOCKS : BB_FORMAT_PLAIN;
+}
+
+static GLenum bb_color_ifmt(void)
+{
+    return bb_blocks() ? GL_COMPRESSED_RGBA_S3TC_DXT5_EXT : GL_RGBA8;
+}
+
+/* The format of the surface's two arrays, a pair of channels each */
+static GLenum bb_pair_ifmt(void)
+{
+    return bb_blocks() ? GL_COMPRESSED_RG_RGTC2 : GL_RG8;
+}
+
+static bool bb_ifmt_blocks(GLenum ifmt)
+{
+    return (ifmt == GL_COMPRESSED_RGBA_S3TC_DXT5_EXT) || (ifmt == GL_COMPRESSED_RG_RGTC2);
+}
+
+/* The mip levels kept, down to 4x4, the smallest level a block holds whole */
+static int bb_nlevels(int cell_res)
+{
+    int ret = 0;
+    for(int res = cell_res; res >= 4; res /= 2)
+        ret++;
+    return ret;
+}
+
+static size_t bb_level_bytes(GLenum ifmt, int res, int nslices)
+{
+    size_t texels = (size_t)res * res * nslices;
+    if(bb_ifmt_blocks(ifmt))
+        return texels; /* 16 bytes a 4x4 block */
+    return texels * ((ifmt == GL_RG8) ? 2 : 4);
+}
+
+static size_t bb_array_bytes(GLenum ifmt, int cell_res, int nslices)
+{
+    size_t ret = 0;
+    for(int level = 0, res = cell_res; level < bb_nlevels(cell_res); level++, res /= 2)
+        ret += bb_level_bytes(ifmt, res, nslices);
+    return ret;
+}
+
+/* An array with its mip levels allocated, filled level after level from
+ * 'data' if given; leaves it bound
+ */
+static void bb_alloc_levels(GLuint *out, GLenum ifmt, GLenum fmt, int cell_res, int nslices,
+                            const unsigned char *data)
 {
     glGenTextures(1, out);
     glBindTexture(GL_TEXTURE_2D_ARRAY, *out);
-    for(int level = 0, res = cell_res; res >= 1; level++, res /= 2) {
+    int nlevels = bb_nlevels(cell_res);
+    for(int level = 0, res = cell_res; level < nlevels; level++, res /= 2) {
         glTexImage3D(GL_TEXTURE_2D_ARRAY, level, ifmt, res, res, nslices, 0,
-            fmt, GL_UNSIGNED_BYTE, (level == 0) ? data : NULL);
+            fmt, GL_UNSIGNED_BYTE, NULL);
+        if(!data)
+            continue;
+        size_t size = bb_level_bytes(ifmt, res, nslices);
+        if(bb_ifmt_blocks(ifmt)) {
+            glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, level, 0, 0, 0, res, res, nslices,
+                ifmt, size, data);
+        }else{
+            glTexSubImage3D(GL_TEXTURE_2D_ARRAY, level, 0, 0, 0, res, res, nslices,
+                fmt, GL_UNSIGNED_BYTE, data);
+        }
+        data += size;
     }
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, nlevels - 1);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+/* Reads every mip level of an array into 'out', laid out as 'bb_alloc_levels' takes them */
+static void bb_read_levels(GLuint tex, GLenum ifmt, GLenum fmt, int cell_res, int nslices,
+                           unsigned char *out)
+{
+    glBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+    int nlevels = bb_nlevels(cell_res);
+    for(int level = 0, res = cell_res; level < nlevels; level++, res /= 2) {
+        if(bb_ifmt_blocks(ifmt)) {
+            glGetCompressedTexImage(GL_TEXTURE_2D_ARRAY, level, out);
+        }else{
+            glGetTexImage(GL_TEXTURE_2D_ARRAY, level, fmt, GL_UNSIGNED_BYTE, out);
+        }
+        out += bb_level_bytes(ifmt, res, nslices);
+    }
 }
 
 /* A depth array read back as plain values: the baked depths must not be
@@ -599,10 +708,13 @@ static bool bb_atlas_alloc(const struct bb_model_desc *desc, const struct impost
     bb_alloc_depth(&out->depth, cell_res, nslices, data ? data->depth : NULL);
     bb_alloc_depth(&out->sil, desc->sil_res, nslices, data ? data->sil : NULL);
 
-    bb_alloc_mipped(&out->color, GL_RGBA8, GL_RGBA, cell_res, nslices,
-        data ? data->pixels : NULL);
-    bb_alloc_mipped(&out->surface, GL_RGBA8, GL_RGBA, cell_res, nslices,
-        data ? data->surface : NULL);
+    const unsigned char *surface = data ? data->surface : NULL;
+    size_t pair_bytes = bb_array_bytes(bb_pair_ifmt(), cell_res, nslices);
+    bb_alloc_levels(&out->color, bb_color_ifmt(), GL_RGBA, cell_res, nslices,
+        data ? data->color : NULL);
+    bb_alloc_levels(&out->normal, bb_pair_ifmt(), GL_RG, cell_res, nslices, surface);
+    bb_alloc_levels(&out->shading, bb_pair_ifmt(), GL_RG, cell_res, nslices,
+        surface ? surface + pair_bytes : NULL);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
     if(glGetError() != GL_NO_ERROR) {
@@ -671,6 +783,9 @@ static bool bb_job_load_cached(struct bb_job *job)
     bool ok = (cache.cell_res == desc->cell_res)
            && (cache.sil_res == desc->sil_res)
            && (cache.nslices == desc->total_slices)
+           && (cache.format == bb_format())
+           && (cache.color_size == bb_array_bytes(bb_color_ifmt(), desc->cell_res, desc->total_slices))
+           && (cache.surface_size == 2 * bb_array_bytes(bb_pair_ifmt(), desc->cell_res, desc->total_slices))
            && bb_atlas_alloc(desc, &cache, &job->atlas);
     AssetCache_ImpostorRelease(&cache);
 
@@ -689,6 +804,23 @@ static bool bb_job_begin(struct bb_job *job)
 
     glGenFramebuffers(1, &job->fb);
     glGenFramebuffers(2, job->mip_fbs);
+    glGenFramebuffers(1, &job->encode_fb);
+
+    bb_alloc_levels(&job->scratch_color, GL_RGBA8, GL_RGBA, desc->cell_res, 1, NULL);
+    bb_alloc_levels(&job->scratch_surface, GL_RGBA8, GL_RGBA, desc->cell_res, 1, NULL);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    if(bb_blocks()) {
+        glGenTextures(1, &job->blocks);
+        glBindTexture(GL_TEXTURE_2D, job->blocks);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32UI, desc->cell_res / 4, desc->cell_res / 4, 0,
+            GL_RGBA_INTEGER, GL_UNSIGNED_INT, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    if(!s_encode_vao) {
+        glGenVertexArrays(1, &s_encode_vao);
+    }
 
     /* The silhouette target is depth only */
     GLint old;
@@ -698,24 +830,30 @@ static bool bb_job_begin(struct bb_job *job)
     glDrawBuffer(GL_NONE);
     glReadBuffer(GL_NONE);
     glBindFramebuffer(GL_FRAMEBUFFER, old);
-    job->mipped = true;
     return true;
 }
 
-static void bb_job_free_fbs(struct bb_job *job)
+/* The bake's targets and scratch, which outlive neither its end nor its abandonment */
+static void bb_job_free_targets(struct bb_job *job)
 {
     glDeleteFramebuffers(1, &job->fb);
     glDeleteFramebuffers(1, &job->sil_fb);
     glDeleteFramebuffers(2, job->mip_fbs);
+    glDeleteFramebuffers(1, &job->encode_fb);
+    glDeleteTextures(1, &job->scratch_color);
+    glDeleteTextures(1, &job->scratch_surface);
+    glDeleteTextures(1, &job->blocks);
     job->fb = 0;
     job->sil_fb = 0;
     job->mip_fbs[0] = job->mip_fbs[1] = 0;
+    job->encode_fb = 0;
+    job->scratch_color = job->scratch_surface = job->blocks = 0;
 }
 
 static void bb_blit_mips(GLuint tex, int cell_res, int slice)
 {
     int src = cell_res;
-    for(int level = 1; src > 1; level++, src /= 2) {
+    for(int level = 1; src > 4; level++, src /= 2) {
         int dst = src / 2;
         glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex, level - 1, slice);
         glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, tex, level, slice);
@@ -723,10 +861,8 @@ static void bb_blit_mips(GLuint tex, int cell_res, int slice)
     }
 }
 
-/* Downsamples one freshly baked cell through its mip chains, so that no
- * whole-atlas mipmap generation is needed when the job ends.
- */
-static void bb_job_cell_mips(struct bb_job *job, int slice)
+/* Downsamples the freshly baked scratch cell through its mip chains */
+static void bb_job_cell_mips(struct bb_job *job)
 {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, job->mip_fbs[0]);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, job->mip_fbs[1]);
@@ -734,8 +870,112 @@ static void bb_job_cell_mips(struct bb_job *job, int slice)
     GLenum draw_buffs[1] = {GL_COLOR_ATTACHMENT0};
     glDrawBuffers(ARR_SIZE(draw_buffs), draw_buffs);
 
-    bb_blit_mips(job->atlas.color, job->desc->cell_res, slice);
-    bb_blit_mips(job->atlas.surface, job->desc->cell_res, slice);
+    bb_blit_mips(job->scratch_color, job->desc->cell_res, 0);
+    bb_blit_mips(job->scratch_surface, job->desc->cell_res, 0);
+}
+
+/* Draws the installed encoding program over the bound target's 'size' square,
+ * reading level 'level' of 'src'
+ */
+static void bb_encode_pass(GLuint prog, GLuint src, int level, enum bb_encode_mode mode, int size)
+{
+    glActiveTexture(ENCODE_TUNIT);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, src);
+    glUniform1i(glGetUniformLocation(prog, "encode_src"), ENCODE_TUNIT - GL_TEXTURE0);
+    glUniform1i(glGetUniformLocation(prog, "encode_level"), level);
+    glUniform1i(glGetUniformLocation(prog, "encode_mode"), mode);
+    glViewport(0, 0, size, size);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+/* Each level of the scratch cell into the atlas slice as blocks, encoded into
+ * the job's block texture and copied in
+ */
+static bool bb_job_cell_encode_blocks(struct bb_job *job, int slice)
+{
+    GLuint prog = R_GL_Shader_GetProgForName("billboard.encode");
+    R_GL_Shader_InstallProg(prog);
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, job->blocks, 0);
+    if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        return false;
+
+    const struct{
+        GLuint              src;
+        enum bb_encode_mode mode;
+        GLuint              dst;
+    }passes[] = {
+        {job->scratch_color,   ENCODE_BC3,   job->atlas.color  },
+        {job->scratch_surface, ENCODE_PAIR0, job->atlas.normal },
+        {job->scratch_surface, ENCODE_PAIR1, job->atlas.shading},
+    };
+    int cell_res = job->desc->cell_res;
+    for(int level = 0, res = cell_res; level < bb_nlevels(cell_res); level++, res /= 2) {
+        for(int i = 0; i < ARR_SIZE(passes); i++) {
+            bb_encode_pass(prog, passes[i].src, level, passes[i].mode, res / 4);
+            glCopyImageSubData(job->blocks, GL_TEXTURE_2D, 0, 0, 0, 0,
+                passes[i].dst, GL_TEXTURE_2D_ARRAY, level, 0, 0, slice, res / 4, res / 4, 1);
+        }
+    }
+    return true;
+}
+
+/* Each level of the scratch cell into the atlas slice as it is: the colour
+ * blitted, the surface's channel pairs drawn into their arrays
+ */
+static bool bb_job_cell_encode_plain(struct bb_job *job, int slice)
+{
+    GLuint prog = R_GL_Shader_GetProgForName("billboard.split");
+    R_GL_Shader_InstallProg(prog);
+
+    const struct{
+        enum bb_encode_mode mode;
+        GLuint              dst;
+    }pairs[] = {
+        {ENCODE_PAIR0, job->atlas.normal },
+        {ENCODE_PAIR1, job->atlas.shading},
+    };
+    int cell_res = job->desc->cell_res;
+    for(int level = 0, res = cell_res; level < bb_nlevels(cell_res); level++, res /= 2) {
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, job->mip_fbs[0]);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, job->mip_fbs[1]);
+        glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, job->scratch_color, level, 0);
+        glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, job->atlas.color, level, slice);
+        glBlitFramebuffer(0, 0, res, res, 0, 0, res, res, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, job->encode_fb);
+        for(int i = 0; i < ARR_SIZE(pairs); i++) {
+            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, pairs[i].dst, level, slice);
+            if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+                return false;
+            bb_encode_pass(prog, job->scratch_surface, level, pairs[i].mode, res);
+        }
+    }
+    return true;
+}
+
+/* Moves the freshly baked scratch cell, every mip level, into its atlas slice.
+ * Leaves the bake's depth test, culling and viewport as it found them.
+ */
+static bool bb_job_cell_encode(struct bb_job *job, int slice)
+{
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(s_encode_vao);
+    glBindFramebuffer(GL_FRAMEBUFFER, job->encode_fb);
+    GLenum draw_buffs[1] = {GL_COLOR_ATTACHMENT0};
+    glDrawBuffers(ARR_SIZE(draw_buffs), draw_buffs);
+
+    bool ok = bb_blocks() ? bb_job_cell_encode_blocks(job, slice)
+                          : bb_job_cell_encode_plain(job, slice);
+
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
+    glViewport(0, 0, job->desc->cell_res, job->desc->cell_res);
+    return ok;
 }
 
 /* The clip (NULL for a model without animations), keyframe and azimuth an
@@ -827,9 +1067,9 @@ static int bb_job_cells(struct bb_job *job, int max_cells)
         GLenum draw_buffs[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
         glDrawBuffers(ARR_SIZE(draw_buffs), draw_buffs);
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-            job->atlas.color, 0, slice);
+            job->scratch_color, 0, 0);
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1,
-            job->atlas.surface, 0, slice);
+            job->scratch_surface, 0, 0);
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
             job->atlas.depth, 0, slice);
         if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
@@ -852,7 +1092,9 @@ static int bb_job_cells(struct bb_job *job, int max_cells)
         glClearBufferfv(GL_COLOR, 1, clear_surface);
         glClear(GL_DEPTH_BUFFER_BIT);
         R_GL_Draw(job->render_private, &model, &translucent);
-        bb_job_cell_mips(job, slice);
+        bb_job_cell_mips(job);
+        if(!bb_job_cell_encode(job, slice))
+            return -1;
 
         job->next_slice++;
         nbaked++;
@@ -863,36 +1105,43 @@ static int bb_job_cells(struct bb_job *job, int max_cells)
 static void bb_job_store(const struct bb_job *job)
 {
     const struct bb_model_desc *desc = job->desc;
-    size_t ntexels = (size_t)desc->cell_res * desc->cell_res * desc->total_slices;
-    size_t nsil = (size_t)desc->sil_res * desc->sil_res * desc->total_slices;
-    void *pixels = PF_MALLOC(ntexels * 4);
+    int cell_res = desc->cell_res;
+    int nslices = desc->total_slices;
+    size_t ntexels = (size_t)cell_res * cell_res * nslices;
+    size_t nsil = (size_t)desc->sil_res * desc->sil_res * nslices;
+    size_t color_bytes = bb_array_bytes(bb_color_ifmt(), cell_res, nslices);
+    size_t pair_bytes = bb_array_bytes(bb_pair_ifmt(), cell_res, nslices);
+    unsigned char *color = PF_MALLOC(color_bytes);
     void *depth = PF_MALLOC(ntexels * sizeof(uint16_t));
-    void *surface = PF_MALLOC(ntexels * 4);
+    unsigned char *surface = PF_MALLOC(2 * pair_bytes);
     void *sil = PF_MALLOC(nsil * sizeof(uint16_t));
 
-    if(pixels && depth && surface && sil) {
-        glBindTexture(GL_TEXTURE_2D_ARRAY, job->atlas.color);
-        glGetTexImage(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if(color && depth && surface && sil) {
+        bb_read_levels(job->atlas.color, bb_color_ifmt(), GL_RGBA, cell_res, nslices, color);
+        bb_read_levels(job->atlas.normal, bb_pair_ifmt(), GL_RG, cell_res, nslices, surface);
+        bb_read_levels(job->atlas.shading, bb_pair_ifmt(), GL_RG, cell_res, nslices,
+            surface + pair_bytes);
         glBindTexture(GL_TEXTURE_2D_ARRAY, job->atlas.depth);
         glGetTexImage(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, depth);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, job->atlas.surface);
-        glGetTexImage(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA, GL_UNSIGNED_BYTE, surface);
         glBindTexture(GL_TEXTURE_2D_ARRAY, job->atlas.sil);
         glGetTexImage(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, sil);
         glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
         AssetCache_ImpostorStore(job->cache_name, job->tag, &(struct impostor_cache){
-            .cell_res = desc->cell_res,
-            .nslices = desc->total_slices,
+            .cell_res = cell_res,
+            .nslices = nslices,
             .sil_res = desc->sil_res,
-            .pixels = pixels,
+            .format = bb_format(),
+            .color_size = color_bytes,
+            .surface_size = 2 * pair_bytes,
+            .color = color,
             .depth = depth,
             .surface = surface,
             .sil = sil,
         });
     }
-    if(pixels)
-        PF_FREE(pixels);
+    if(color)
+        PF_FREE(color);
     if(depth)
         PF_FREE(depth);
     if(surface)
@@ -903,7 +1152,7 @@ static void bb_job_store(const struct bb_job *job)
 
 static void bb_job_abandon(struct bb_job *job)
 {
-    bb_job_free_fbs(job);
+    bb_job_free_targets(job);
     bb_atlas_free(&job->atlas);
 }
 
@@ -914,17 +1163,9 @@ static void bb_job_abandon(struct bb_job *job)
 static void bb_job_end(struct bb_job *job, bool ok)
 {
     struct bb_model_desc *desc = job->desc;
-    bb_job_free_fbs(job);
+    bb_job_free_targets(job);
 
     if(ok) {
-        if(!job->mipped) {
-            glBindTexture(GL_TEXTURE_2D_ARRAY, job->atlas.color);
-            glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-            glBindTexture(GL_TEXTURE_2D_ARRAY, job->atlas.surface);
-            glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-            glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-        }
-
         if(job->cached && !job->loaded) {
             bb_job_store(job);
         }
@@ -1099,6 +1340,7 @@ void R_Billboard_Register(void *render_key, void *bake_private, const char *base
         tag = bb_mix(tag, AssetCache_SourceTag(full_path));
     }
     tag = bb_mix(tag, CONFIG_BILLBOARD_CACHE_VER);
+    tag = bb_mix(tag, bb_format());
     tag = bb_mix(tag, desc->nazimuths);
     tag = bb_mix(tag, desc->total_slices);
     tag = bb_mix(tag, desc->cell_res);
@@ -1297,6 +1539,10 @@ void R_GL_Billboard_ShutdownCtx(void)
     if(s_vao) {
         glDeleteVertexArrays(1, &s_vao);
         s_vao = 0;
+    }
+    if(s_encode_vao) {
+        glDeleteVertexArrays(1, &s_encode_vao);
+        s_encode_vao = 0;
     }
     if(s_quad_vbo) {
         glDeleteBuffers(1, &s_quad_vbo);
@@ -1506,8 +1752,10 @@ static void bb_draw_desc_runs(const vec_rbill_t *list, GLuint prog, bool colour_
 
             glActiveTexture(DEPTH_TUNIT);
             glBindTexture(GL_TEXTURE_2D_ARRAY, desc->atlas.depth);
-            glActiveTexture(SURFACE_TUNIT);
-            glBindTexture(GL_TEXTURE_2D_ARRAY, desc->atlas.surface);
+            glActiveTexture(NORMAL_TUNIT);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, desc->atlas.normal);
+            glActiveTexture(SHADING_TUNIT);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, desc->atlas.shading);
             glActiveTexture(COLOR_TUNIT);
             glBindTexture(GL_TEXTURE_2D_ARRAY, desc->atlas.color);
         }
@@ -1548,7 +1796,11 @@ void R_GL_Billboard_DrawGraded(struct render_input *in, bool graded)
     });
     R_GL_StateSet(GL_U_TEX_ARRAY2, (struct uval){
         .type = UTYPE_INT,
-        .val.as_int = SURFACE_TUNIT - GL_TEXTURE0
+        .val.as_int = NORMAL_TUNIT - GL_TEXTURE0
+    });
+    R_GL_StateSet(GL_U_TEX_ARRAY3, (struct uval){
+        .type = UTYPE_INT,
+        .val.as_int = SHADING_TUNIT - GL_TEXTURE0
     });
     R_GL_PostProcess_GradeBind(GRADE_TUNIT, graded);
     R_GL_Shader_Install("billboard");
@@ -1568,7 +1820,9 @@ void R_GL_Billboard_DrawGraded(struct render_input *in, bool graded)
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glActiveTexture(DEPTH_TUNIT);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-    glActiveTexture(SURFACE_TUNIT);
+    glActiveTexture(NORMAL_TUNIT);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glActiveTexture(SHADING_TUNIT);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     glActiveTexture(COLOR_TUNIT);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
