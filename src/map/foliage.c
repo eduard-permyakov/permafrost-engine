@@ -460,6 +460,9 @@ void M_FoliageInvalidateArea(vec2_t xz_min, vec2_t xz_max)
 
 void M_FoliageUpdateTile(struct tile_desc td)
 {
+    if(!s_dirty)
+        return;
+
     struct map_resolution res;
     M_GetResolution(s_map, &res);
 
