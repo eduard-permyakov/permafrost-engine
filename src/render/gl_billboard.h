@@ -46,8 +46,8 @@
 #define BB_CACHE_NAME_LEN (256)
 
 enum bb_state{
-    BB_STATE_PENDING = 0, /* registered; bake not yet enqueued */
-    BB_STATE_QUEUED,      /* bake command pushed to the render thread */
+    BB_STATE_PENDING = 0, /* no atlas resident nor on its way */
+    BB_STATE_QUEUED,      /* atlas being loaded or baked */
     BB_STATE_READY,       /* atlas resident; eligible for drawing */
     BB_STATE_FAILED,      /* bake failed; entities keep rendering as meshes */
 };
@@ -130,6 +130,7 @@ struct bb_model_desc{
     int baked_elev;               /* elevation of the resident atlas, degrees */
     int          inflight_gen;             /* main thread: generation of the enqueued bake */
     uint32_t     demand_frame;             /* main thread: last frame it was wanted on screen */
+    uint32_t     demand_ms;                /* main thread: and the time of it */
     struct bb_frame frame;                 /* render thread only */
     struct bb_atlas atlas;                 /* render thread only */
     int          nclips;                   /* 0 for models without animations */

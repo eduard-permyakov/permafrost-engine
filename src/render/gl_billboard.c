@@ -185,6 +185,8 @@ static int              s_settled_elev;
 static int              s_last_elev;
 static int              s_still_frames;
 static uint32_t         s_frame;
+static uint32_t         s_now_ms;
+static uint32_t         s_cache_until_frame;
 
 /* Written once by the render thread at context init */
 static int              s_max_layers;
@@ -441,20 +443,26 @@ static void bb_variant_cache_name(const struct bb_model_desc *desc, const struct
         (uint32_t)(bb_variant_tag(desc, var) & 0xffffffff));
 }
 
-static void bb_enqueue_job(struct bb_model_desc *desc, int gen)
+static void bb_enqueue_job(struct bb_model_desc *desc, int gen, bool cached)
 {
     LF_FADD(&s_jobs_inflight, 1, LF_SC);
     desc->inflight_gen = gen;
     R_PushCmd((struct rcmd){
         .func = R_GL_Billboard_BakeBegin,
-        .nargs = 4,
+        .nargs = 5,
         .args = {
             desc,
             desc->bake_private,
             R_PushArg(&s_wanted, sizeof(s_wanted)),
             R_PushArg(&gen, sizeof(gen)),
+            R_PushArg(&cached, sizeof(cached)),
         },
     });
+}
+
+static bool bb_job_inflight(const struct bb_model_desc *desc)
+{
+    return (desc->inflight_gen != LF_LOAD((int*)&desc->baked_gen, LF_SC));
 }
 
 static bool bb_stale(struct bb_model_desc *desc, int gen)
@@ -467,6 +475,41 @@ static bool bb_stale(struct bb_model_desc *desc, int gen)
 static bool bb_job_slot_free(void)
 {
     return (LF_LOAD(&s_jobs_inflight, LF_SC) < CONFIG_BILLBOARD_JOBS_INFLIGHT);
+}
+
+/* A model wanted on screen with no atlas gets one, the disk cache read at
+ * most once a frame and only just after a map loads
+ */
+static void bb_fetch_demanded(int gen)
+{
+    struct bb_model_desc *desc;
+    kh_foreach_value(s_desc_table, desc, {
+        if(!bb_job_slot_free())
+            return;
+        if(LF_LOAD(&desc->state, LF_SC) != BB_STATE_PENDING
+        || (s_frame - desc->demand_frame) > 1)
+            continue;
+        LF_STORE(&desc->state, BB_STATE_QUEUED, LF_SC);
+        bb_enqueue_job(desc, gen, bb_variant_cacheable(&s_wanted) && s_frame < s_cache_until_frame);
+        return;
+    });
+}
+
+static void bb_evict_unwanted(void)
+{
+    struct bb_model_desc *desc;
+    kh_foreach_value(s_desc_table, desc, {
+        if(LF_LOAD(&desc->state, LF_SC) != BB_STATE_READY
+        || (s_now_ms - desc->demand_ms) < CONFIG_BILLBOARD_EVICT_MS
+        || bb_job_inflight(desc))
+            continue;
+        LF_STORE(&desc->state, BB_STATE_PENDING, LF_SC);
+        R_PushCmd((struct rcmd){
+            .func = R_GL_Billboard_Evict,
+            .nargs = 1,
+            .args = { desc },
+        });
+    });
 }
 
 /* The sprite's framing at one elevation. The depth extent bounds how far any
@@ -1158,6 +1201,16 @@ static void bb_job_abandon(struct bb_job *job)
     bb_atlas_free(&job->atlas);
 }
 
+/* A model whose first atlas was abandoned is fetched again when wanted */
+static void bb_job_forget(struct bb_job *job)
+{
+    struct bb_model_desc *desc = job->desc;
+    LF_STORE(&desc->baked_gen, job->gen, LF_SC);
+    if(!desc->atlas.color) {
+        LF_STORE(&desc->state, BB_STATE_PENDING, LF_SC);
+    }
+}
+
 /* Swaps a finished atlas in for the resident one. A failed bake keeps the
  * resident atlas drawing rather than dropping to meshes; either way the
  * generation is marked baked, which stops the retries.
@@ -1373,11 +1426,12 @@ const struct bb_model_desc *R_Billboard_Get(void *render_key)
     ASSERT_IN_MAIN_THREAD();
 
     struct bb_model_desc *desc = bb_desc_for_key(render_key);
-    if(!desc || LF_LOAD(&desc->state, LF_SC) != BB_STATE_READY)
+    if(!desc)
         return NULL;
 
     desc->demand_frame = s_frame;
-    return desc;
+    desc->demand_ms = s_now_ms;
+    return (LF_LOAD(&desc->state, LF_SC) == BB_STATE_READY) ? desc : NULL;
 }
 
 bool R_Billboard_ElevationMatches(const struct bb_model_desc *desc, float elev_deg)
@@ -1438,35 +1492,10 @@ void R_Billboard_Cells(const struct bb_model_desc *desc, int clip_idx, int frame
     *out_blend = MAX(MIN((float)(frame_idx - from) / (to - from), 1.0f), 0.0f);
 }
 
-void R_Billboard_EnsureBaked(void *render_key)
+void R_Billboard_MapLoaded(void)
 {
     ASSERT_IN_MAIN_THREAD();
-
-    struct sval setting;
-    bool enabled = (Settings_Get("pf.video.billboards_enabled", &setting) == SS_OKAY)
-                 && setting.as_bool;
-    if(!enabled)
-        return;
-
-    struct bb_model_desc *desc = bb_desc_for_key(render_key);
-    if(!desc || LF_LOAD(&desc->state, LF_SC) != BB_STATE_PENDING)
-        return;
-
-    int gen = bb_wanted_refresh();
-    bool cached = bb_variant_cacheable(&s_wanted);
-    LF_STORE(&desc->state, BB_STATE_QUEUED, LF_SC);
-    desc->inflight_gen = gen;
-    R_PushCmd((struct rcmd){
-        .func = R_GL_Billboard_EnsureBaked,
-        .nargs = 5,
-        .args = {
-            desc,
-            desc->bake_private,
-            R_PushArg(&s_wanted, sizeof(s_wanted)),
-            R_PushArg(&gen, sizeof(gen)),
-            R_PushArg(&cached, sizeof(cached)),
-        },
-    });
+    s_cache_until_frame = s_frame + CONFIG_BILLBOARD_CACHE_FRAMES;
 }
 
 void R_Billboard_Tick(void)
@@ -1480,8 +1509,11 @@ void R_Billboard_Tick(void)
         return;
 
     s_frame++;
+    s_now_ms = SDL_GetTicks();
     bb_track_camera();
     int gen = bb_wanted_refresh();
+    bb_fetch_demanded(gen);
+    bb_evict_unwanted();
 
     /* Models wanted on screen last frame re-bake ahead of the rest */
     struct bb_model_desc *desc;
@@ -1493,7 +1525,7 @@ void R_Billboard_Tick(void)
                 continue;
             if(!bb_stale(desc, gen))
                 continue;
-            bb_enqueue_job(desc, gen);
+            bb_enqueue_job(desc, gen, false);
         });
     }
 
@@ -1504,19 +1536,6 @@ void R_Billboard_Tick(void)
         .func = R_GL_Billboard_BakePump,
         .nargs = 1,
         .args = { R_PushArg(&gen, sizeof(gen)) },
-    });
-}
-
-void R_Billboard_EnsureAllBaked(void)
-{
-    ASSERT_IN_MAIN_THREAD();
-
-    if(!s_desc_table)
-        return;
-
-    struct bb_model_desc *desc;
-    kh_foreach_value(s_desc_table, desc, {
-        R_Billboard_EnsureBaked(desc->render_key);
     });
 }
 
@@ -1588,45 +1607,20 @@ void R_GL_Billboard_ShutdownCtx(void)
     s_inst_cap = 0;
 }
 
-void R_GL_Billboard_EnsureBaked(struct bb_model_desc *desc, const void *render_private,
-                                const struct bb_variant *var, const int *gen, const bool *cached)
-{
-    GL_PERF_ENTER();
-    ASSERT_IN_RENDER_THREAD();
-
-    if(LF_LOAD(&desc->baked_gen, LF_SC) == *gen)
-        GL_PERF_RETURN_VOID();
-
-    struct bb_job job;
-    bb_job_init(&job, desc, render_private, var, *gen, *cached);
-
-    /* Warm path: upload the cached atlas without any GL baking */
-    bool ok = bb_job_load_cached(&job);
-    if(!ok) {
-        R_GL_LoadingScreenPushModel(job.cache_name);
-        struct bb_saved_state saved;
-        bb_state_save(&saved);
-        ok = bb_job_begin(&job) && (bb_job_cells(&job, INT_MAX) >= 0);
-        bb_state_restore(&saved);
-        R_GL_LoadingScreenPopModel();
-    }
-    bb_job_end(&job, ok);
-
-    GL_ASSERT_OK();
-    GL_PERF_RETURN_VOID();
-}
-
 void R_GL_Billboard_BakeBegin(struct bb_model_desc *desc, const void *render_private,
-                              const struct bb_variant *var, const int *gen)
+                              const struct bb_variant *var, const int *gen, const bool *cached)
 {
     GL_PERF_ENTER();
     ASSERT_IN_RENDER_THREAD();
     assert(s_njobs < CONFIG_BILLBOARD_JOBS_INFLIGHT);
 
     struct bb_job *job = &s_jobs[s_njobs];
-    bb_job_init(job, desc, render_private, var, *gen, false);
+    bb_job_init(job, desc, render_private, var, *gen, *cached);
 
-    if(!bb_job_begin(job)) {
+    if(bb_job_load_cached(job)) {
+        bb_job_end(job, true);
+        LF_FADD(&s_jobs_inflight, -1, LF_SC);
+    }else if(!bb_job_begin(job)) {
         bb_job_end(job, false);
         LF_FADD(&s_jobs_inflight, -1, LF_SC);
     }else{
@@ -1647,6 +1641,7 @@ void R_GL_Billboard_BakePump(const int *gen)
     for(int i = 0; i < s_njobs; i++) {
         if(s_jobs[i].gen != *gen) {
             bb_job_abandon(&s_jobs[i]);
+            bb_job_forget(&s_jobs[i]);
             LF_FADD(&s_jobs_inflight, -1, LF_SC);
             continue;
         }
@@ -1678,6 +1673,12 @@ void R_GL_Billboard_BakePump(const int *gen)
     bb_state_restore(&saved);
     GL_ASSERT_OK();
     GL_PERF_RETURN_VOID();
+}
+
+void R_GL_Billboard_Evict(struct bb_model_desc *desc)
+{
+    ASSERT_IN_RENDER_THREAD();
+    bb_atlas_free(&desc->atlas);
 }
 
 static size_t bb_upload_instances(const vec_rbill_t *list)

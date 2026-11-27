@@ -1011,13 +1011,6 @@ static void batching_en_commit(const struct sval *new_val)
     s_gs.use_batch_rendering = new_val->as_bool;
 }
 
-static void billboards_en_commit(const struct sval *new_val)
-{
-    if(new_val->as_bool) {
-        R_Billboard_EnsureAllBaked();
-    }
-}
-
 static bool g_save_anim_state(SDL_RWops *stream)
 {
     size_t nanim = 0;
@@ -1516,7 +1509,7 @@ static void g_create_settings(void)
         },
         .prio = 0,
         .validate = bool_val_validate,
-        .commit = billboards_en_commit,
+        .commit = NULL,
     });
     assert(status == SS_OKAY);
 
@@ -2404,6 +2397,7 @@ bool G_LoadMap(SDL_RWops *stream, bool update_navgrid)
 
     g_init_map();
     M_AL_ShallowCopy((struct map*)s_gs.prev_tick_map, s_gs.map);
+    R_Billboard_MapLoaded();
 
     E_Global_Notify(EVENT_NEW_GAME, s_gs.map, ES_ENGINE);
 

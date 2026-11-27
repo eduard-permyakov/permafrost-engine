@@ -904,8 +904,8 @@ struct anim_data;
 /* ---------------------------------------------------------------------------
  * Main-thread registry of billboard atlas descriptors, keyed by the model's
  * base render_private. Registration computes the descriptor (cell layout,
- * framing, cache tag) but does not touch the GPU; EnsureBaked enqueues the
- * render-thread bake. Get returns NULL until the atlas is resident. The
+ * framing, cache tag) but does not touch the GPU. Get marks the model wanted
+ * on screen, and returns NULL until its atlas is resident. The
  * sprites are baked from 'bake_private', the model's coarsest level of
  * detail, which they take over from at a distance; 'bake_filename' is its
  * file, or NULL when that is the base model.
@@ -941,11 +941,11 @@ float R_Billboard_Density(const struct bb_model_desc *desc, vec2_t scale);
  */
 void R_Billboard_Cells(const struct bb_model_desc *desc, int clip_idx, int frame_idx, bool loop,
                        int *out_base, int *out_next, float *out_blend);
-void R_Billboard_EnsureBaked(void *render_key);
-void R_Billboard_EnsureAllBaked(void);
 
 /* ---------------------------------------------------------------------------
- * Once-per-frame pump: when the wanted bake variant changes (the camera
+ * Once-per-frame pump. A model wanted on screen with no atlas gets one, from
+ * the disk cache in the frames after MapLoaded, or else baked in the
+ * background; one wanted by none for a while gives its atlas back. When the wanted bake variant changes (the camera
  * elevation once it rests, the shadows setting, or a material change of the
  * global light), start background re-bakes of the stale atlases and advance
  * them by a few cells. The old atlas keeps drawing until its replacement
@@ -953,20 +953,20 @@ void R_Billboard_EnsureAllBaked(void);
  * ---------------------------------------------------------------------------
  */
 void R_Billboard_Tick(void);
+void R_Billboard_MapLoaded(void);
 
 /* ---------------------------------------------------------------------------
  * Bake the given variant of a model's atlas, replacing the resident atlas if
- * there is one. EnsureBaked does all the work at once, loading from and
- * storing to the impostor cache when 'cached'; BakeBegin starts a background
- * bake, with no disk access, that BakePump advances each frame, abandoning
- * those for a stale generation.
+ * there is one. BakeBegin loads it from the impostor cache when 'cached', and
+ * otherwise starts a background bake, stored to the cache when done if
+ * 'cached', that BakePump advances each frame, abandoning those for a stale
+ * generation. Evict frees the resident atlas.
  * ---------------------------------------------------------------------------
  */
-void R_GL_Billboard_EnsureBaked(struct bb_model_desc *desc, const void *render_private,
-                                const struct bb_variant *var, const int *gen, const bool *cached);
 void R_GL_Billboard_BakeBegin(struct bb_model_desc *desc, const void *render_private,
-                              const struct bb_variant *var, const int *gen);
+                              const struct bb_variant *var, const int *gen, const bool *cached);
 void R_GL_Billboard_BakePump(const int *gen);
+void R_GL_Billboard_Evict(struct bb_model_desc *desc);
 
 /* ---------------------------------------------------------------------------
  * Render every entity in the input's billboard list, one instanced draw call

@@ -310,7 +310,6 @@ static void al_commit_resource(const char *path, const char *basedir,
         R_Billboard_Register(out->render_private, bake_private,
             basedir, pfobj_name, (level > 0) ? lodname : NULL, &out->aabb,
             (out->ent_flags & ENTITY_FLAG_ANIMATED) ? out->anim_private : NULL);
-        R_Billboard_EnsureBaked(out->render_private);
     }
 }
 

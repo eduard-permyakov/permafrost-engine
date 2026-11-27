@@ -104,6 +104,15 @@
  */
 #define CONFIG_BILLBOARD_JOBS_INFLIGHT        (2)
 #define CONFIG_BILLBOARD_BAKE_CELLS_PER_FRAME (20)
+/* A model's atlas is made when one of its entities is first wanted on screen,
+ * and freed once none has been for this long
+ */
+#define CONFIG_BILLBOARD_EVICT_MS             (120 * 1000)
+/* The atlases wanted this many frames after a map loads are read from the disk
+ * cache; a later one is baked in the background, a few milliseconds a frame,
+ * rather than stall the frame that reads it
+ */
+#define CONFIG_BILLBOARD_CACHE_FRAMES         (120)
 /* The camera pitch must rest this many frames before the atlases follow it,
  * so a pitch in motion does not start a bake per degree.
  */
