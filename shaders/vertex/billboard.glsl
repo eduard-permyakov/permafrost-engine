@@ -41,6 +41,8 @@ layout (location = 2) in float in_yaw;
 layout (location = 3) in vec2 in_scale;
 layout (location = 4) in int in_cell_base;
 layout (location = 5) in uint in_uid;
+layout (location = 6) in int in_cell_next;
+layout (location = 7) in float in_blend;
 
 #define PI  (3.14159265358979)
 #define TAU (6.28318530717959)
@@ -58,6 +60,8 @@ out VertexToFrag{
          vec2  uv;
          vec3  ws_pos;
     flat int   layer;
+    flat int   layer_next;
+    flat float blend;
     flat float depth_scale;
     flat float shadow_offset;
     flat vec3  forward;
@@ -141,6 +145,8 @@ void main()
     to_fragment.uv = in_corner * 0.5 + 0.5;
     to_fragment.ws_pos = ws_pos;
     to_fragment.layer = in_cell_base + bin;
+    to_fragment.layer_next = in_cell_next + bin;
+    to_fragment.blend = in_blend;
     to_fragment.depth_scale = in_scale.x;
     to_fragment.shadow_offset = bb_shadow_offset * in_scale.x;
     to_fragment.forward = forward;

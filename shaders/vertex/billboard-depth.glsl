@@ -40,6 +40,8 @@ layout (location = 1) in vec3 in_pos;
 layout (location = 2) in float in_yaw;
 layout (location = 3) in vec2 in_scale;
 layout (location = 4) in int in_cell_base;
+layout (location = 6) in int in_cell_next;
+layout (location = 7) in float in_blend;
 
 #define PI  (3.14159265358979)
 #define TAU (6.28318530717959)
@@ -53,6 +55,8 @@ out VertexToFrag{
          float card_depth;
     flat float depth_slope;
     flat int   layer;
+    flat int   layer_next;
+    flat float blend;
 }to_fragment;
 
 /*****************************************************************************/
@@ -100,5 +104,7 @@ void main()
     to_fragment.card_depth = clip.z / clip.w;
     to_fragment.depth_slope = (light_space_transform * vec4(ray, 0.0)).z;
     to_fragment.layer = in_cell_base + bin;
+    to_fragment.layer_next = in_cell_next + bin;
+    to_fragment.blend = in_blend;
     gl_Position = clip;
 }

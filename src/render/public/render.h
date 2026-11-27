@@ -935,7 +935,12 @@ bool R_Billboard_ViewMatches(const struct bb_model_desc *desc, vec3_t view_dir);
 bool R_Billboard_ScaleEligible(const struct bb_model_desc *desc, vec2_t scale);
 /* The sprite's texels per world unit for an entity of the given scale */
 float R_Billboard_Density(const struct bb_model_desc *desc, vec2_t scale);
-int  R_Billboard_CellBase(const struct bb_model_desc *desc, int clip_idx, int frame_idx);
+/* The cells of the keyframes either side of a frame, and how far the frame
+ * lies from the first toward the second; a looping clip's last keyframe
+ * leads back to its first
+ */
+void R_Billboard_Cells(const struct bb_model_desc *desc, int clip_idx, int frame_idx, bool loop,
+                       int *out_base, int *out_next, float *out_blend);
 void R_Billboard_EnsureBaked(void *render_key);
 void R_Billboard_EnsureAllBaked(void);
 

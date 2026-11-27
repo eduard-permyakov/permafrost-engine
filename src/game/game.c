@@ -563,10 +563,11 @@ static void g_make_draw_lists(struct render_input *out)
                     noff_angle += !stale;
                 }
 
-                int cell = 0;
+                int cell = 0, cell_next = 0;
+                float blend = 0.0f;
                 if(flags & ENTITY_FLAG_ANIMATED) {
-                    cell = R_Billboard_CellBase(bb, A_GetCurrClipIndex(curr),
-                        A_GetCurrFrameIndex(curr));
+                    R_Billboard_Cells(bb, A_GetCurrClipIndex(curr), A_GetCurrFrameIndex(curr),
+                        A_GetCurrMode(curr) == ANIM_MODE_LOOP, &cell, &cell_next, &blend);
                 }
 
                 quat_t rot = Entity_GetRot(curr);
@@ -577,6 +578,8 @@ static void g_make_draw_lists(struct render_input *out)
                     .yaw = 2.0f * atan2f(rot.y, rot.w),
                     .scale = scale2,
                     .cell_base = cell,
+                    .cell_next = cell_next,
+                    .blend = blend,
                 };
                 if(bb_passes & DRAW_PASS_CAM) {
                     vec_rbill_push(&out->cam_vis_bill, rstate);

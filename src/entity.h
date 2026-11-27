@@ -122,6 +122,8 @@ struct ent_bill_rstate{
     float                       yaw;   /* radians about +Y */
     vec2_t                      scale; /* (horizontal, vertical) */
     int32_t                     cell_base;
+    int32_t                     cell_next;
+    float                       blend; /* toward cell_next */
 };
 
 struct transform{

@@ -385,6 +385,12 @@ int A_GetCurrClipIndex(uint32_t uid)
     return ctx->curr_clip_idx;
 }
 
+enum anim_mode A_GetCurrMode(uint32_t uid)
+{
+    struct anim_ctx *ctx = a_ctx_for_uid(uid);
+    return ctx->mode;
+}
+
 unsigned A_GetNumClips(const struct anim_data *data)
 {
     return data->num_anims;

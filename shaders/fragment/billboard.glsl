@@ -51,6 +51,8 @@ in VertexToFrag{
          vec2  uv;
          vec3  ws_pos;
     flat int   layer;
+    flat int   layer_next;
+    flat float blend;
     flat float depth_scale;
     flat float shadow_offset;
     flat vec3  forward;
@@ -146,17 +148,42 @@ vec3 turn_azimuth(vec3 v, float turn)
     return vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
 }
 
+/* The baked surface point's offset from the card plane; texels the bake left
+ * clear lie on the plane
+ */
+float baked_offset(float layer)
+{
+    float depth = texture(tex_array1, vec3(from_vertex.uv, layer)).r;
+    return (depth < 1.0)
+         ? clamp(depth * bb_depth_decode.x + bb_depth_decode.y, -bb_depth_extent, bb_depth_extent)
+         : 0.0;
+}
+
 void main()
 {
-    vec4 texel = texture(tex_array0, vec3(from_vertex.uv, float(from_vertex.layer)));
+    /* Between keyframes the two cells cross-fade. The colour and surface are
+     * stored scaled by coverage, so they mix linearly; the depth mixes by
+     * each cell's share of the coverage.
+     */
+    float layer = float(from_vertex.layer);
+    float layer_next = float(from_vertex.layer_next);
+    float blend = from_vertex.blend;
+    bool fading = (blend > 0.0);
+
+    vec4 texel = texture(tex_array0, vec3(from_vertex.uv, layer));
+    vec4 texel_next = texel;
+    if(fading) {
+        texel_next = texture(tex_array0, vec3(from_vertex.uv, layer_next));
+    }
+    float cover_next = blend * texel_next.a;
+    texel = mix(texel, texel_next, blend);
     if(texel.a < 0.5)
         discard;
 
-    /* The baked surface point; texels the bake left clear lie on the card plane */
-    float depth = texture(tex_array1, vec3(from_vertex.uv, float(from_vertex.layer))).r;
-    float off = (depth < 1.0)
-              ? clamp(depth * bb_depth_decode.x + bb_depth_decode.y, -bb_depth_extent, bb_depth_extent)
-              : 0.0;
+    float off = baked_offset(layer);
+    if(fading) {
+        off = mix(off, baked_offset(layer_next), cover_next / texel.a);
+    }
     off *= from_vertex.depth_scale;
     vec3 surface = from_vertex.ws_pos + from_vertex.forward * off;
 
@@ -171,8 +198,12 @@ void main()
     /* The cells are cleared to an empty surface, so minified texels carry
      * theirs scaled by their coverage
      */
-    vec2 baked_normal = texture(tex_array2, vec3(from_vertex.uv, float(from_vertex.layer))).rg;
-    vec2 baked_light = texture(tex_array3, vec3(from_vertex.uv, float(from_vertex.layer))).rg;
+    vec2 baked_normal = texture(tex_array2, vec3(from_vertex.uv, layer)).rg;
+    vec2 baked_light = texture(tex_array3, vec3(from_vertex.uv, layer)).rg;
+    if(fading) {
+        baked_normal = mix(baked_normal, texture(tex_array2, vec3(from_vertex.uv, layer_next)).rg, blend);
+        baked_light = mix(baked_light, texture(tex_array3, vec3(from_vertex.uv, layer_next)).rg, blend);
+    }
     vec3 albedo = texel.rgb / texel.a;
     vec3 normal = turn_azimuth(octahedral_decode((baked_normal - 0.5) * 2.0 / texel.a),
                                from_vertex.bake_turn);

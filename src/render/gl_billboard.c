@@ -114,6 +114,8 @@ struct bb_gpu_inst{
     vec2_t  scale;
     int32_t cell_base;
     uint32_t uid;
+    int32_t cell_next;
+    float   blend;
 };
 
 /* One variant of a model's atlas, baked into textures of its own and swapped
@@ -303,7 +305,7 @@ static int bb_azimuth_count(const struct aabb *aabb, int nclips)
 }
 
 /* The frame index baked for a keyframe slot: the start of its bucket, matching
- * the runtime frame-to-keyframe mapping in R_Billboard_CellBase.
+ * the runtime frame-to-keyframe mapping in R_Billboard_Cells.
  */
 static int bb_bake_frame(int kf, int nkf, int nframes)
 {
@@ -1215,6 +1217,16 @@ static void bb_point_inst_attrs(size_t base_inst)
         (void*)(base + offsetof(struct bb_gpu_inst, uid)));
     glEnableVertexAttribArray(5);
     glVertexAttribDivisor(5, 1);
+
+    glVertexAttribIPointer(6, 1, GL_INT, stride,
+        (void*)(base + offsetof(struct bb_gpu_inst, cell_next)));
+    glEnableVertexAttribArray(6);
+    glVertexAttribDivisor(6, 1);
+
+    glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, stride,
+        (void*)(base + offsetof(struct bb_gpu_inst, blend)));
+    glEnableVertexAttribArray(7);
+    glVertexAttribDivisor(7, 1);
 }
 
 /*****************************************************************************/
@@ -1396,10 +1408,13 @@ float R_Billboard_Density(const struct bb_model_desc *desc, vec2_t scale)
     return desc->cell_res / (desc->ref_extent * smax);
 }
 
-int R_Billboard_CellBase(const struct bb_model_desc *desc, int clip_idx, int frame_idx)
+void R_Billboard_Cells(const struct bb_model_desc *desc, int clip_idx, int frame_idx, bool loop,
+                       int *out_base, int *out_next, float *out_blend)
 {
+    *out_base = *out_next = 0;
+    *out_blend = 0.0f;
     if(desc->nclips == 0)
-        return 0;
+        return;
     if(clip_idx < 0 || clip_idx >= desc->nclips) {
         clip_idx = 0;
     }
@@ -1407,7 +1422,20 @@ int R_Billboard_CellBase(const struct bb_model_desc *desc, int clip_idx, int fra
     const struct bb_clip_desc *clip = &desc->clips[clip_idx];
     int kf = (frame_idx * clip->nkf) / MAX(clip->nframes, 1);
     kf = MAX(MIN(kf, clip->nkf - 1), 0);
-    return clip->first_slice + kf * desc->nazimuths;
+    *out_base = *out_next = clip->first_slice + kf * desc->nazimuths;
+
+    bool last = (kf == clip->nkf - 1);
+    if(last && !loop)
+        return;
+
+    int next = last ? 0 : kf + 1;
+    int from = bb_bake_frame(kf, clip->nkf, clip->nframes);
+    int to = last ? clip->nframes : bb_bake_frame(next, clip->nkf, clip->nframes);
+    if(to <= from)
+        return;
+
+    *out_next = clip->first_slice + next * desc->nazimuths;
+    *out_blend = MAX(MIN((float)(frame_idx - from) / (to - from), 1.0f), 0.0f);
 }
 
 void R_Billboard_EnsureBaked(void *render_key)
@@ -1673,6 +1701,8 @@ static size_t bb_upload_instances(const vec_rbill_t *list)
             .scale = curr->scale,
             .cell_base = curr->cell_base,
             .uid = curr->uid,
+            .cell_next = curr->cell_next,
+            .blend = curr->blend,
         };
     }
 

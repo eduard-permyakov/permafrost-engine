@@ -44,6 +44,8 @@ in VertexToFrag{
          float card_depth;
     flat float depth_slope;
     flat int   layer;
+    flat int   layer_next;
+    flat float blend;
 }from_vertex;
 
 /*****************************************************************************/
@@ -60,8 +62,21 @@ uniform sampler2DArray tex_array0;
 void main()
 {
     float depth = texture(tex_array0, vec3(from_vertex.uv, float(from_vertex.layer))).r;
-    if(depth >= 1.0)
+    float blend = from_vertex.blend;
+
+    /* Between keyframes the silhouette is the one the colour pass shows: where
+     * the cells' mixed coverage reaches half, at their coverage-weighted depth
+     */
+    if(blend > 0.0) {
+        float depth_next = texture(tex_array0, vec3(from_vertex.uv, float(from_vertex.layer_next))).r;
+        float cover = (1.0 - blend) * float(depth < 1.0);
+        float cover_next = blend * float(depth_next < 1.0);
+        if(cover + cover_next < 0.5)
+            discard;
+        depth = (cover * depth + cover_next * depth_next) / (cover + cover_next);
+    }else if(depth >= 1.0) {
         discard;
+    }
 
     float ndc = from_vertex.card_depth + from_vertex.depth_slope * (2.0 * depth - 1.0);
     gl_FragDepth = 0.5 * ndc + 0.5;

@@ -134,6 +134,12 @@ int                    A_GetCurrFrameIndex(uint32_t uid);
 int                    A_GetCurrClipIndex(uint32_t uid);
 
 /* ---------------------------------------------------------------------------
+ * Get the mode the currently active animation clip plays in.
+ * ---------------------------------------------------------------------------
+ */
+enum anim_mode         A_GetCurrMode(uint32_t uid);
+
+/* ---------------------------------------------------------------------------
  * Get the number of animation clips held by the model data.
  * ---------------------------------------------------------------------------
  */
