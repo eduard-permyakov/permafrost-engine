@@ -264,6 +264,16 @@ void R_GL_InitChunk(struct render_private *priv, const char *shader, const struc
     GL_PERF_RETURN_VOID();
 }
 
+void R_GL_FreeChunk(const struct mesh *mesh)
+{
+    ASSERT_IN_RENDER_THREAD();
+
+    glDeleteVertexArrays(1, &mesh->VAO);
+    glDeleteBuffers(1, &mesh->VBO);
+    glDeleteTextures(1, &mesh->tile_attrs_tex);
+    glDeleteBuffers(1, &mesh->tile_attrs_buff);
+}
+
 void R_GL_Draw(const void *render_private, mat4x4_t *model, const bool *translucent)
 {
     GL_PERF_ENTER();

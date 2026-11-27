@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -828,6 +828,9 @@ void M_AL_FreePrivate(struct map *map)
 {
     struct map *spare = LF_XCHG(&s_spare_snapshot, NULL, LF_ACQ);
     PF_FREE(spare);
+    for(int i = 0; i < map->width * map->height; i++) {
+        R_AL_FreeChunkPriv(map->chunks[i].render_private);
+    }
     R_PushCmd((struct rcmd){ .func = R_GL_MapShutdown });
     assert(map->nav_private);
     N_FreeCtx(map->nav_private);

@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2020-2023 Eduard Permyakov 
+ *  Copyright (C) 2020-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -92,6 +92,13 @@ size_t R_AL_PrivBuffSizeForChunk(size_t tiles_width, size_t tiles_height, size_t
 bool   R_AL_InitPrivFromTiles(const struct map *map, int chunk_r, int chunk_c,
                               const struct tile *tiles, size_t width, size_t height,
                               void *priv_buff, const char *basedir);
+
+/* ---------------------------------------------------------------------------
+ * Frees the GPU buffers of a PFChunk's private render buff. The buff itself
+ * belongs to the map and may be freed as soon as this returns.
+ * ---------------------------------------------------------------------------
+ */
+void   R_AL_FreeChunkPriv(void *priv_buff);
 
 #endif
 

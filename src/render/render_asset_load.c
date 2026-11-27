@@ -428,6 +428,16 @@ size_t R_AL_PrivBuffSizeForChunk(size_t tiles_width, size_t tiles_height, size_t
     return ret;
 }
 
+void R_AL_FreeChunkPriv(void *priv_buff)
+{
+    struct render_private *priv = priv_buff;
+    R_PushCmd((struct rcmd){
+        .func = R_GL_FreeChunk,
+        .nargs = 1,
+        .args = { R_PushArg(&priv->mesh, sizeof(priv->mesh)) },
+    });
+}
+
 bool R_AL_InitPrivFromTiles(const struct map *map, int chunk_r, int chunk_c,
                             const struct tile *tiles, size_t width, size_t height,
                             void *priv_buff, const char *basedir)

@@ -57,6 +57,7 @@
 #define TILE_ATTRS_TUNIT (GL_TEXTURE16)
 
 struct render_private;
+struct mesh;
 struct vertex;
 struct terrain_vert;
 struct tile;
@@ -67,6 +68,7 @@ struct map;
 
 void   R_GL_InitChunk(struct render_private *priv, const char *shader, const struct terrain_vert *vbuff);
 void   R_GL_InitObject(struct render_private *priv, const char *shader, const struct vertex *vbuff);
+void   R_GL_FreeChunk(const struct mesh *mesh);
 void   R_GL_DrawChunkTops(const struct render_private *priv, const mat4x4_t *model, GLuint prog);
 void   R_GL_GlobalConfig(void);
 void   R_GL_SetViewport(int *x, int *y, int *w, int *h);
