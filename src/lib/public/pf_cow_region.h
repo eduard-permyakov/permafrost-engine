@@ -75,6 +75,11 @@ void                  pf_cow_destroy(struct pf_cow_region *region);
 /* The page-rounded size of the region. */
 size_t      pf_cow_size(const struct pf_cow_region *region);
 
+/* The size of a page: ranges published at once that share no page may be
+ * published from different threads.
+ */
+size_t      pf_cow_page_size(void);
+
 /* The writer (private read-write) and reader (canonical read-only) bases. The
  * writer base may change across a pf_cow_publish, so re-fetch it afterwards.
  */

@@ -183,6 +183,11 @@ size_t pf_cow_size(const struct pf_cow_region *region)
     return region->size;
 }
 
+size_t pf_cow_page_size(void)
+{
+    return cow_page_size();
+}
+
 void *pf_cow_writer_base(struct pf_cow_region *region)
 {
     return region->writer;

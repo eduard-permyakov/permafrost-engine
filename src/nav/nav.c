@@ -114,6 +114,7 @@ static void los_defer_create(struct nav_private *priv, vec3_t map_pos, dest_id_t
                              const struct coord *prev_coord);
 
 #define IDX(r, width, c)   ((r) * (width) + (c))
+#define PUBLISH_SPAN_PAGES (256)
 #define ARR_SIZE(a)              (sizeof(a)/sizeof(a[0]))
 
 #define MIN(a, b)                ((a) < (b) ? (a) : (b))
@@ -213,18 +214,39 @@ VEC_IMPL(static inline, inval, struct fc_inval_cmd)
 /* Field-cache invalidation commands accumulated by N_Update on the main thread
  * and drained by the navigation tick task via N_ApplyDeferredInvalidations. */
 static vec_inval_t s_pending_inval;
-/* Per-layer staging of the invalidations the parallel layer update raises;
- * merged into s_pending_inval in layer order once every layer is done. */
-static vec_inval_t s_inval_stage[NAV_LAYER_MAX];
 static bool        s_full_layer[NAV_LAYER_MAX];
+/* Layers whose portal components are recomputed this update */
+static bool        s_components_dirty[NAV_LAYER_MAX];
 /* Road cells on the live map's 1x1 ground layer */
 static int s_road_cells;
 
 VEC_TYPE(crange, struct cow_range)
 VEC_IMPL(static inline, crange, struct cow_range)
 
+/* A dirty chunk of a layer, brought up to date on its own: its local islands
+ * and the states of its portals' edges, which read and write no other chunk's
+ */
+struct chunk_update{
+    struct nav_private *priv;
+    enum nav_layer      layer;
+    struct coord        coord;
+    bool                islands;
+    int                 nflipped;
+    int                 nopened;
+};
+
+VEC_TYPE(cupd, struct chunk_update)
+VEC_IMPL(static inline, cupd, struct chunk_update)
+
+/* The dirty chunks of every layer, in layer order and then in the order of
+ * each layer's dirty set
+ */
+static vec_cupd_t   s_chunk_updates;
+
 /* Scratch list of writer byte-ranges to publish to the canonical each tick. */
 static vec_crange_t s_pub_ranges;
+/* The ranges to publish as disjoint spans of whole pages, each published on its own */
+static vec_crange_t s_pub_spans;
 
 KHASH_SET_INIT_INT64(ffpend)
 
@@ -4090,9 +4112,9 @@ bool N_Init(void)
         goto fail_alloc;
 
     vec_inval_init(&s_pending_inval);
-    for(int i = 0; i < NAV_LAYER_MAX; i++)
-        vec_inval_init(&s_inval_stage[i]);
+    vec_cupd_init(&s_chunk_updates);
     vec_crange_init(&s_pub_ranges);
+    vec_crange_init(&s_pub_spans);
 
     if(!N_FC_InitSingleton())
         goto fail_alloc;
@@ -4104,11 +4126,60 @@ fail_alloc:
     return false;
 }
 
-static void nav_publish(struct nav_private *priv, const struct cow_range *ranges, size_t n)
+struct publish_ctx{
+    struct pf_cow_region   *cow;
+    const struct cow_range *spans;
+};
+
+static int cmp_range_off(const void *a, const void *b)
+{
+    size_t oa = ((const struct cow_range*)a)->off, ob = ((const struct cow_range*)b)->off;
+    return (oa > ob) - (oa < ob);
+}
+
+static void n_publish_range(int begin, int end, void *arg)
+{
+    const struct publish_ctx *ctx = arg;
+    pf_cow_publish(ctx->cow, ctx->spans + begin, end - begin + 1);
+}
+
+/* The ranges are merged into spans of whole pages that share none, and these
+ * are cut into pieces published in parallel.
+ */
+static void nav_publish(struct nav_private *priv, struct cow_range *ranges, size_t n)
 {
     if(!priv->cow)
         return;
-    pf_cow_publish(priv->cow, ranges, n);
+
+    size_t ps = pf_cow_page_size();
+    qsort(ranges, n, sizeof(struct cow_range), cmp_range_off);
+    vec_crange_reset(&s_pub_spans);
+
+    size_t i = 0;
+    while(i < n) {
+        if(ranges[i].len == 0) {
+            i++;
+            continue;
+        }
+        size_t begin = ranges[i].off & ~(ps - 1);
+        size_t end = (ranges[i].off + ranges[i].len + ps - 1) & ~(ps - 1);
+        for(i++; i < n && (ranges[i].off & ~(ps - 1)) <= end; i++) {
+            if(ranges[i].len == 0)
+                continue;
+            end = MAX(end, (ranges[i].off + ranges[i].len + ps - 1) & ~(ps - 1));
+        }
+        for(size_t off = begin; off < end; off += PUBLISH_SPAN_PAGES * ps) {
+            vec_crange_push(&s_pub_spans, (struct cow_range){
+                off, MIN(PUBLISH_SPAN_PAGES * ps, end - off)
+            });
+        }
+    }
+
+    struct publish_ctx ctx = {
+        .cow = priv->cow,
+        .spans = vec_size(&s_pub_spans) ? &vec_AT(&s_pub_spans, 0) : NULL
+    };
+    Sched_ParallelFor(n_publish_range, &ctx, vec_size(&s_pub_spans), 1);
     /* The writer base can move on reset (Windows); re-derive the live chunk pointers. */
     struct nav_chunk *wbase = pf_cow_writer_base(priv->cow);
     size_t layer_chunks = priv->width * priv->height;
@@ -4116,52 +4187,29 @@ static void nav_publish(struct nav_private *priv, const struct cow_range *ranges
         priv->chunks[i] = wbase + i * layer_chunks;
 }
 
-static void n_update_layer_range(int begin, int end, void *arg)
+static void n_update_chunk_range(int begin, int end, void *arg)
+{
+    struct chunk_update *updates = arg;
+    for(int i = begin; i <= end; i++) {
+
+        struct chunk_update *cu = &updates[i];
+        struct nav_chunk *chunk = &cu->priv->chunks[cu->layer]
+                                                   [IDX(cu->coord.r, cu->priv->width, cu->coord.c)];
+        if(cu->islands) {
+            n_update_local_islands(cu->priv, cu->coord, chunk);
+        }
+        cu->nopened = 0;
+        cu->nflipped = n_update_edge_states(cu->priv, cu->layer, chunk, &cu->nopened);
+    }
+}
+
+static void n_update_components_range(int begin, int end, void *arg)
 {
     struct nav_private *priv = arg;
     for(int layer = begin; layer <= end; layer++) {
-
-        n_update_dirty_local_islands(priv, layer);
-
-        khash_t(coord) *set = priv->dirty_chunks[layer];
-        bool components_dirty = false;
-        vec_inval_reset(&s_inval_stage[layer]);
-
-        for(int i = kh_begin(set); i != kh_end(set); i++) {
-
-            if(!kh_exist(set, i))
-                continue;
-
-            uint32_t key = kh_key(set, i);
-            struct coord curr = (struct coord){ key >> 16, key & 0xffff };
-
-            struct nav_chunk *chunk = &priv->chunks[layer]
-                                                   [IDX(curr.r, priv->width, curr.c)];
-            int nopened = 0;
-            int nflipped = n_update_edge_states(priv, layer, chunk, &nopened);
-
-            if(nflipped)
-                components_dirty = true;
-
-            /* Defer field-cache invalidation to the navigation tick task, which
-             * owns the cache (drained in N_ApplyDeferredInvalidations).
-             */
-            vec_inval_push(&s_inval_stage[layer], (struct fc_inval_cmd){
-                .chunk   = curr,
-                .layer   = layer,
-                .width   = priv->width,
-                .height  = priv->height,
-                .through = (nflipped != 0),
-                .opened  = (nopened != 0)
-            });
-        }
-
-        if(components_dirty) {
+        if(s_components_dirty[layer]) {
             n_update_components(priv, layer);
-            s_full_layer[layer] = true;
         }
-        /* The per-dirty-chunk sweep above reconciled every flipped chunk. */
-        priv->edge_chunks_dirty[layer] = false;
     }
 }
 
@@ -4181,11 +4229,59 @@ void N_Update(void *nav_private)
     }
 
     PERF_PUSH("recompute");
-    Sched_ParallelFor(n_update_layer_range, priv, NAV_LAYER_MAX, 1);
+    vec_cupd_reset(&s_chunk_updates);
     for(int layer = 0; layer < NAV_LAYER_MAX; layer++) {
-        for(int i = 0; i < vec_size(&s_inval_stage[layer]); i++)
-            vec_inval_push(&s_pending_inval, vec_AT(&s_inval_stage[layer], i));
+
+        khash_t(coord) *set = priv->dirty_chunks[layer];
+        for(int i = kh_begin(set); i != kh_end(set); i++) {
+
+            if(!kh_exist(set, i))
+                continue;
+
+            uint32_t key = kh_key(set, i);
+            vec_cupd_push(&s_chunk_updates, (struct chunk_update){
+                .priv    = priv,
+                .layer   = layer,
+                .coord   = (struct coord){ key >> 16, key & 0xffff },
+                .islands = priv->local_islands_dirty[layer]
+            });
+        }
+        priv->local_islands_dirty[layer] = false;
     }
+
+    size_t nupdates = vec_size(&s_chunk_updates);
+    Sched_ParallelFor(n_update_chunk_range, nupdates ? &vec_AT(&s_chunk_updates, 0) : NULL,
+        nupdates, 1);
+
+    size_t next = 0;
+    for(int layer = 0; layer < NAV_LAYER_MAX; layer++) {
+
+        s_components_dirty[layer] = false;
+        for(; next < nupdates && vec_AT(&s_chunk_updates, next).layer == layer; next++) {
+
+            const struct chunk_update *cu = &vec_AT(&s_chunk_updates, next);
+            if(cu->nflipped)
+                s_components_dirty[layer] = true;
+
+            /* Defer field-cache invalidation to the navigation tick task, which
+             * owns the cache (drained in N_ApplyDeferredInvalidations).
+             */
+            vec_inval_push(&s_pending_inval, (struct fc_inval_cmd){
+                .chunk   = cu->coord,
+                .layer   = layer,
+                .width   = priv->width,
+                .height  = priv->height,
+                .through = (cu->nflipped != 0),
+                .opened  = (cu->nopened != 0)
+            });
+        }
+        if(s_components_dirty[layer]) {
+            s_full_layer[layer] = true;
+        }
+        /* The per-dirty-chunk sweep above reconciled every flipped chunk. */
+        priv->edge_chunks_dirty[layer] = false;
+    }
+    Sched_ParallelFor(n_update_components_range, priv, NAV_LAYER_MAX, 1);
     PERF_POP();
 
     /* Commit the writer view's changes to the canonical so snapshot readers see
@@ -4276,7 +4372,9 @@ void N_Shutdown(void)
     kh_destroy(astar_memo, s_astar_memo);
     N_FC_ShutdownSingleton();
     vec_inval_destroy(&s_pending_inval);
+    vec_cupd_destroy(&s_chunk_updates);
     vec_crange_destroy(&s_pub_ranges);
+    vec_crange_destroy(&s_pub_spans);
     kh_destroy(ffpend, s_field_work.pending);
     vec_in_destroy(&s_field_work.in);
     vec_out_destroy(&s_field_work.out);
