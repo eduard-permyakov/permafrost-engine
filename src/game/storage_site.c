@@ -328,6 +328,8 @@ struct strip_hint{
 static mpa_buff_t       s_mpool;
 static khash_t(stridx) *s_stridx;
 static mp_strbuff_t     s_stringpool;
+/* The name last interned for a lookup, which the lookups of one good's settings ask for in turn */
+static const char      *s_last_key;
 static struct memstack  s_eventargs;
 struct store_cand{
     float    dist2;
@@ -648,9 +650,21 @@ static bool ss_state_set_key(khash_t(int) *table, const char *name, int val)
     return true;
 }
 
+/* An interned name is its own key */
+static const char *lookup_key(const char *name)
+{
+    if(name == s_last_key)
+        return name;
+    const char *ret = si_intern(name, &s_stringpool, s_stridx);
+    if(ret) {
+        s_last_key = ret;
+    }
+    return ret;
+}
+
 static bool ss_state_get_key(khash_t(int) *table, const char *name, int *out)
 {
-    const char *key = si_intern(name, &s_stringpool, s_stridx);
+    const char *key = lookup_key(name);
     if(!key)
         return false;
 
@@ -2037,6 +2051,7 @@ bool G_StorageSite_Init(void)
 
     if(!si_init(&s_stringpool, &s_stridx, 512))
         goto fail_strintern;
+    s_last_key = NULL;
 
     if(!stalloc_init(&s_eventargs))
         goto fail_eventargs;
@@ -2133,6 +2148,7 @@ void G_StorageSite_Shutdown(void)
     kh_destroy(flow, s_flows);
     stalloc_destroy(&s_eventargs);
     si_shutdown(&s_stringpool, s_stridx);
+    s_last_key = NULL;
     kh_destroy(state, s_pools);
     kh_destroy(state, s_entity_state_table);
     mpa_buff_destroy(&s_mpool);
