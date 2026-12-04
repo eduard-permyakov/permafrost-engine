@@ -44,6 +44,8 @@
 #include "../lib/public/pf_string.h"
 #include "../entity.h"
 #include "../lib/public/pf_math.h"
+#include "../sched/public/sched.h"
+#include "../perf/public/mem.h"
 
 #include <string.h>
 #include <assert.h>
@@ -58,6 +60,7 @@
 #define MAX_VIEW_CLUSTERS (1024)
 #define MAX_VIEW_WORKSHOPS (4096)
 #define PINNED_LEN        (32)
+#define UNIT_FILL_CHUNK   (64)
 
 enum{
     VU_AUTO_WORK       = (1 << 0),
@@ -95,6 +98,13 @@ struct view_posts{
 KHASH_MAP_INIT_INT(vunit, struct view_unit)
 KHASH_MAP_INIT_INT(vposts, struct view_posts)
 
+/* The units of a view filled in parallel, in the order they enter it */
+struct unit_fill_ctx{
+    const uint32_t   *uids;
+    const int        *flags;
+    struct view_unit *out;
+};
+
 struct view_cluster{
     int      id;
     int      faction;
@@ -130,6 +140,11 @@ static int                 s_fresh;            /* atomic */
 /* The frame the last view was published in */
 static unsigned long       s_published_frame;  /* atomic */
 static bool                s_init = false;
+/* Scratch for the units of the view being filled */
+static uint32_t           *s_fill_uids;
+static int                *s_fill_flags;
+static struct view_unit   *s_fill_units;
+static size_t              s_fill_cap;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -154,11 +169,6 @@ static struct view_unit unit_fill(uint32_t uid, int flags)
             ret.bits |= VU_IDLE;
         if(G_Duty_Get(uid, &ret.duty))
             ret.bits |= VU_HAS_DUTY;
-        const char *queued = G_Harvester_QueuedGather(uid);
-        if(queued) {
-            pf_strlcpy(ret.queued, queued, sizeof(ret.queued));
-            ret.bits |= VU_HAS_QUEUED;
-        }
         const char *rname = NULL;
         if(!(flags & ENTITY_FLAG_ZOMBIE)
         && G_Harvester_JobInfo(uid, &ret.job_src, &ret.job_dest, &rname, &ret.job_state)) {
@@ -173,6 +183,38 @@ static struct view_unit unit_fill(uint32_t uid, int flags)
     && G_Building_IsCompleted(uid))
         ret.bits |= VU_COMPLETED;
     return ret;
+}
+
+/* Everything of a unit's but its queued gather, which only the main thread
+ * looks up
+ */
+static void unit_fill_range(int begin, int end, void *arg)
+{
+    const struct unit_fill_ctx *ctx = arg;
+    for(int i = begin; i <= end; i++) {
+        ctx->out[i] = unit_fill(ctx->uids[i], ctx->flags[i]);
+    }
+}
+
+static bool fill_reserve(size_t n)
+{
+    if(n <= s_fill_cap)
+        return true;
+    size_t cap = (n > s_fill_cap * 2) ? n : s_fill_cap * 2;
+    uint32_t *uids = PF_REALLOC(s_fill_uids, cap * sizeof(uint32_t));
+    if(!uids)
+        return false;
+    s_fill_uids = uids;
+    int *flags = PF_REALLOC(s_fill_flags, cap * sizeof(int));
+    if(!flags)
+        return false;
+    s_fill_flags = flags;
+    struct view_unit *units = PF_REALLOC(s_fill_units, cap * sizeof(struct view_unit));
+    if(!units)
+        return false;
+    s_fill_units = units;
+    s_fill_cap = cap;
+    return true;
 }
 
 static const struct view_unit *view_unit(const struct script_view *view, uint32_t uid)
@@ -190,20 +232,44 @@ static void view_fill(struct script_view *view)
     G_Pos_CopyTableInto(view->positions);
 
     kh_clear(vunit, view->units);
-    uint32_t uid;
-    int flags;
-    kh_foreach(view->flags, uid, flags, {
-        if(!(flags & (ENTITY_FLAG_HARVESTER | ENTITY_FLAG_GARRISONABLE | ENTITY_FLAG_BUILDING)))
-            continue;
-        /* The flags table keeps the flags of removed entities */
-        if(!G_EntityExists(uid))
-            continue;
+    size_t nunits = 0;
+    if(fill_reserve(kh_size(view->flags))) {
+        uint32_t uid;
+        int flags;
+        kh_foreach(view->flags, uid, flags, {
+            if(!(flags & (ENTITY_FLAG_HARVESTER | ENTITY_FLAG_GARRISONABLE | ENTITY_FLAG_BUILDING)))
+                continue;
+            /* The flags table keeps the flags of removed entities */
+            if(!G_EntityExists(uid))
+                continue;
+            s_fill_uids[nunits] = uid;
+            s_fill_flags[nunits] = flags;
+            nunits++;
+        });
+    }
+
+    struct unit_fill_ctx ctx = {
+        .uids = s_fill_uids,
+        .flags = s_fill_flags,
+        .out = s_fill_units
+    };
+    Sched_ParallelFor(unit_fill_range, &ctx, nunits, UNIT_FILL_CHUNK);
+
+    for(size_t i = 0; i < nunits; i++) {
         int ret;
-        khiter_t k = kh_put(vunit, view->units, uid, &ret);
+        khiter_t k = kh_put(vunit, view->units, s_fill_uids[i], &ret);
         if(ret == -1)
             continue;
-        kh_value(view->units, k) = unit_fill(uid, flags);
-    });
+        struct view_unit *vu = &kh_value(view->units, k);
+        *vu = s_fill_units[i];
+        if(!(s_fill_flags[i] & ENTITY_FLAG_HARVESTER))
+            continue;
+        const char *queued = G_Harvester_QueuedGather(s_fill_uids[i]);
+        if(queued) {
+            pf_strlcpy(vu->queued, queued, sizeof(vu->queued));
+            vu->bits |= VU_HAS_QUEUED;
+        }
+    }
 
     kh_clear(vposts, view->posts);
     uint32_t workshops[MAX_VIEW_WORKSHOPS];
@@ -289,6 +355,13 @@ void G_ScriptView_Shutdown(void)
         G_District_SnapshotFree(view->districts);
         memset(view, 0, sizeof(*view));
     }
+    PF_FREE(s_fill_uids);
+    PF_FREE(s_fill_flags);
+    PF_FREE(s_fill_units);
+    s_fill_uids = NULL;
+    s_fill_flags = NULL;
+    s_fill_units = NULL;
+    s_fill_cap = 0;
     LF_STORE(&s_published, -1, LF_SC);
     LF_STORE(&s_fresh, 0, LF_SC);
     s_init = false;
