@@ -892,6 +892,8 @@ void        G_Resource_SetMaxGatherers(uint32_t uid, int max);
 /* The places left for gatherers at the faction's and nobody's resources of
  * the good, or -1 if one of them takes any number */
 int         G_Resource_FreePlaces(const char *rname, int faction);
+/* Appends the resources that take only so many gatherers at once */
+void        G_Resource_GetAllLimited(vec_entity_t *out);
 bool        G_Resource_SetReplenishAmount(uint32_t uid, const char *rname, int amount);
 int         G_Resource_GetReplenishAmount(uint32_t uid, const char *rname);
 int         G_Resource_GetRestoredAmount(uint32_t uid);

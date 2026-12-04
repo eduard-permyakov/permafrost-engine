@@ -81,6 +81,10 @@
 #define COUNT_UI_W              (100)
 #define COUNT_UI_H              (32)
 #define COUNT_UI_DROP           (20)
+#define ARR_SIZE(a)             (sizeof(a)/sizeof((a)[0]))
+#define PLAIN_ICON_SZ           (22.0f)
+#define PLAIN_TEXT_CLR          (struct nk_color){235, 228, 210, 255}
+#define PLAIN_OUTLINE_CLR       (struct nk_color){20, 16, 12, 230}
 #define EPSILON                 (1.0f/1024)
 /* The defenders of a fallen building come out this far beyond its edge at most */
 #define SPILL_REACH             (80.0f)
@@ -233,6 +237,98 @@ static void gb_state_remove(uint32_t uid)
     }
 }
 
+/* The icon and the count with a dark outline each, to stand out from the ground with no plaque behind */
+static void draw_plain_count(struct nk_context *ctx, const char *text)
+{
+    static const float offsets[][2] = {
+        {-1.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, -1.0f}, {0.0f, 1.0f},
+        {-1.0f, -1.0f}, {1.0f, -1.0f}, {-1.0f, 1.0f}, {1.0f, 1.0f},
+    };
+    struct nk_command_buffer *canvas = nk_window_get_canvas(ctx);
+    const struct nk_user_font *font = ctx->style.font;
+    struct nk_rect bounds = nk_window_get_bounds(ctx);
+    const float icon = PLAIN_ICON_SZ;
+    float x = bounds.x + 2.0f;
+    float y = bounds.y + (bounds.h - icon) / 2.0f;
+    float ty = bounds.y + (bounds.h - font->height) / 2.0f;
+    float tw = font->width(font->userdata, font->height, text, strlen(text)) + 1.0f;
+
+    for(int i = 0; i < ARR_SIZE(offsets); i++) {
+        nk_draw_texpath(canvas, nk_rect(x + offsets[i][0], y + offsets[i][1], icon, icon),
+            s_garrison_icon_path, PLAIN_OUTLINE_CLR);
+        nk_draw_text_outlined(canvas, nk_rect(x + icon + 2.0f + offsets[i][0], ty + offsets[i][1], tw,
+            font->height), text, strlen(text), font, nk_rgba(0, 0, 0, 0), PLAIN_OUTLINE_CLR, PLAIN_OUTLINE_CLR);
+    }
+    nk_draw_texpath(canvas, nk_rect(x, y, icon, icon), s_garrison_icon_path, nk_rgba(255, 255, 255, 255));
+    nk_draw_text_outlined(canvas, nk_rect(x + icon + 2.0f, ty, tw, font->height), text, strlen(text),
+        font, nk_rgba(0, 0, 0, 0), PLAIN_TEXT_CLR, PLAIN_OUTLINE_CLR);
+}
+
+/* The count of those in an object against its room under its top: on a
+ * plaque, or plain as a store shows its goods */
+static void count_plaque(struct nk_context *ctx, uint32_t uid, int current, int capacity, bool plain)
+{
+    struct obb obb;
+    Entity_CurrentOBB(uid, &obb, true);
+    if(!G_Fog_ObjExplored(G_GetPlayerControlledFactions(), uid, &obb))
+        return;
+
+    char name[256];
+    pf_snprintf(name, sizeof(name), "__garrisonable__.%x", uid);
+
+    const vec2_t vres = (vec2_t){1920, 1080};
+    const vec2_t adj_vres = UI_ArAdjustedVRes(vres);
+
+    vec2_t ss_pos = Entity_TopScreenPos(uid, adj_vres.x, adj_vres.y);
+    const int width = COUNT_UI_W;
+    const int height = COUNT_UI_H;
+    const vec2_t pos = (vec2_t){ss_pos.x - width/2, ss_pos.y + COUNT_UI_DROP};
+    const int flags = NK_WINDOW_NOT_INTERACTIVE | NK_WINDOW_BACKGROUND | NK_WINDOW_NO_SCROLLBAR;
+
+    struct rect adj_bounds = UI_BoundsForAspectRatio(
+        (struct rect){pos.x, pos.y, width, height}, 
+        vres, adj_vres, ANCHOR_DEFAULT
+    );
+    if(!UI_RectInVres(adj_bounds, adj_vres))
+        return;
+
+    if(nk_begin_with_vres(ctx, name, 
+        (struct nk_rect){adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h}, 
+        flags, (struct nk_vec2i){adj_vres.x, adj_vres.y})) {
+
+        char text[32];
+        pf_snprintf(text, sizeof(text), "%d / %d", current, capacity);
+
+        if(plain) {
+            draw_plain_count(ctx, text);
+        }else{
+            nk_layout_row_begin(ctx, NK_STATIC, 24, 3);
+            nk_layout_row_push(ctx, 24);
+            nk_image_texpath(ctx, s_garrison_icon_path);
+
+            nk_layout_row_push(ctx, 2);
+            nk_spacing(ctx, 1);
+
+            nk_layout_row_push(ctx, 72);
+            nk_label_colored(ctx, text, NK_TEXT_ALIGN_LEFT | NK_TEXT_ALIGN_MIDDLE, s_font_clr);
+        }
+    }
+    nk_end(ctx);
+}
+
+/* Whether the resource shows how many of its places are taken: one that
+ * stands whole, and is the player's where it is anybody's */
+static bool shows_places(uint32_t uid)
+{
+    uint32_t flags = G_FlagsGet(uid);
+    if(!G_EntityExists(uid) || (flags & ENTITY_FLAG_ZOMBIE))
+        return false;
+    if((flags & ENTITY_FLAG_BUILDING) && !G_Building_IsCompleted(uid))
+        return false;
+    int faction = G_GetFactionID(uid);
+    return faction == 0 || (G_GetPlayerControlledFactions() & (1 << faction));
+}
+
 static void on_update_ui(void *user, void *event)
 {
     if(!s_show_ui)
@@ -248,51 +344,26 @@ static void on_update_ui(void *user, void *event)
 
         if(gbs.capacity == 0)
             continue;
-
-        struct obb obb;
-        Entity_CurrentOBB(uid, &obb, true);
-        if(!G_Fog_ObjExplored(G_GetPlayerControlledFactions(), uid, &obb))
-            continue;
-
-        char name[256];
-        pf_snprintf(name, sizeof(name), "__garrisonable__.%x", uid);
-
-        const vec2_t vres = (vec2_t){1920, 1080};
-        const vec2_t adj_vres = UI_ArAdjustedVRes(vres);
-
-        vec2_t ss_pos = Entity_TopScreenPos(uid, adj_vres.x, adj_vres.y);
-        const int width = COUNT_UI_W;
-        const int height = COUNT_UI_H;
-        const vec2_t pos = (vec2_t){ss_pos.x - width/2, ss_pos.y + COUNT_UI_DROP};
-        const int flags = NK_WINDOW_NOT_INTERACTIVE | NK_WINDOW_BACKGROUND | NK_WINDOW_NO_SCROLLBAR;
-
-        struct rect adj_bounds = UI_BoundsForAspectRatio(
-            (struct rect){pos.x, pos.y, width, height}, 
-            vres, adj_vres, ANCHOR_DEFAULT
-        );
-        if(!UI_RectInVres(adj_bounds, adj_vres))
-            continue;
-
-        if(nk_begin_with_vres(ctx, name, 
-            (struct nk_rect){adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h}, 
-            flags, (struct nk_vec2i){adj_vres.x, adj_vres.y})) {
-
-            char text[32];
-            pf_snprintf(text, sizeof(text), "%d / %d", gbs.current, gbs.capacity);
-
-            nk_layout_row_begin(ctx, NK_STATIC, 24, 3);
-            nk_layout_row_push(ctx, 24);
-            nk_image_texpath(ctx, s_garrison_icon_path);
-
-            nk_layout_row_push(ctx, 2);
-            nk_spacing(ctx, 1);
-
-            nk_layout_row_push(ctx, 72);
-            nk_label_colored(ctx, text, NK_TEXT_ALIGN_LEFT | NK_TEXT_ALIGN_MIDDLE, s_font_clr);
-        }
-        nk_end(ctx);
+        count_plaque(ctx, uid, gbs.current, gbs.capacity, false);
     });
+
     nk_style_pop_style_item(ctx);
+
+    /* A resource with only so many places shows them with no plaque behind, as a store does its goods */
+    nk_style_push_color(ctx, &ctx->style.window.background, nk_rgba(0, 0, 0, 0));
+    nk_style_push_style_item(ctx, &ctx->style.window.fixed_background, nk_style_item_color(nk_rgba(0, 0, 0, 0)));
+    vec_entity_t limited;
+    vec_entity_init(&limited);
+    G_Resource_GetAllLimited(&limited);
+    for(int i = 0; i < vec_size(&limited); i++) {
+        uid = vec_AT(&limited, i);
+        if(shows_places(uid)) {
+            count_plaque(ctx, uid, G_Harvester_PlacesHeld(uid, NULL_UID), G_Resource_GetMaxGatherers(uid), true);
+        }
+    }
+    vec_entity_destroy(&limited);
+    nk_style_pop_style_item(ctx);
+    nk_style_pop_color(ctx);
 }
 
 static void filter_selection_garrison(const vec_entity_t *in_sel, vec_entity_t *out_sel)

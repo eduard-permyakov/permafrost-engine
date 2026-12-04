@@ -396,6 +396,17 @@ int G_Resource_GetMaxGatherers(uint32_t uid)
     return rs ? rs->max_gatherers : 0;
 }
 
+void G_Resource_GetAllLimited(vec_entity_t *out)
+{
+    uint32_t uid;
+    struct rstate rs;
+    kh_foreach(s_entity_state_table, uid, rs, {
+        if(rs.max_gatherers > 0) {
+            vec_entity_push(out, uid);
+        }
+    });
+}
+
 int G_Resource_FreePlaces(const char *rname, int faction)
 {
     int ret = 0;
