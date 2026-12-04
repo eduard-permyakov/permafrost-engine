@@ -110,6 +110,8 @@
 #define CAM_SENS            0.05f
 #define MAX_VIS_RANGE       150.0f
 #define UNIT_ICON_SIZE      21
+#define MAX_ADDED_KEPT      (8192)
+#define MINIMAP_REFRESH_FRAMES (3)
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
 #define MAX(a, b)           ((a) > (b) ? (a) : (b))
@@ -164,6 +166,15 @@ static struct{
     float    width;
     vec3_t   color;
 }s_range_indicator;
+/* The units the minimap shows, gathered anew every few frames */
+static struct{
+    vec2_t        *pos;
+    vec3_t        *clr;
+    size_t         nunits;
+    size_t         cap;
+    unsigned long  frame;
+    bool           valid;
+}s_minimap;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -2059,19 +2070,25 @@ static void g_create_settings(void)
     });
 }
 
-static void g_scene_minimap(struct scene_minimap *out)
+static void g_gather_minimap_units(void)
 {
-    ASSERT_IN_MAIN_THREAD();
-    assert(Sched_UsingBigStack());
-    PERF_ENTER();
-
-    STALLOC(vec2_t, positions, kh_size(s_gs.active));
-    STALLOC(vec3_t, colors, kh_size(s_gs.active));
-    size_t nunits = 0;
+    size_t max = kh_size(s_gs.active);
+    if(max > s_minimap.cap) {
+        vec2_t *pos = PF_REALLOC(s_minimap.pos, max * sizeof(vec2_t));
+        if(!pos)
+            return;
+        s_minimap.pos = pos;
+        vec3_t *clr = PF_REALLOC(s_minimap.clr, max * sizeof(vec3_t));
+        if(!clr)
+            return;
+        s_minimap.clr = clr;
+        s_minimap.cap = max;
+    }
 
     vec3_t color_map[MAX_FACTIONS];
     G_GetFactions(NULL, color_map, NULL);
 
+    size_t nunits = 0;
     /* Over the flags, not the active entities: the trees and other scenery that
      * the minimap leaves out are skipped without a lookup each */
     uint32_t curr, flags;
@@ -2088,15 +2105,25 @@ static void g_scene_minimap(struct scene_minimap *out)
         vec3_t norm_color = color_map[G_GetFactionID(curr)];
         PFM_Vec3_Scale(&norm_color, 1.0f / 255, &norm_color);
 
-        positions[nunits] = M_WorldCoordsToNormMapCoords(s_gs.map, xz_pos);
-        colors[nunits] = norm_color;
+        s_minimap.pos[nunits] = M_WorldCoordsToNormMapCoords(s_gs.map, xz_pos);
+        s_minimap.clr[nunits] = norm_color;
         nunits++;
     });
 
-    M_SceneMinimap(s_gs.map, nunits, positions, colors, out);
+    s_minimap.nunits = nunits;
+    s_minimap.frame = g_frame_idx;
+    s_minimap.valid = true;
+}
 
-    STFREE(positions);
-    STFREE(colors);
+static void g_scene_minimap(struct scene_minimap *out)
+{
+    ASSERT_IN_MAIN_THREAD();
+    PERF_ENTER();
+
+    if(!s_minimap.valid || g_frame_idx - s_minimap.frame >= MINIMAP_REFRESH_FRAMES) {
+        g_gather_minimap_units();
+    }
+    M_SceneMinimap(s_gs.map, s_minimap.nunits, s_minimap.pos, s_minimap.clr, out);
 
     PERF_RETURN_VOID();
 }
@@ -2209,6 +2236,18 @@ void g_delete_gpuid(uint32_t uid)
     assert(kh_size(s_gs.ent_gpu_id_map) == kh_size(s_gs.gpu_id_ent_map));
 }
 
+static void g_note_added(uint32_t uid)
+{
+    size_t n = vec_size(&s_gs.added);
+    if(n == MAX_ADDED_KEPT) {
+        size_t drop = MAX_ADDED_KEPT / 2;
+        memmove(s_gs.added.array, s_gs.added.array + drop, (n - drop) * sizeof(uint32_t));
+        s_gs.added.size = n - drop;
+        s_gs.added_base += drop;
+    }
+    vec_entity_push(&s_gs.added, uid);
+}
+
 static void on_update_ui(void *user, void *event)
 {
     if(!s_gs.show_unit_icons)
@@ -2224,6 +2263,9 @@ static void on_update_ui(void *user, void *event)
     nk_style_push_vec2(ctx, &ctx->style.window.padding, nk_vec2(0.0f, 0.0f));
     nk_style_push_vec2(ctx, &ctx->style.window.spacing, nk_vec2(0.0f, 0.0f));
 
+    mat4x4_t view, proj;
+    Entity_ScreenMats(&view, &proj);
+
     for(int i = 0; i < vec_size(&s_gs.visible); i++) {
 
         uint32_t uid = vec_AT(&s_gs.visible, i);
@@ -2238,7 +2280,7 @@ static void on_update_ui(void *user, void *event)
         const vec2_t vres = (vec2_t){1920, 1080};
         const vec2_t adj_vres = UI_ArAdjustedVRes(vres);
 
-        vec2_t ss_pos = Entity_TopScreenPos(uid, adj_vres.x, adj_vres.y);
+        vec2_t ss_pos = Entity_TopScreenPosWith(uid, &view, &proj, adj_vres.x, adj_vres.y);
         if(!G_OverlayShownAt(ss_pos.x))
             continue;
         const int width = UNIT_ICON_SIZE * nicons;
@@ -2282,6 +2324,7 @@ bool G_Init(void)
     vec_obb_init(&s_gs.visible_obbs);
     vec_entity_init(&s_gs.cull_cands);
     vec_entity_init(&s_gs.removed);
+    vec_entity_init(&s_gs.added);
     g_create_settings();
     s_gs.attack_on_rclick = true;
 
@@ -2425,6 +2468,10 @@ void G_ClearState(void)
     });
 
     kh_clear(entity, s_gs.active);
+    s_minimap.valid = false;
+    s_minimap.nunits = 0;
+    s_gs.added_base += vec_size(&s_gs.added);
+    vec_entity_reset(&s_gs.added);
     kh_clear(entity, s_gs.dynamic);
     kh_clear(id, s_gs.ent_gpu_id_map);
     kh_clear(id, s_gs.gpu_id_ent_map);
@@ -2778,6 +2825,10 @@ void G_Shutdown(void)
     vec_obb_destroy(&s_gs.visible_obbs);
     vec_entity_destroy(&s_gs.cull_cands);
     vec_entity_destroy(&s_gs.removed);
+    vec_entity_destroy(&s_gs.added);
+    PF_FREE(s_minimap.pos);
+    PF_FREE(s_minimap.clr);
+    memset(&s_minimap, 0, sizeof(s_minimap));
     stalloc_destroy(&s_gs.render_data_stack);
 }
 
@@ -3270,6 +3321,7 @@ bool G_AddEntity(uint32_t uid, uint32_t flags, vec3_t pos)
     k = kh_put(entity, s_gs.active, uid, &ret);
     if(ret == -1 || ret == 0)
         return false;
+    g_note_added(uid);
 
     k = kh_put(id, s_gs.ent_faction_map, uid, &ret);
     if(ret == -1 || ret == 0)
@@ -3961,6 +4013,19 @@ const khash_t(entity) *G_GetDynamicEntsSet(void)
 const khash_t(entity) *G_GetAllEntsSet(void)
 {
     return s_gs.active;
+}
+
+bool G_EntsAddedSince(uint64_t *cursor, const uint32_t **out, size_t *out_n)
+{
+    ASSERT_IN_MAIN_THREAD();
+    size_t n = vec_size(&s_gs.added);
+    uint64_t end = s_gs.added_base + n;
+    bool ret = (*cursor >= s_gs.added_base && *cursor <= end);
+    size_t first = ret ? (size_t)(*cursor - s_gs.added_base) : n;
+    *out = (first < n) ? s_gs.added.array + first : NULL;
+    *out_n = n - first;
+    *cursor = end;
+    return ret;
 }
 
 void G_SetSimState(enum simstate ss)

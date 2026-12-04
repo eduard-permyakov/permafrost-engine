@@ -57,6 +57,11 @@ enum ctx_action{
 
 const khash_t(entity) *G_GetDynamicEntsSet(void);
 const khash_t(entity) *G_GetAllEntsSet(void);
+/* The entities added since 'cursor', which is moved past them; false when the
+ * record no longer reaches back that far, and every active entity is to be
+ * looked over instead
+ */
+bool                   G_EntsAddedSince(uint64_t *cursor, const uint32_t **out, size_t *out_n);
 
 enum ctx_action        G_CurrContextualAction(void);
 

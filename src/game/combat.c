@@ -542,6 +542,8 @@ static struct combat_work s_combat_work;
  * clear.
  */
 static khash_t(aabb)          *s_aabb_cache;
+/* How far into the record of added entities the aabb cache has been taken */
+static uint64_t                s_aabb_cursor;
 static size_t                  s_fog_snap_ntiles;
 static queue_cmd_t        s_combat_commands;
 static unsigned long      s_last_tick;
@@ -3083,24 +3085,41 @@ static void combat_complete_work(void)
     Sched_AwaitAll(s_combat_work.tids, s_combat_work.futures, s_combat_work.ntasks);
 }
 
+static void combat_aabb_add(uint32_t uid)
+{
+    khiter_t k = kh_get(aabb, s_aabb_cache, uid);
+    if(k == kh_end(s_aabb_cache)) {
+        int ret;
+        k = kh_put(aabb, s_aabb_cache, uid, &ret);
+        assert(ret != -1);
+        kh_value(s_aabb_cache, k) = AL_EntityGet(uid)->identity_aabb;
+    }
+}
+
 static khash_t(aabb) *combat_update_aabb_cache(void)
 {
     PERF_ENTER();
     const khash_t(entity) *ents = G_GetAllEntsSet();
+    const uint32_t *added;
+    size_t nadded;
+    bool all = !G_EntsAddedSince(&s_aabb_cursor, &added, &nadded);
 
-    if(kh_size(s_aabb_cache) > 2 * kh_size(ents) + 1024)
+    if(kh_size(s_aabb_cache) > 2 * kh_size(ents) + 1024) {
         kh_clear(aabb, s_aabb_cache);
+        all = true;
+    }
 
-    uint32_t uid;
-    kh_foreach_key(ents, uid, {
-        khiter_t k = kh_get(aabb, s_aabb_cache, uid);
-        if(k == kh_end(s_aabb_cache)) {
-            int ret;
-            k = kh_put(aabb, s_aabb_cache, uid, &ret);
-            assert(ret != -1);
-            kh_value(s_aabb_cache, k) = AL_EntityGet(uid)->identity_aabb;
+    if(all) {
+        uint32_t uid;
+        kh_foreach_key(ents, uid, {
+            combat_aabb_add(uid);
+        });
+    }else{
+        for(size_t i = 0; i < nadded; i++) {
+            if(kh_get(entity, ents, added[i]) != kh_end(ents))
+                combat_aabb_add(added[i]);
         }
-    });
+    }
     PERF_RETURN(s_aabb_cache);
 }
 
@@ -3660,6 +3679,7 @@ bool G_Combat_Init(const struct map *map)
         kh_destroy(state, s_entity_state_table);
         return false;
     }
+    s_aabb_cursor = UINT64_MAX;
 
     memset(&s_combat_work, 0, sizeof(s_combat_work));
     if(!stalloc_init(&s_combat_work.mem))

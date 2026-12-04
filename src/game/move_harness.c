@@ -118,6 +118,8 @@ static vec_entity_t            s_move_markers;
  */
 static struct move_world       s_worlds[2];
 static int                     s_world_slot;
+/* How far into the record of added entities each world's aabbs have been taken */
+static uint64_t                s_aabb_cursors[2];
 
 static unsigned long           s_last_tick = 0;
 
@@ -437,31 +439,49 @@ static void on_render_3d(void *user, void *event)
     }
 }
 
+static void world_aabb_add(khash_t(aabb) *cache, uint32_t uid)
+{
+    khiter_t k = kh_get(aabb, cache, uid);
+    if(k == kh_end(cache)) {
+        int ret;
+        k = kh_put(aabb, cache, uid, &ret);
+        assert(ret != -1);
+        kh_value(cache, k) = AL_EntityGet(uid)->identity_aabb;
+    }
+}
+
 /* uid -> identity aabb, persistent across ticks (the aabb never changes for a
  * model). Entries for removed entities linger harmlessly until the periodic
  * clear.
  */
-static khash_t(aabb) *world_update_aabbs(khash_t(aabb) *cache)
+static khash_t(aabb) *world_update_aabbs(khash_t(aabb) *cache, uint64_t *cursor)
 {
     PERF_ENTER();
+    const khash_t(entity) *ents = G_GetAllEntsSet();
+    const uint32_t *added;
+    size_t nadded;
+    bool all = !G_EntsAddedSince(cursor, &added, &nadded);
+
     if(!cache) {
         cache = kh_init(aabb);
+        all = true;
     }
-    const khash_t(entity) *ents = G_GetAllEntsSet();
-
-    if(kh_size(cache) > 2 * kh_size(ents) + 1024)
+    if(kh_size(cache) > 2 * kh_size(ents) + 1024) {
         kh_clear(aabb, cache);
+        all = true;
+    }
 
-    uint32_t uid;
-    kh_foreach_key(ents, uid, {
-        khiter_t k = kh_get(aabb, cache, uid);
-        if(k == kh_end(cache)) {
-            int ret;
-            k = kh_put(aabb, cache, uid, &ret);
-            assert(ret != -1);
-            kh_value(cache, k) = AL_EntityGet(uid)->identity_aabb;
+    if(all) {
+        uint32_t uid;
+        kh_foreach_key(ents, uid, {
+            world_aabb_add(cache, uid);
+        });
+    }else{
+        for(size_t i = 0; i < nadded; i++) {
+            if(kh_get(entity, ents, added[i]) != kh_end(ents))
+                world_aabb_add(cache, added[i]);
         }
-    });
+    }
     PERF_RETURN(cache);
 }
 
@@ -488,7 +508,7 @@ static const struct move_world *world_fill(void)
         G_FactionIDCopyTableInto(world->faction_ids);
     world->transforms =
         Entity_CopyTransformsInto(world->transforms);
-    world->aabbs = world_update_aabbs(world->aabbs);
+    world->aabbs = world_update_aabbs(world->aabbs, &s_aabb_cursors[s_world_slot]);
     world->footprints =
         G_Cluster_CopyFootprintsInto(world->footprints);
     world->fog_enabled = G_Fog_Enabled();

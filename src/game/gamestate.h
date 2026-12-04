@@ -133,6 +133,13 @@ struct gamestate{
      */
     khash_t(entity)        *active;
     /*-------------------------------------------------------------------------
+     * The entities put into 'active', in the order they were put there. The
+     * first was the 'added_base'th to be put there; the oldest are dropped.
+     *-------------------------------------------------------------------------
+     */
+    vec_entity_t            added;
+    uint64_t                added_base;
+    /*-------------------------------------------------------------------------
      * Table mapping an entity to its' faction ID for all active entities.
      * Synchronized with 'active' table at function call boundaries.
      *-------------------------------------------------------------------------
