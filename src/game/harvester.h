@@ -74,6 +74,13 @@ bool G_Harvester_ResumeSowing(uint32_t harvester);
 uint32_t G_Harvester_TransportTarget(uint32_t harvester);
 /* The site a builder fetching its materials goes back to build, or NULL_UID */
 uint32_t G_Harvester_SupplyingSite(uint32_t harvester);
+/* Whether a command for a site is left queued, without which it supplies none */
+bool G_Harvester_SiteQueued(uint32_t harvester);
+void G_Harvester_UpdateFaction(uint32_t uid);
+/* What G_Harvester_EnRoute gives for each good on its way to the target, in
+ * one look over those bound there: the number of goods, or 'maxout' + 1 where
+ * there are more */
+size_t G_Harvester_EnRouteGoods(uint32_t dest, size_t maxout, const char *out_names[], int out_amounts[]);
 /* A gatherer brings the load in its hands to 'site', or the nearest site that
  * takes it with NULL_UID, and stops there unless 'and_back' sends it back to
  * gathering. Fails for a carrier on a transport job or a site that does not

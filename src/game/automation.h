@@ -49,6 +49,10 @@ void G_Automation_Shutdown(void);
 
 bool G_Automation_AddEntity(uint32_t uid);
 void G_Automation_RemoveEntity(uint32_t uid);
+/* Tells the automation that what it keeps count of about the unit, or what may
+ * let it go idle, has changed: its flags, faction or duty, a post let go, its
+ * gathering or building stopped, or a site's command queued */
+void G_Automation_NoteChange(uint32_t uid);
 
 bool G_Automation_SaveState(struct SDL_RWops *stream);
 bool G_Automation_LoadState(struct SDL_RWops *stream);

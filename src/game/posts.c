@@ -38,6 +38,7 @@
 
 #include "posts.h"
 #include "duty.h"
+#include "automation.h"
 #include "public/game.h"
 #include "game_private.h"
 #include "../move/public/movement.h"
@@ -162,6 +163,7 @@ static void holder_remove(uint32_t uid)
     khiter_t k = kh_get(holder, s_holders, uid);
     if(k != kh_end(s_holders)) {
         kh_del(holder, s_holders, k);
+        G_Automation_NoteChange(uid);
         G_Duty_End(uid, NULL);
     }
 }

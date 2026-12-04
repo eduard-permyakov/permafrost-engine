@@ -994,9 +994,9 @@ size_t G_Harvester_ResourcesNear(uint32_t uid, vec2_t origin, const char *rname,
                                  size_t maxout, uint32_t out[]);
 bool  G_Harvester_ResourceReachable(uint32_t uid, uint32_t resource);
 
-/* The node every gatherer on its way to one or at one is bound for, one entry each 
- */
-size_t G_Harvester_AimedTargets(size_t maxout, uint32_t out[]);
+/* Calls 'fn' with each node gatherers on their way to one or at one are bound
+ * for, and how many are */
+void   G_Harvester_ForEachAimed(void (*fn)(uint32_t node, int count, void *arg), void *arg);
 int    G_Harvester_CountBound(uint32_t dest, const char *rname);
 size_t G_Harvester_DebugDesc(uint32_t uid, char *out, size_t len);
 int   G_Harvester_CountGathering(int faction, const char *rname);

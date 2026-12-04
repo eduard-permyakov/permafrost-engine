@@ -225,6 +225,8 @@
 /* How soon a work event told again is taken as the same one, 10 s */
 #define EVENT_REPEAT_TICKS           (200)
 #define MAX_VACANCIES                (256)
+/* The goods on their way to a store a pass over the requests notes at once */
+#define EN_ROUTE_GOODS               (16)
 /* How long a workshop's own district has to fill its posts before a worker of
  * no district at the end of its work takes one */
 #define HOMED_FIRST_TICKS            (100)
@@ -271,6 +273,19 @@ struct automation_state{
     bool              mobilized;
     /* When a cart was last wanted for a haul between districts; not saved */
     uint32_t          far_tick;
+    /* The pool it is counted in and as what, while it is counted in one; not
+     * saved, the census is counted afresh on load */
+    bool              pooled;
+    uint32_t          pool;
+    enum duty_kind    pool_duty;
+    /* Whether a change to it waits to be counted, and whether it is listed among
+     * those that may be building or bound for a site, or among the carts; not saved */
+    bool              changed;
+    bool              crew_listed;
+    bool              cart_listed;
+    /* At work it cannot go idle from without the automation hearing of it, so
+     * that it is not looked at until then; not saved */
+    bool              held;
 };
 
 /* A site's want of one resource */
@@ -612,6 +627,15 @@ KHASH_MAP_INIT_INT64(source, struct source_memo)
 KHASH_SET_INIT_INT64(kind)
 KHASH_MAP_INIT_INT(events, struct work_events)
 
+/* What is on its way to a store of each good, read once for every good in a
+ * pass over the requests; 'n' is EN_ROUTE_GOODS + 1 where there are more */
+struct en_route_memo{
+    size_t      n;
+    const char *names[EN_ROUTE_GOODS];
+    int         amounts[EN_ROUTE_GOODS];
+};
+KHASH_MAP_INIT_INT(en_route, struct en_route_memo)
+
 static void on_order_issued(void *user, void *event);
 static bool waiting_carrier(uint32_t uid, struct automation_state *astate);
 static float option(int faction, enum sched_option opt);
@@ -666,6 +690,7 @@ static void favour_near_requests(vec_request_t *requests, const vec_entity_t *ca
 static bool districts_equal(const int *a, const int *b);
 static bool pool_may_reassign(uint32_t uid, const struct automation_state *astate);
 static void note_reassigned(uint32_t uid, const struct automation_state *astate);
+static void counts_update(void);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -788,6 +813,17 @@ static struct good_class s_classes[MAX_CLASSES];
 static int             s_nclasses;
 /* When each pool last took a worker off its work for something more urgent */
 static khash_t(count)  *s_reassigned;
+/* Each pool's census, kept as its workers change, and the workers changed since
+ * it was last brought up to date */
+static khash_t(pool)   *s_pools;
+static vec_entity_t    s_changed;
+/* The workers that may be building or bound for a site: every one that is,
+ * and some no longer, which are dropped as the crews are counted */
+static vec_entity_t    s_crew_listed;
+/* The automation's carts, and some that no longer are, which are dropped as
+ * the fleets are built */
+static vec_entity_t    s_cart_listed;
+static bool            s_counts_stale;
 /* Why the last search for a node to gather at came back empty */
 static const char      *s_node_why = "no_node";
 /* What each faction's Upkeep requests being served are still short of, by
@@ -1030,6 +1066,19 @@ static bool idle(uint32_t uid)
     return true;
 }
 
+/* Not idle for as long as nothing tells the automation of a change to it: at a
+ * post, standing by, or gathering or building out of doors */
+static bool held_busy(uint32_t uid)
+{
+    if(G_Posts_Holds(uid) || G_Duty_Waiting(uid))
+        return true;
+    uint32_t flags = G_FlagsGet(uid);
+    if(flags & ENTITY_FLAG_GARRISONED)
+        return false;
+    return ((flags & ENTITY_FLAG_HARVESTER) && !G_Harvester_Idle(uid))
+        || ((flags & ENTITY_FLAG_BUILDER) && !G_Builder_Idle(uid));
+}
+
 static void increment_assigned_transporters(uint32_t site)
 {
     khiter_t k = kh_get(count, s_transport_count, site);
@@ -1220,6 +1269,12 @@ static void recompute_idle(void)
             break;
         }
         case STATE_ACTIVE: {
+            /* One walking idle is looked at, as the look may end the walk */
+            if(astate->idle_walk) {
+                astate->held = false;
+            }else if(astate->held || (astate->held = held_busy(uid))) {
+                break;
+            }
             if(idle(uid)) {
                 astate->state = STATE_STOPPING;
             }
@@ -1287,19 +1342,45 @@ static uint32_t pool_representative(uint32_t site)
     return (anchor == NULL_UID) ? site : anchor;
 }
 
-static int pool_en_route(uint32_t site, const char *rname)
+static int en_route(khash_t(en_route) *memo, uint32_t site, const char *rname)
+{
+    if(!memo)
+        return G_Harvester_EnRoute(site, rname);
+    int status;
+    khiter_t k = kh_put(en_route, memo, site, &status);
+    if(status == -1)
+        return G_Harvester_EnRoute(site, rname);
+    struct en_route_memo *curr = &kh_value(memo, k);
+    if(status != 0) {
+        curr->n = G_Harvester_EnRouteGoods(site, EN_ROUTE_GOODS, curr->names, curr->amounts);
+    }
+    if(curr->n > EN_ROUTE_GOODS)
+        return G_Harvester_EnRoute(site, rname);
+    for(size_t i = 0; i < curr->n; i++) {
+        if(!strcmp(curr->names[i], rname))
+            return curr->amounts[i];
+    }
+    return 0;
+}
+
+static int pool_en_route_in(khash_t(en_route) *memo, uint32_t site, const char *rname)
 {
     int cid = G_Cluster_Of(site);
     if(cid == 0)
-        return G_Harvester_EnRoute(site, rname);
+        return en_route(memo, site, rname);
 
     uint32_t members[64];
     size_t nmembers = G_Cluster_Members(cid, ARR_SIZE(members), members);
     int ret = 0;
     for(int i = 0; i < nmembers; i++) {
-        ret += G_Harvester_EnRoute(members[i], rname);
+        ret += en_route(memo, members[i], rname);
     }
     return ret;
+}
+
+static int pool_en_route(uint32_t site, const char *rname)
+{
+    return pool_en_route_in(NULL, site, rname);
 }
 
 static int pool_bound_for(uint32_t site, const char *rname)
@@ -1607,6 +1688,7 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
     struct asked_memo asked[16];
     size_t nasked = 0;
     spare_hold();
+    khash_t(en_route) *memo = kh_init(en_route);
 
     for(int i = 0; i < vec_size(sites); i++) {
 
@@ -1627,23 +1709,23 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
             const char *rname = names[j];
             const char *members[MAX_RESOURCES];
             size_t nmembers = G_StorageSite_DrawMembers(site, rname, ARR_SIZE(members), members);
-            int en_route = pool_en_route(site, rname);
+            int on_way = pool_en_route_in(memo, site, rname);
             if(nmembers > 1) {
-                en_route = 0;
+                on_way = 0;
                 for(size_t m = 0; m < nmembers; m++) {
                     for(int n = j + 1; n < nnames; n++) {
                         if(!strcmp(names[n], members[m])) {
                             done[n] = true;
                         }
                     }
-                    en_route += pool_en_route(site, members[m]);
+                    on_way += pool_en_route_in(memo, site, members[m]);
                 }
                 rname = asked_member_once(asked, &nasked, ARR_SIZE(asked), G_GetFactionID(site), nmembers, members, sites);
             }
 
             int want = G_StorageSite_Request(site, rname);
             int curr = G_StorageSite_GetCurr(site, rname);
-            int have = curr + en_route;
+            int have = curr + on_way;
             int shortfall = want - have;
             bool drawing = G_StorageSite_GetDraw(site, rname) > 0.0f;
             int tier;
@@ -1712,6 +1794,9 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
         }
     }
 
+    if(memo) {
+        kh_destroy(en_route, memo);
+    }
     spare_release();
 
     /* Requests that are met are no longer waiting */
@@ -2248,17 +2333,61 @@ static bool gatherable_near(uint32_t site, const char *rname)
 }
 
 /* Each faction's carts, with when and where each comes free of what it is doing */
+static bool is_cart(uint32_t uid, const struct automation_state *astate)
+{
+    if(!astate->automatic_transport)
+        return false;
+    uint32_t flags = G_FlagsGet(uid);
+    return (flags & ENTITY_FLAG_HARVESTER) && !(flags & (ENTITY_FLAG_BUILDER | ENTITY_FLAG_ZOMBIE));
+}
+
+static void cart_list(uint32_t uid, struct automation_state *astate)
+{
+    if(astate->cart_listed || !is_cart(uid, astate))
+        return;
+    astate->cart_listed = true;
+    vec_entity_push(&s_cart_listed, uid);
+}
+
+static int compare_slots(const void *a, const void *b)
+{
+    khiter_t ka = *(const khiter_t*)a, kb = *(const khiter_t*)b;
+    return (ka > kb) - (ka < kb);
+}
+
+/* The carts' slots in the state table, in the order a walk over it meets them */
+static size_t cart_slots(khiter_t *out)
+{
+    size_t ret = 0;
+    for(int i = 0; i < vec_size(&s_cart_listed); i++) {
+        uint32_t uid = vec_AT(&s_cart_listed, i);
+        khiter_t k = kh_get(state, s_entity_state_table, uid);
+        if(k == kh_end(s_entity_state_table))
+            continue;
+        struct automation_state *astate = &kh_value(s_entity_state_table, k);
+        if(!is_cart(uid, astate)) {
+            astate->cart_listed = false;
+            continue;
+        }
+        s_cart_listed.array[ret] = uid;
+        out[ret++] = k;
+    }
+    s_cart_listed.size = ret;
+    qsort(out, ret, sizeof(khiter_t), compare_slots);
+    return ret;
+}
+
 static void fleets_build(void)
 {
     memset(s_fleets, 0, sizeof(s_fleets));
-    uint32_t uid;
-    struct automation_state *astate;
-    kh_foreach_val_ptr(s_entity_state_table, uid, astate, {
-        if(!astate->automatic_transport)
-            continue;
-        uint32_t flags = G_FlagsGet(uid);
-        if(!(flags & ENTITY_FLAG_HARVESTER) || (flags & (ENTITY_FLAG_BUILDER | ENTITY_FLAG_ZOMBIE)))
-            continue;
+    counts_update();
+    khiter_t *slots = PF_MALLOC(MAX(vec_size(&s_cart_listed), 1) * sizeof(khiter_t));
+    if(!slots)
+        return;
+    size_t nslots = cart_slots(slots);
+    for(size_t i = 0; i < nslots; i++) {
+        uint32_t uid = kh_key(s_entity_state_table, slots[i]);
+        struct automation_state *astate = &kh_value(s_entity_state_table, slots[i]);
         int faction = G_GetFactionID(uid);
         if(faction < 0 || faction >= MAX_FACTIONS || s_fleets[faction].ncarts == MAX_FLEET_CARTS)
             continue;
@@ -2290,7 +2419,8 @@ static void fleets_build(void)
             .pos = pos,
             .waiting = !job && waiting_carrier(uid, astate),
         };
-    });
+    }
+    PF_FREE(slots);
 }
 
 static bool cart_can_serve(const struct fleet_cart *cart, const struct job_request *req, uint32_t src,
@@ -3358,19 +3488,46 @@ static uint32_t crew_site(uint32_t uid)
     return ret;
 }
 
+/* Whether the unit has work that may have it building or bound for a site, which
+ * it is only given with a change the automation hears of */
+static bool may_crew(uint32_t uid)
+{
+    if(G_Builder_Target(uid) != NULL_UID)
+        return true;
+    return (G_FlagsGet(uid) & ENTITY_FLAG_HARVESTER) && G_Harvester_SiteQueued(uid);
+}
+
+static void crew_list(uint32_t uid, struct automation_state *astate)
+{
+    if(astate->crew_listed)
+        return;
+    astate->crew_listed = true;
+    vec_entity_push(&s_crew_listed, uid);
+}
+
 static void count_crews(int out[MAX_FACTIONS])
 {
+    counts_update();
     memset(out, 0, sizeof(int) * MAX_FACTIONS);
-    uint32_t uid;
-    struct automation_state *astate;
-    kh_foreach_val_ptr(s_entity_state_table, uid, astate, {
+    size_t kept = 0;
+    for(int i = 0; i < vec_size(&s_crew_listed); i++) {
+        uint32_t uid = vec_AT(&s_crew_listed, i);
+        struct automation_state *astate = astate_get(uid);
+        if(!astate)
+            continue;
+        if(!may_crew(uid)) {
+            astate->crew_listed = false;
+            continue;
+        }
+        s_crew_listed.array[kept++] = uid;
         if(!in_crew(astate) || !(G_FlagsGet(uid) & ENTITY_FLAG_BUILDER))
             continue;
         int faction = G_GetFactionID(uid);
         if(crew_site(uid) != NULL_UID && faction >= 0 && faction < MAX_FACTIONS) {
             out[faction]++;
         }
-    });
+    }
+    s_crew_listed.size = kept;
 }
 
 static bool crew_full(struct work_snapshot *snap, int faction)
@@ -3441,28 +3598,103 @@ static bool pool_member(uint32_t uid)
     return (flags & ENTITY_FLAG_BUILDER) && (flags & ENTITY_FLAG_HARVESTER) && !(flags & ENTITY_FLAG_ZOMBIE);
 }
 
-static void count_pools(khash_t(pool) *pools)
+static bool pool_count(const struct automation_state *astate, int delta)
 {
-    kh_clear(pool, pools);
+    int status;
+    khiter_t k = kh_put(pool, s_pools, astate->pool, &status);
+    if(status == -1)
+        return false;
+    if(status != 0) {
+        kh_value(s_pools, k) = (struct pool_census){0};
+    }
+    struct pool_census *pool = &kh_value(s_pools, k);
+    pool->workers += delta;
+    if(astate->pool_duty == DUTY_BUILD) {
+        pool->builders += delta;
+    }else if(astate->pool_duty == DUTY_SUPPLY) {
+        pool->carriers += delta;
+    }
+    return true;
+}
+
+static void pool_uncount(struct automation_state *astate)
+{
+    if(astate->pooled) {
+        pool_count(astate, -1);
+        astate->pooled = false;
+    }
+}
+
+/* Brings the census of the worker's pool up to date with it */
+static void pool_sync(uint32_t uid, struct automation_state *astate)
+{
+    bool member = pool_member(uid);
+    uint32_t key = member ? pool_key(G_GetFactionID(uid), astate->home_district) : 0;
+    enum duty_kind duty = member ? G_Duty_Kind(uid) : DUTY_NONE;
+    if(astate->pooled == member && (!member || (astate->pool == key && astate->pool_duty == duty)))
+        return;
+    pool_uncount(astate);
+    if(member) {
+        astate->pool = key;
+        astate->pool_duty = duty;
+        astate->pooled = pool_count(astate, 1);
+    }
+}
+
+static void counts_rebuild(void)
+{
+    kh_clear(pool, s_pools);
+    vec_entity_reset(&s_changed);
+    vec_entity_reset(&s_crew_listed);
+    vec_entity_reset(&s_cart_listed);
     uint32_t uid;
     struct automation_state *astate;
     kh_foreach_val_ptr(s_entity_state_table, uid, astate, {
-        if(!pool_member(uid))
+        astate->pooled = false;
+        astate->changed = false;
+        astate->crew_listed = false;
+        astate->cart_listed = false;
+        astate->held = false;
+        pool_sync(uid, astate);
+        crew_list(uid, astate);
+        cart_list(uid, astate);
+    });
+    s_counts_stale = false;
+}
+
+/* Brings the counts kept as the workers change up to date with those changed */
+static void counts_update(void)
+{
+    if(s_counts_stale) {
+        counts_rebuild();
+        return;
+    }
+    for(int i = 0; i < vec_size(&s_changed); i++) {
+        uint32_t uid = vec_AT(&s_changed, i);
+        struct automation_state *astate = astate_get(uid);
+        if(!astate || !astate->changed)
+            continue;
+        astate->changed = false;
+        pool_sync(uid, astate);
+        crew_list(uid, astate);
+        cart_list(uid, astate);
+    }
+    vec_entity_reset(&s_changed);
+}
+
+static void copy_pools(khash_t(pool) *out)
+{
+    counts_update();
+    kh_clear(pool, out);
+    uint32_t key;
+    struct pool_census census;
+    kh_foreach(s_pools, key, census, {
+        if(census.workers <= 0)
             continue;
         int status;
-        khiter_t k = kh_put(pool, pools, pool_key(G_GetFactionID(uid), astate->home_district), &status);
-        if(status == -1)
-            continue;
-        if(status != 0) {
-            kh_value(pools, k) = (struct pool_census){0};
-        }
-        struct pool_census *pool = &kh_value(pools, k);
-        pool->workers++;
-        enum duty_kind kind = G_Duty_Kind(uid);
-        if(kind == DUTY_BUILD) {
-            pool->builders++;
-        }else if(kind == DUTY_SUPPLY) {
-            pool->carriers++;
+        khiter_t k = kh_put(pool, out, key, &status);
+        if(status != -1) {
+            kh_value(out, k) = census;
         }
     });
 }
@@ -3940,6 +4172,26 @@ static void note_aimed(struct work_snapshot *snap, uint32_t node)
     });
 }
 
+static void snapshot_aimed(uint32_t node, int count, void *arg)
+{
+    struct work_snapshot *snap = arg;
+    int status;
+    khiter_t k = kh_put(count, snap->aimed, node, &status);
+    if(status == -1)
+        return;
+    kh_value(snap->aimed, k) = count;
+    if(!G_EntityExists(node))
+        return;
+    vec2_t pos = G_Pos_GetXZ(node);
+    vec_aimed_push(&snap->aimed_cells, (struct aimed_node){
+        .cx = patch_cell(pos.x),
+        .cz = patch_cell(pos.z),
+        .pos = pos,
+        .node = node,
+        .count = count
+    });
+}
+
 /* The builders at work on each building, counted in one look over them all */
 static bool count_builders(khash_t(count) *out)
 {
@@ -3977,18 +4229,14 @@ static struct work_snapshot *snapshot_get(void)
     if(!s_snapshot.pools) {
         s_snapshot.pools = kh_init(pool);
     }
-    count_pools(s_snapshot.pools);
+    copy_pools(s_snapshot.pools);
 
     if(!s_snapshot.aimed) {
         s_snapshot.aimed = kh_init(count);
     }
     kh_clear(count, s_snapshot.aimed);
     vec_aimed_reset(&s_snapshot.aimed_cells);
-    uint32_t targets[2048];
-    size_t ntargets = G_Harvester_AimedTargets(ARR_SIZE(targets), targets);
-    for(int i = 0; i < ntargets; i++) {
-        note_aimed(&s_snapshot, targets[i]);
-    }
+    G_Harvester_ForEachAimed(snapshot_aimed, &s_snapshot);
     qsort(s_snapshot.aimed_cells.array, vec_size(&s_snapshot.aimed_cells), sizeof(struct aimed_node),
         compare_aimed_cells);
     s_snapshot.naimed_sorted = vec_size(&s_snapshot.aimed_cells);
@@ -5835,7 +6083,25 @@ bool G_Automation_AddEntity(uint32_t uid)
         .home_district = 0,
         .automatic_posts = true,
     };
-    return astate_set(uid, state);
+    if(!astate_set(uid, state))
+        return false;
+    G_Automation_NoteChange(uid);
+    return true;
+}
+
+void G_Automation_NoteChange(uint32_t uid)
+{
+    /* Flags are set with no map loaded too */
+    if(!s_entity_state_table)
+        return;
+    struct automation_state *astate = astate_get(uid);
+    if(!astate)
+        return;
+    astate->held = false;
+    if(!astate->changed) {
+        astate->changed = true;
+        vec_entity_push(&s_changed, uid);
+    }
 }
 
 void G_Automation_RemoveEntity(uint32_t uid)
@@ -5850,6 +6116,19 @@ void G_Automation_RemoveEntity(uint32_t uid)
         return;
     if(astate->transport_target != NULL_UID) {
         try_decrement_assigned_transporters(astate->transport_target);
+    }
+    pool_uncount(astate);
+    if(astate->crew_listed) {
+        int idx = carrier_index(&s_crew_listed, uid);
+        if(idx != -1) {
+            vec_entity_del(&s_crew_listed, idx);
+        }
+    }
+    if(astate->cart_listed) {
+        int idx = carrier_index(&s_cart_listed, uid);
+        if(idx != -1) {
+            vec_entity_del(&s_cart_listed, idx);
+        }
     }
     E_Entity_Unregister(EVENT_ORDER_ISSUED, uid, on_order_issued);
     astate_remove(uid);
@@ -5886,6 +6165,12 @@ bool G_Automation_Init(void)
         goto fail_events;
     if((s_reassigned = kh_init(count)) == NULL)
         goto fail_reassigned;
+    if((s_pools = kh_init(pool)) == NULL)
+        goto fail_pools;
+    vec_entity_init(&s_changed);
+    vec_entity_init(&s_crew_listed);
+    vec_entity_init(&s_cart_listed);
+    s_counts_stale = false;
     s_tick = 0;
     vec_request_init(&s_snapshot.requests);
     vec_aimed_init(&s_snapshot.aimed_cells);
@@ -5910,6 +6195,8 @@ bool G_Automation_Init(void)
     E_Global_Register(EVENT_PLAYER_ORDER_ISSUED, on_player_order_issued, NULL, G_RUNNING);
     return true;
 
+fail_pools:
+    kh_destroy(count, s_reassigned);
 fail_reassigned:
     kh_destroy(events, s_events);
 fail_events:
@@ -6037,6 +6324,10 @@ void G_Automation_Shutdown(void)
     vec_district_destroy(&s_kept_home);
     vec_district_destroy(&s_carried_out);
     vec_entity_destroy(&s_stopping);
+    vec_entity_destroy(&s_crew_listed);
+    vec_entity_destroy(&s_cart_listed);
+    vec_entity_destroy(&s_changed);
+    kh_destroy(pool, s_pools);
     kh_destroy(count, s_reassigned);
     kh_destroy(events, s_events);
     kh_destroy(trace, s_traces);
@@ -6044,6 +6335,7 @@ void G_Automation_Shutdown(void)
     kh_destroy(pending, s_pending);
     kh_destroy(count, s_transport_count);
     kh_destroy(state, s_entity_state_table);
+    s_entity_state_table = NULL;
 }
 
 uint32_t G_Automation_PostWorker(uint32_t workshop)
@@ -6126,6 +6418,7 @@ void G_Automation_MakePlayerManaged(uint32_t uid)
         return;
     astate->automatic_work = false;
     astate->home_district = 0;
+    G_Automation_NoteChange(uid);
     if(astate->automatic_transport) {
         G_Automation_SetAutomaticTransport(uid, false);
     }
@@ -6196,6 +6489,7 @@ void G_Automation_SetAutomaticTransport(uint32_t uid, bool on)
         }
     }
     astate->automatic_transport = on;
+    G_Automation_NoteChange(uid);
 }
 
 void G_Automation_SetHomeDistrict(uint32_t uid, int district)
@@ -6206,6 +6500,7 @@ void G_Automation_SetHomeDistrict(uint32_t uid, int district)
     if(astate->home_district == district)
         return;
     astate->home_district = district;
+    G_Automation_NoteChange(uid);
     reconsider_work(uid, astate);
 }
 
@@ -7135,6 +7430,7 @@ bool G_Automation_SaveState(struct SDL_RWops *stream)
 bool G_Automation_LoadState(struct SDL_RWops *stream)
 {
     s_snapshot.valid = false;
+    s_counts_stale = true;
     struct attr attr;
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));

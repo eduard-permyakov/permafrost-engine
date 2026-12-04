@@ -38,6 +38,7 @@
 
 #include "builder.h"
 #include "duty.h"
+#include "automation.h"
 #include "building.h"
 #include "harvester.h"
 #include "command.h"
@@ -170,6 +171,7 @@ static void on_motion_begin(void *user, void *event)
     E_Entity_Unregister(EVENT_ANIM_CYCLE_FINISHED, uid, on_build_anim_finished);
 
     bs->state = STATE_NOT_BUILDING;
+    G_Automation_NoteChange(uid);
     E_Entity_Notify(EVENT_BUILD_END, uid, NULL, ES_ENGINE);
 }
 
@@ -186,6 +188,7 @@ static void finish_building(struct builderstate *bs, uint32_t uid, bool work_fie
     uint32_t building = bs->target_uid;
     bs->state = STATE_NOT_BUILDING;
     bs->target_uid = UID_NONE;
+    G_Automation_NoteChange(uid);
 
     if(building == NULL_UID)
         return;
@@ -375,6 +378,7 @@ static void on_motion_end(void *user, void *event)
     if(!G_EntityExists(bs->target_uid) || G_EntityIsZombie(bs->target_uid)) {
         bs->state = STATE_NOT_BUILDING;
         bs->target_uid = UID_NONE;
+        G_Automation_NoteChange(uid);
         next_command(uid);
         return;
     }
@@ -382,12 +386,14 @@ static void on_motion_end(void *user, void *event)
     /* Others crowding the site kept it out of reach: it walks up again from the wait */
     if(!M_NavObjAdjacent(s_map, uid, bs->target_uid)) {
         bs->state = STATE_WAIT_FOUND;
+        G_Automation_NoteChange(uid);
         return;
     }
 
     if(!G_Building_IsFounded(bs->target_uid) && !try_found_site(bs->target_uid)) {
         G_Building_ClearFootprint(bs->target_uid);
         bs->state = STATE_WAIT_FOUND;
+        G_Automation_NoteChange(uid);
         return;
     }
 
@@ -421,6 +427,7 @@ static void proceed_at_site(uint32_t uid, struct builderstate *bs)
         uint32_t site = bs->target_uid;
         bs->state = STATE_NOT_BUILDING;
         bs->target_uid = UID_NONE;
+        G_Automation_NoteChange(uid);
         G_Command_Push(uid, (struct command){COMMAND_BUILD, site});
         return;
     }
@@ -446,6 +453,7 @@ static void proceed_at_site(uint32_t uid, struct builderstate *bs)
         }
         if(supplying) {
             bs->state = STATE_NOT_BUILDING;
+            G_Automation_NoteChange(uid);
             if(ordered && !gathering) {
                 /* Back to it once the materials are in */
                 G_Command_PushFront(uid, (struct command){COMMAND_BUILD, bs->target_uid});
@@ -456,14 +464,17 @@ static void proceed_at_site(uint32_t uid, struct builderstate *bs)
                 bs->wait_ticks = 0;
             }
             bs->state = STATE_WAIT_SUPPLY;
+            G_Automation_NoteChange(uid);
         }else if(ordered) {
             /* One the automation sent to a site nothing can supply is let go of it */
             G_Duty_End(uid, "starved");
             G_Command_Clear(uid);
             bs->state = STATE_NOT_BUILDING;
+            G_Automation_NoteChange(uid);
             next_command(uid);
         }else{
             bs->state = STATE_NOT_BUILDING;
+            G_Automation_NoteChange(uid);
             next_command(uid);
         }
         return;
@@ -482,6 +493,7 @@ static void proceed_at_site(uint32_t uid, struct builderstate *bs)
     if(bs->state == STATE_BUILDING)
         return;
     bs->state = STATE_BUILDING;
+    G_Automation_NoteChange(uid);
     E_Entity_Notify(EVENT_BUILD_BEGIN, uid, NULL, ES_ENGINE);
     E_Entity_Register(EVENT_MOTION_START, uid, on_motion_begin, (void*)((uintptr_t)uid), G_RUNNING);
     E_Entity_Register(EVENT_ANIM_CYCLE_FINISHED, uid, on_build_anim_finished, 
@@ -510,6 +522,7 @@ static void on_20hz_tick(void *user, void *event)
             E_Entity_Unregister(EVENT_MOTION_END, uid, on_motion_end);
             bs->state = STATE_NOT_BUILDING;
             bs->target_uid = UID_NONE;
+            G_Automation_NoteChange(uid);
             continue;
         }
 
@@ -528,6 +541,7 @@ static void on_20hz_tick(void *user, void *event)
             if(!G_EntityExists(bs->target_uid) || G_EntityIsZombie(bs->target_uid)) {
                 bs->state = STATE_NOT_BUILDING;
                 bs->target_uid = UID_NONE;
+                G_Automation_NoteChange(uid);
                 next_command(uid);
                 continue;
             }
@@ -547,6 +561,7 @@ static void on_20hz_tick(void *user, void *event)
         if(!G_EntityExists(bs->target_uid) || G_EntityIsZombie(bs->target_uid)) {
             bs->state = STATE_NOT_BUILDING;
             bs->target_uid = UID_NONE;
+            G_Automation_NoteChange(uid);
             next_command(uid);
             continue;
         }
@@ -581,6 +596,7 @@ static void on_20hz_tick(void *user, void *event)
         if(bs->wait_ticks >= FOUND_WAIT_TICKS) {
             bs->state = STATE_NOT_BUILDING;
             bs->target_uid = UID_NONE;
+            G_Automation_NoteChange(uid);
             if(!founded) {
                 E_Entity_Notify(EVENT_BUILD_FAIL_FOUND, uid, NULL, ES_ENGINE);
             }
@@ -602,6 +618,7 @@ static void approach(uint32_t uid, struct builderstate *bs, uint32_t building)
 
     bs->state = STATE_MOVING_TO_TARGET;
     bs->target_uid = building;
+    G_Automation_NoteChange(uid);
     E_Entity_Notify(EVENT_BUILD_TARGET_ACQUIRED, uid, (void*)((uintptr_t)building), ES_ENGINE);
 
     if(M_NavObjAdjacent(s_map, uid, building)) {
@@ -653,6 +670,7 @@ static bool start_build(uint32_t uid, uint32_t building, bool ordered)
     && !unfounded_site_queued(uid) && G_Harvester_SupplyBuilding(uid, building, false)) {
         bs->state = STATE_NOT_BUILDING;
         bs->target_uid = building;
+        G_Automation_NoteChange(uid);
         G_Command_PushFront(uid, (struct command){COMMAND_BUILD, building});
     }else{
         approach(uid, bs, building);

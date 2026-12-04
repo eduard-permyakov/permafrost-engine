@@ -202,6 +202,7 @@ static void count_add(uint32_t target, enum duty_kind kind, const char *good, in
 
 static void notify_changed(uint32_t uid)
 {
+    G_Automation_NoteChange(uid);
     E_Global_Notify(EVENT_DUTY_CHANGED, (void*)((uintptr_t)uid), ES_ENGINE);
 }
 

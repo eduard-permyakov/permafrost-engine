@@ -38,6 +38,7 @@
 
 #include "harvester.h"
 #include "duty.h"
+#include "automation.h"
 #include "../move/public/movement.h"
 #include "resource.h"
 #include "storage_site.h"
@@ -223,6 +224,11 @@ struct hstate{
     uint32_t    sowing;
     /* The resource with a limit to its gatherers that it holds a place at */
     uint32_t    place;
+    /* The node and good it is counted as gathering at, and its faction then; not
+     * saved, the counts are made afresh on load */
+    uint32_t    counted_node;
+    const char *counted_name;     /* interned */
+    int         counted_faction;
 };
 
 struct searcharg{
@@ -302,6 +308,7 @@ static inline khint_t reach_key_hash(struct reach_key key)
 KHASH_INIT(reach, struct reach_key, struct reach_memo, 1, reach_key_hash, reach_key_equal)
 KHASH_MAP_INIT_INT(enroute, vec_entity_t)
 KHASH_MAP_INIT_INT(places, int)
+KHASH_MAP_INIT_INT(aimed, int)
 
 static void on_motion_begin_harvest(void *user, void *event);
 static void on_motion_begin_travel(void *user, void *event);
@@ -339,6 +346,7 @@ static void wait_to_sow(uint32_t uid, struct hstate *hs);
 static bool place_holds(uint32_t uid, const struct hstate *hs);
 static void take_place(struct hstate *hs, uint32_t resource);
 static bool resource_full(uint32_t resource, uint32_t uid);
+static void state_changed(uint32_t uid, struct hstate *hs);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -367,6 +375,11 @@ static uint32_t          s_tick;
  * afresh in a tick they are asked for and after any is taken */
 static khash_t(places)  *s_places;
 static uint32_t          s_places_tick = UINT32_MAX;
+/* The gatherers bound for each node, and those of each faction gathering each
+ * good, kept as they change */
+static khash_t(aimed)   *s_aimed;
+static khash_t(int)     *s_gathering[MAX_FACTIONS];
+static bool              s_counts_stale;
 
 static bool              s_gather_on_lclick = false;
 static bool              s_pick_up_on_lclick = false;
@@ -485,6 +498,9 @@ static bool hstate_init(struct hstate *hs)
     hs->res_last_pos = (vec2_t){0};
     hs->res_name = NULL;
     hs->state = STATE_NOT_HARVESTING;
+    hs->counted_node = NULL_UID;
+    hs->counted_name = NULL;
+    hs->counted_faction = -1;
     hs->drop_off_only = false;
     hs->accum = 0.0f;
     hs->strategy = TRANSPORT_STRATEGY_NEAREST;
@@ -1052,6 +1068,7 @@ static void finish_harvesting(struct hstate *hs, uint32_t uid)
     hs->res_last_pos = (vec2_t){0};
     hs->res_name = NULL;
     hs->accum = 0.0f;
+    state_changed(uid, hs);
 
     E_Entity_Notify(EVENT_HARVEST_END, uid, NULL, ES_ENGINE);
 }
@@ -1075,6 +1092,7 @@ static void entity_drop_off(uint32_t uid, uint32_t ss)
 
     hs->state = STATE_HARVESTING_SEEK_STORAGE;
     hs->ss_uid = ss;
+    state_changed(uid, hs);
 
     /* A gatherer's loads count for the store they go to */
     const char *carried = carried_resource_name(hs);
@@ -1124,6 +1142,7 @@ static void back_to_building(uint32_t uid, struct hstate *hs, uint32_t site)
     hs->res_uid = NULL_UID;
     hs->res_name = NULL;
     hs->gather_for = NULL_UID;
+    state_changed(uid, hs);
     G_Builder_Order(uid, site);
 }
 
@@ -1134,6 +1153,7 @@ static void entity_try_drop_off(uint32_t uid)
 
     if(!G_Harvester_GetCurrTotalCarry(uid)) {
         hs->state = STATE_NOT_HARVESTING;
+        state_changed(uid, hs);
         return;
     }
 
@@ -1151,6 +1171,7 @@ static void entity_try_drop_off(uint32_t uid)
                 : nearest_storage_site_dropoff(uid, carried_resource_name(hs));
     if(ss == NULL_UID) {
         hs->state = STATE_NOT_HARVESTING;
+        state_changed(uid, hs);
         /* A gatherer with no room for its load waits until a store has some */
         if(G_Duty_Kind(uid) == DUTY_GATHER) {
             G_Duty_SetWaiting(uid, true);
@@ -1544,7 +1565,7 @@ bool G_Harvester_HasTransportSource(uint32_t uid, uint32_t storage, const char *
     return transport_source(uid, storage, rname) != NULL_UID;
 }
 
-static void finish_transporing(struct hstate *hs)
+static void finish_transporing(uint32_t uid, struct hstate *hs)
 {
     hs->transport_dest_uid = NULL_UID;
     hs->transport_src_uid = NULL_UID;
@@ -1552,6 +1573,7 @@ static void finish_transporing(struct hstate *hs)
     hs->state = STATE_NOT_HARVESTING;
     hs->job_amount = 0;
     hs->top_ups = 0;
+    state_changed(uid, hs);
 }
 
 /* Another source worth a stop on the way to fill up: never the one just
@@ -1848,6 +1870,7 @@ static void on_arrive_at_resource(void *user, void *event)
             entity_try_gather_nearest_with_exclusion(uid, hs->res_name, hs->res_uid);
         }else{
             hs->state = STATE_NOT_HARVESTING;
+            state_changed(uid, hs);
         }
         return; 
     }
@@ -1855,6 +1878,7 @@ static void on_arrive_at_resource(void *user, void *event)
     /* A job that ended on the way may have taken the name with it */
     if(!hs->res_name) {
         hs->res_name = G_Resource_GetName(hs->res_uid);
+        state_changed(uid, hs);
     }
 
     if(G_Harvester_GetCurrCarry(uid, hs->res_name) == G_Harvester_GetMaxCarry(uid, hs->res_name)) {
@@ -1880,6 +1904,7 @@ static void on_arrive_at_resource(void *user, void *event)
 
     E_Entity_Notify(EVENT_HARVEST_BEGIN, uid, NULL, ES_ENGINE);
     hs->state = STATE_HARVESTING; 
+    state_changed(uid, hs);
     E_Entity_Register(EVENT_MOTION_START, uid, on_motion_begin_harvest, (void*)((uintptr_t)uid), G_RUNNING);
     E_Entity_Register(EVENT_ANIM_CYCLE_FINISHED, uid, on_harvest_anim_finished, 
         (void*)((uintptr_t)uid), G_RUNNING);
@@ -1980,6 +2005,7 @@ static void on_arrive_at_storage(void *user, void *event)
             hs->state = STATE_NOT_HARVESTING;
             hs->ss_uid = NULL_UID;
             hs->res_name = NULL;
+            state_changed(uid, hs);
             clear_queued_command(uid);
         }else if(G_EntityExists(resource) && !G_EntityIsZombie(resource)) {
             regather(uid, resource);
@@ -2044,7 +2070,7 @@ static void on_arrive_at_transport_source(void *user, void *event)
         cart_leg_log(uid, "src-fail", hs->transport_src_uid, hs->transport_dest_uid);
         uint32_t dest = hs->transport_dest_uid;
         bool job = (hs->job_amount > 0);
-        finish_transporing(hs);
+        finish_transporing(uid, hs);
 
         /* An assigned job ends here; the automation gives the next one */
         if(job) {
@@ -2108,6 +2134,7 @@ static void on_arrive_at_transport_source(void *user, void *event)
         hs->transport_src_uid = NULL_UID;
         hs->res_name = NULL;
         hs->state = STATE_NOT_HARVESTING;
+        state_changed(uid, hs);
         return;
     }
 
@@ -2135,7 +2162,7 @@ static void on_arrive_at_transport_source(void *user, void *event)
     if(curr_carry + take == 0) {
     
         cart_leg_log(uid, "empty-src", hs->transport_src_uid, hs->transport_dest_uid);
-        finish_transporing(hs);
+        finish_transporing(uid, hs);
         return;
     }
 
@@ -2149,6 +2176,7 @@ static void on_arrive_at_transport_source(void *user, void *event)
     cart_leg_log(uid, "to-dest", hs->transport_src_uid, hs->transport_dest_uid);
     Move_SetSurroundEntity(uid, hs->transport_dest_uid);
     hs->state = STATE_TRANSPORT_PUTTING;
+    state_changed(uid, hs);
     E_Entity_Notify(EVENT_TRANSPORT_TARGET_ACQUIRED, uid, 
         (void*)(uintptr_t)hs->transport_dest_uid, ES_ENGINE);
 }
@@ -2173,13 +2201,13 @@ static void on_arrive_at_transport_dest(void *user, void *event)
     uint32_t dest_uid = hs->transport_dest_uid;
     cart_leg_log(uid, "arrive-dest", hs->transport_src_uid, dest_uid);
     if(!G_EntityExists(dest_uid) || G_EntityIsZombie(dest_uid)) {
-        finish_transporing(hs);
+        finish_transporing(uid, hs);
         return;
     }
     /* Taken over on the way, it is no longer ours to supply */
     if(G_GetFactionID(dest_uid) != G_GetFactionID(uid)) {
         cart_leg_log(uid, "dest-lost", hs->transport_src_uid, dest_uid);
-        finish_transporing(hs);
+        finish_transporing(uid, hs);
         return;
     }
 
@@ -2188,7 +2216,7 @@ static void on_arrive_at_transport_dest(void *user, void *event)
     && G_Harvester_GetGatherSpeed(uid, G_Resource_GetName(dest_uid)) > 0
     && (!(G_FlagsGet(dest_uid) & ENTITY_FLAG_BUILDING) || G_Building_IsCompleted(dest_uid))) {
 
-        finish_transporing(hs);
+        finish_transporing(uid, hs);
         G_Harvester_Gather(uid, dest_uid);
         return;
     }
@@ -2198,7 +2226,7 @@ static void on_arrive_at_transport_dest(void *user, void *event)
         /* harvester could not reach the destination storage site */
         cart_leg_log(uid, "dest-fail", hs->transport_src_uid, dest_uid);
         note_short_arrival(uid, hs, dest_uid);
-        finish_transporing(hs);
+        finish_transporing(uid, hs);
         return;
     }
     hs->reach_fails = 0;
@@ -2238,7 +2266,7 @@ static void on_arrive_at_transport_dest(void *user, void *event)
 
     if(sow_if_stocked(ss_uid)) {
 
-        finish_transporing(hs);
+        finish_transporing(uid, hs);
         if(G_Harvester_GetGatherSpeed(uid, rname) > 0) {
             G_Harvester_Gather(uid, ss_uid);
         }
@@ -2247,7 +2275,7 @@ static void on_arrive_at_transport_dest(void *user, void *event)
 
     uint32_t dest = hs->transport_dest_uid;
     bool job = (hs->job_amount > 0);
-    finish_transporing(hs);
+    finish_transporing(uid, hs);
 
     /* An assigned job ends here; the automation gives the next one */
     if(job) {
@@ -2823,6 +2851,7 @@ static void entity_try_gather_nearest_source(uint32_t harvester,
     hs->res_uid = newtarget;
     hs->res_last_pos = G_Pos_GetXZ(newtarget);
     hs->res_name = rname;
+    state_changed(harvester, hs);
 
     if(M_NavObjAdjacent(s_map, harvester, newtarget)) {
         on_arrive_at_resource_source((void*)((uintptr_t)harvester), NULL);
@@ -2854,6 +2883,7 @@ static void on_arrive_at_resource_source(void *user, void *event)
         hs->transport_src_uid = NULL_UID;
         hs->res_name = NULL;
         hs->state = STATE_NOT_HARVESTING;
+        state_changed(uid, hs);
         return;
     }
 
@@ -2878,6 +2908,7 @@ static void on_arrive_at_resource_source(void *user, void *event)
 
         Move_SetSurroundEntity(uid, hs->res_uid);
         hs->state = STATE_TRANSPORT_PUTTING;
+        state_changed(uid, hs);
         E_Entity_Notify(EVENT_TRANSPORT_TARGET_ACQUIRED, uid, 
             (void*)(uintptr_t)hs->transport_dest_uid, ES_ENGINE);
         return;
@@ -2885,6 +2916,7 @@ static void on_arrive_at_resource_source(void *user, void *event)
 
     E_Entity_Notify(EVENT_HARVEST_BEGIN, uid, NULL, ES_ENGINE);
     hs->state = STATE_TRANSPORT_HARVESTING; 
+    state_changed(uid, hs);
     E_Entity_Register(EVENT_MOTION_START, uid, on_motion_begin_harvest, (void*)((uintptr_t)uid), G_RUNNING);
     E_Entity_Register(EVENT_ANIM_CYCLE_FINISHED, uid, on_harvest_anim_finished_source, 
         (void*)((uintptr_t)uid), G_RUNNING);
@@ -2973,6 +3005,7 @@ static void on_harvest_anim_finished_source(void *user, void *event)
 
         Move_SetSurroundEntity(uid, hs->transport_dest_uid);
         hs->state = STATE_TRANSPORT_PUTTING;
+        state_changed(uid, hs);
         E_Entity_Notify(EVENT_TRANSPORT_TARGET_ACQUIRED, uid, 
             (void*)(uintptr_t)hs->transport_dest_uid, ES_ENGINE);
     }
@@ -3006,6 +3039,7 @@ static bool harvester_transport_from_resources(uint32_t harvester, uint32_t stor
     hs->res_uid = resource;
     hs->res_last_pos = G_Pos_GetXZ(resource);
     hs->res_name = G_Resource_GetName(resource);
+    state_changed(harvester, hs);
     E_Entity_Notify(EVENT_HARVEST_TARGET_ACQUIRED, harvester, 
         (void*)(uintptr_t)resource, ES_ENGINE);
 
@@ -3065,6 +3099,103 @@ static void on_render_ui(void *user, void *event)
         pf_snprintf(text, sizeof(text), "[%u] %d", uid, hs->state);
         N_RenderOverlayText(text, center, &model, &view, &proj);
     });
+}
+
+static bool gathering_state(const struct hstate *hs)
+{
+    return hs->state == STATE_HARVESTING_SEEK_RESOURCE || hs->state == STATE_HARVESTING
+        || hs->state == STATE_HARVESTING_SEEK_STORAGE;
+}
+
+static void aimed_add(khash_t(aimed) *table, uint32_t key, int delta)
+{
+    int status;
+    khiter_t k = kh_put(aimed, table, key, &status);
+    if(status == -1)
+        return;
+    int val = ((status == 0) ? kh_value(table, k) : 0) + delta;
+    if(val == 0) {
+        kh_del(aimed, table, k);
+    }else{
+        kh_value(table, k) = val;
+    }
+}
+
+static void name_count_add(khash_t(int) *table, const char *key, int delta)
+{
+    int status;
+    khiter_t k = kh_put(int, table, key, &status);
+    if(status == -1)
+        return;
+    int val = ((status == 0) ? kh_value(table, k) : 0) + delta;
+    if(val == 0) {
+        kh_del(int, table, k);
+    }else{
+        kh_value(table, k) = val;
+    }
+}
+
+static void gather_count(const struct hstate *hs, int delta)
+{
+    if(hs->counted_node != NULL_UID) {
+        aimed_add(s_aimed, hs->counted_node, delta);
+    }
+    if(hs->counted_name && hs->counted_faction >= 0 && hs->counted_faction < MAX_FACTIONS) {
+        name_count_add(s_gathering[hs->counted_faction], hs->counted_name, delta);
+    }
+}
+
+/* Brings the counts of gatherers up to date with the harvester */
+static void gather_sync(uint32_t uid, struct hstate *hs)
+{
+    bool gathering = gathering_state(hs);
+    uint32_t node = gathering ? hs->res_uid : NULL_UID;
+    const char *name = gathering ? hs->res_name : NULL;
+    bool same_name = (!name && !hs->counted_name)
+                  || (name && hs->counted_name && !strcmp(name, hs->counted_name));
+    if(node == hs->counted_node && same_name)
+        return;
+    int faction = !name ? -1 : hs->counted_name ? hs->counted_faction : G_GetFactionID(uid);
+    gather_count(hs, -1);
+    hs->counted_node = node;
+    hs->counted_name = name ? si_intern(name, &s_stringpool, s_stridx) : NULL;
+    hs->counted_faction = faction;
+    gather_count(hs, 1);
+}
+
+static void counts_rebuild(void)
+{
+    kh_clear(aimed, s_aimed);
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        kh_clear(int, s_gathering[i]);
+    }
+    uint32_t uid;
+    struct hstate *hs;
+    kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
+        hs->counted_node = NULL_UID;
+        hs->counted_name = NULL;
+        hs->counted_faction = -1;
+        gather_sync(uid, hs);
+    });
+    s_counts_stale = false;
+}
+
+static void counts_update(void)
+{
+    if(s_counts_stale) {
+        counts_rebuild();
+    }
+}
+
+/* Tells those that keep count of the harvesters of a change to its work */
+static void state_changed(uint32_t uid, struct hstate *hs)
+{
+    if(!s_counts_stale) {
+        gather_sync(uid, hs);
+    }
+    if(hs->state == STATE_NOT_HARVESTING) {
+        G_Automation_NoteChange(uid);
+    }
 }
 
 /* The arrival a harvester on its way waits for, if it has what that arrival needs */
@@ -3324,6 +3455,13 @@ bool G_Harvester_Init(const struct map *map)
         goto fail_feeders;
     if(!si_init(&s_stringpool, &s_stridx, 512))
         goto fail_strintern;
+    if(!(s_aimed = kh_init(aimed)))
+        goto fail_aimed;
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        if(!(s_gathering[i] = kh_init(int)))
+            goto fail_gathering;
+    }
+    s_counts_stale = false;
 
     s_map = map;
     E_Global_Register(SDL_MOUSEBUTTONDOWN, on_mousedown, NULL, G_RUNNING);
@@ -3331,6 +3469,16 @@ bool G_Harvester_Init(const struct map *map)
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     return true;
 
+fail_gathering:
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        if(s_gathering[i]) {
+            kh_destroy(int, s_gathering[i]);
+            s_gathering[i] = NULL;
+        }
+    }
+    kh_destroy(aimed, s_aimed);
+fail_aimed:
+    si_shutdown(&s_stringpool, s_stridx);
 fail_strintern:
     kh_destroy(enroute, s_feeders);
 fail_feeders:
@@ -3354,6 +3502,11 @@ void G_Harvester_Shutdown(void)
     E_Global_Unregister(EVENT_RENDER_UI, on_render_ui);
     E_Global_Unregister(SDL_MOUSEBUTTONDOWN, on_mousedown);
 
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        kh_destroy(int, s_gathering[i]);
+        s_gathering[i] = NULL;
+    }
+    kh_destroy(aimed, s_aimed);
     si_shutdown(&s_stringpool, s_stridx);
     bound_clear(s_enroute);
     bound_clear(s_pickups);
@@ -3456,20 +3609,14 @@ bool G_Harvester_ResourceReachable(uint32_t uid, uint32_t resource)
         G_Pos_GetXZ(uid), resource);
 }
 
-size_t G_Harvester_AimedTargets(size_t maxout, uint32_t out[])
+void G_Harvester_ForEachAimed(void (*fn)(uint32_t node, int count, void *arg), void *arg)
 {
-    size_t ret = 0;
-    uint32_t uid;
-    struct hstate *hs;
-    kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
-        (void)uid;
-        if(ret < maxout && hs->res_uid != NULL_UID
-        && (hs->state == STATE_HARVESTING_SEEK_RESOURCE || hs->state == STATE_HARVESTING
-            || hs->state == STATE_HARVESTING_SEEK_STORAGE)) {
-            out[ret++] = hs->res_uid;
-        }
+    counts_update();
+    uint32_t node;
+    int count;
+    kh_foreach(s_aimed, node, count, {
+        fn(node, count, arg);
     });
-    return ret;
 }
 
 static bool gather_dest_valid(uint32_t uid, uint32_t site, const char *rname)
@@ -3516,20 +3663,21 @@ int G_Harvester_CountBound(uint32_t dest, const char *rname)
 
 int G_Harvester_CountGathering(int faction, const char *rname)
 {
-    int ret = 0;
-    uint32_t uid;
-    struct hstate *hs;
-    kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
-        if(hs->state != STATE_HARVESTING && hs->state != STATE_HARVESTING_SEEK_RESOURCE
-        && hs->state != STATE_HARVESTING_SEEK_STORAGE)
-            continue;
-        if(!hs->res_name || strcmp(hs->res_name, rname))
-            continue;
-        if(G_GetFactionID(uid) != faction)
-            continue;
-        ret++;
-    });
-    return ret;
+    if(faction < 0 || faction >= MAX_FACTIONS)
+        return 0;
+    counts_update();
+    khiter_t k = kh_get(int, s_gathering[faction], rname);
+    return (k == kh_end(s_gathering[faction])) ? 0 : kh_value(s_gathering[faction], k);
+}
+
+void G_Harvester_UpdateFaction(uint32_t uid)
+{
+    struct hstate *hs = hstate_get(uid);
+    if(!hs || s_counts_stale || !hs->counted_name)
+        return;
+    gather_count(hs, -1);
+    hs->counted_faction = G_GetFactionID(uid);
+    gather_count(hs, 1);
 }
 
 float G_Harvester_GetGatherSpeed(uint32_t uid, const char *rname)
@@ -3598,6 +3746,7 @@ void G_Harvester_ClearCurrCarry(uint32_t uid)
         E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive_at_storage);
         E_Entity_Unregister(EVENT_MOTION_END, uid, on_arrive_at_transport_dest);
         hs->state = STATE_NOT_HARVESTING;
+        state_changed(uid, hs);
     }
 }
 
@@ -3793,6 +3942,7 @@ static bool gather_order(uint32_t harvester, uint32_t resource)
     hs->press_ticks = 0;
     hs->press_pos = G_Pos_GetXZ(harvester);
     hs->res_name = G_Resource_GetName(resource);
+    state_changed(harvester, hs);
     E_Entity_Notify(EVENT_HARVEST_TARGET_ACQUIRED, harvester, 
         (void*)(uintptr_t)resource, ES_ENGINE);
 
@@ -3895,6 +4045,7 @@ static bool pick_up_order(uint32_t harvester, uint32_t storage)
     hs->transport_dest_uid = NULL_UID;
     set_transport_src(harvester, hs, storage);
     hs->res_name = rname;
+    state_changed(harvester, hs);
     E_Entity_Notify(EVENT_TRANSPORT_TARGET_ACQUIRED, harvester, 
         (void*)(uintptr_t)storage, ES_ENGINE);
 
@@ -3980,6 +4131,7 @@ static bool transport(uint32_t harvester, uint32_t storage, enum en_route_rule r
     set_transport_dest(harvester, hs, storage);
     set_transport_src(harvester, hs, src);
     hs->res_name = rname;
+    state_changed(harvester, hs);
     E_Entity_Notify(EVENT_TRANSPORT_TARGET_ACQUIRED, harvester, 
         (void*)(uintptr_t)storage, ES_ENGINE);
 
@@ -4050,6 +4202,7 @@ bool G_Harvester_TransportJob(uint32_t harvester, uint32_t src, uint32_t dest,
     set_transport_src(harvester, hs, src);
     hs->res_name = key;
     hs->job_amount = MIN(amount, G_Harvester_GetMaxCarry(harvester, rname));
+    state_changed(harvester, hs);
     G_Duty_Set(harvester, DUTY_SUPPLY, dest, key, DUTY_BY_PLAYER);
     E_Entity_Notify(EVENT_TRANSPORT_TARGET_ACQUIRED, harvester, 
         (void*)(uintptr_t)dest, ES_ENGINE);
@@ -4071,6 +4224,38 @@ bool G_Harvester_TransportJob(uint32_t harvester, uint32_t src, uint32_t dest,
 int G_Harvester_EnRoute(uint32_t dest, const char *rname)
 {
     return amount_en_route(dest, rname, NULL_UID, INFINITY);
+}
+
+size_t G_Harvester_EnRouteGoods(uint32_t dest, size_t maxout, const char *out_names[], int out_amounts[])
+{
+    size_t ret = 0;
+    vec_entity_t *bound = bound_for(s_enroute, dest, BOUND_DEST);
+    for(int i = 0; bound && i < vec_size(bound); i++) {
+
+        uint32_t uid = vec_AT(bound, i);
+        struct hstate *hs = hstate_get(uid);
+        if(hs->transport_dest_uid != dest || !hs->res_name)
+            continue;
+
+        int amount = 0;
+        if(hs->state == STATE_TRANSPORT_GETTING) {
+            amount = hs->job_amount ? hs->job_amount : G_Harvester_GetMaxCarry(uid, hs->res_name);
+        }else if(hs->state == STATE_TRANSPORT_PUTTING) {
+            hstate_get_key_int(hs->curr_carry, hs->res_name, &amount);
+        }
+        size_t j = 0;
+        while(j < ret && strcmp(out_names[j], hs->res_name)) {
+            j++;
+        }
+        if(j == ret) {
+            if(ret == maxout)
+                return maxout + 1;
+            out_names[ret] = hs->res_name;
+            out_amounts[ret++] = 0;
+        }
+        out_amounts[j] += amount;
+    }
+    return ret;
 }
 
 const char *G_Harvester_Gathering(uint32_t uid)
@@ -4264,6 +4449,7 @@ static bool supply_building(uint32_t harvester, uint32_t building, bool impatien
 
         hs->queued.cmd = CMD_SUPPLY;
         hs->queued.uid_arg = building;
+        G_Automation_NoteChange(harvester);
 
         G_Harvester_DropOff(harvester, nearest);
         return true;
@@ -4275,6 +4461,7 @@ static bool supply_building(uint32_t harvester, uint32_t building, bool impatien
 
     hs->queued.cmd = CMD_BUILD;
     hs->queued.uid_arg = building;
+    G_Automation_NoteChange(harvester);
     return true;
 }
 
@@ -4386,6 +4573,12 @@ uint32_t G_Harvester_SupplyingSite(uint32_t harvester)
     return NULL_UID;
 }
 
+bool G_Harvester_SiteQueued(uint32_t harvester)
+{
+    struct hstate *hs = hstate_get(harvester);
+    return hs && (hs->queued.cmd == CMD_BUILD || hs->queued.cmd == CMD_SUPPLY);
+}
+
 uint32_t G_Harvester_TransportTarget(uint32_t harvester)
 {
     struct hstate *hs = hstate_get(harvester);
@@ -4424,6 +4617,7 @@ void G_Harvester_Stop(uint32_t uid)
      * from ever being brought in, and the carrier from eating */
     hs->transport_src_uid = NULL_UID;
     hs->transport_dest_uid = NULL_UID;
+    state_changed(uid, hs);
 
     E_Entity_Unregister(EVENT_ANIM_CYCLE_FINISHED, uid, on_harvest_anim_finished);
     E_Entity_Unregister(EVENT_ANIM_CYCLE_FINISHED, uid, on_harvest_anim_finished_source);
@@ -4772,6 +4966,7 @@ bool G_Harvester_SaveState(struct SDL_RWops *stream)
 bool G_Harvester_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
+    s_counts_stale = true;
     bound_clear(s_enroute);
     bound_clear(s_pickups);
     bound_clear(s_feeders);

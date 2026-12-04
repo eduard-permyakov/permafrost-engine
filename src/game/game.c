@@ -3284,6 +3284,7 @@ void G_FlagsSet(uint32_t uid, uint32_t flags)
         assert(status != -1);
     }
     kh_value(s_gs.ent_flag_map, k) = flags;
+    G_Automation_NoteChange(uid);
 }
 
 uint32_t G_FlagsGet(uint32_t uid)
@@ -3733,7 +3734,9 @@ void G_SetFactionID(uint32_t uid, int faction_id)
     G_Resource_UpdateFactionID(uid, old, faction_id);
     G_Building_UpdateFactionID(uid, old, faction_id);
     G_Population_UpdateFaction(uid, old, faction_id);
+    G_Harvester_UpdateFaction(uid);
     G_Duty_RemoveEntity(uid);
+    G_Automation_NoteChange(uid);
 }
 
 int G_GetFactionID(uint32_t uid)
