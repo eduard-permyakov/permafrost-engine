@@ -739,7 +739,7 @@ static int site_spare(uint32_t src, uint32_t dest, const char *rname)
     int short_of = G_Automation_UpkeepShort(G_GetFactionID(src), rname);
     if((G_FlagsGet(dest) & ENTITY_FLAG_RESOURCE) && G_Resource_IsReplenishing(dest))
         return G_StorageSite_SurplusForSowing(src, rname) - short_of;
-    return G_StorageSite_SurplusForSite(src, rname) - short_of;
+    return G_StorageSite_SurplusForSite(src, rname, dest) - short_of;
 }
 
 /* What a source can give the destination */

@@ -1262,6 +1262,8 @@ static PyObject *PyStorageSiteEntity_set_gatherers(PyStorageSiteEntityObject *se
 static PyObject *PyStorageSiteEntity_set_keep(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_set_held(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_get_held(PyStorageSiteEntityObject *self, PyObject *args);
+static PyObject *PyStorageSiteEntity_set_laid_up(PyStorageSiteEntityObject *self, PyObject *args);
+static PyObject *PyStorageSiteEntity_get_laid_up(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_get_reserve(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_record_made(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_set_note(PyStorageSiteEntityObject *self, PyObject *args);
@@ -1340,6 +1342,16 @@ static PyMethodDef PyStorageSiteEntity_methods[] = {
     {"get_held",
     (PyCFunction)PyStorageSiteEntity_get_held, METH_VARARGS,
     "Gets what the site holds of a resource for a tribute."},
+
+    {"set_laid_up",
+    (PyCFunction)PyStorageSiteEntity_set_laid_up, METH_VARARGS,
+    "Sets what the site lays up of a resource for its own district, on top of its keep and what it "
+    "holds: carriers bring it in, other stores leave it unless one is running dry, and only the "
+    "district's building sites may take it."},
+
+    {"get_laid_up",
+    (PyCFunction)PyStorageSiteEntity_get_laid_up, METH_VARARGS,
+    "Gets what the site lays up of a resource for its own district."},
 
     {"set_keep", 
     (PyCFunction)PyStorageSiteEntity_set_keep, METH_VARARGS,
@@ -6060,6 +6072,30 @@ static PyObject *PyStorageSiteEntity_get_held(PyStorageSiteEntityObject *self, P
         return NULL;
     }
     return PyInt_FromLong(G_StorageSite_GetHeld(self->super.ent, name));
+}
+
+static PyObject *PyStorageSiteEntity_set_laid_up(PyStorageSiteEntityObject *self, PyObject *args)
+{
+    SS_CHECK_ALIVE(NULL);
+    const char *name;
+    int amount;
+    if(!PyArg_ParseTuple(args, "si", &name, &amount)) {
+        PyErr_SetString(PyExc_TypeError, "Expecting two arguments: name (string) and amount (int).");
+        return NULL;
+    }
+    G_StorageSite_SetLaidUp(self->super.ent, name, amount);
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyStorageSiteEntity_get_laid_up(PyStorageSiteEntityObject *self, PyObject *args)
+{
+    SS_CHECK_ALIVE(NULL);
+    const char *name;
+    if(!PyArg_ParseTuple(args, "s", &name)) {
+        PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
+        return NULL;
+    }
+    return PyInt_FromLong(G_StorageSite_GetLaidUp(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_set_keep(PyStorageSiteEntityObject *self, PyObject *args)

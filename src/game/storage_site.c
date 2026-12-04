@@ -153,6 +153,10 @@ struct ss_state{
     /* Per resource: what is held for a tribute on top of the keep, which
      * carriers bring in and other stores leave, but a building site may take */
     kh_int_t              *held;
+    /* Per resource: what is laid up for the site's own district on top of
+     * the keep and what is held, which carriers bring in, other stores leave
+     * unless one is running dry, and the district's building sites take */
+    kh_int_t              *laid_up;
     /* What the site eats, and how long a load takes to reach it, which
      * together size the stock it works from */
     struct ss_draw         draws[MAX_DRAWS];
@@ -424,6 +428,7 @@ static void ss_state_destroy(struct ss_state *hs)
     kh_destroy(int, hs->keep);
     kh_destroy(int, hs->chip);
     kh_destroy(int, hs->held);
+    kh_destroy(int, hs->laid_up);
     kh_destroy(int, hs->capacity);
     kh_destroy(int, hs->curr);
     kh_destroy(int, hs->desired);
@@ -442,10 +447,11 @@ static bool ss_state_init(struct ss_state *hs)
     hs->keep = kh_init(int);
     hs->chip = kh_init(int);
     hs->held = kh_init(int);
+    hs->laid_up = kh_init(int);
 
     if(!hs->capacity || !hs->curr || !hs->desired
     || !hs->alt_capacity || !hs->alt_desired
-    || !hs->keep || !hs->chip || !hs->held) {
+    || !hs->keep || !hs->chip || !hs->held || !hs->laid_up) {
 
         ss_state_destroy(hs);
         return false;
@@ -2241,6 +2247,11 @@ void G_StorageSite_PoolJoin(uint32_t uid, int pool_id)
         ss_state_get_key(pool->held, key, &prev);
         ss_state_set_key(pool->held, key, MAX(prev, amount));
     });
+    kh_foreach(ss->laid_up, key, amount, {
+        int prev = 0;
+        ss_state_get_key(pool->laid_up, key, &prev);
+        ss_state_set_key(pool->laid_up, key, MAX(prev, amount));
+    });
     kh_foreach(ss->chip, key, amount, {
         if(!ss_state_get_key(pool->chip, key, &(int){0})) {
             ss_state_set_key(pool->chip, key, amount);
@@ -2378,6 +2389,22 @@ int G_StorageSite_GetHeld(uint32_t uid, const char *rname)
     struct ss_state *ss = ss_view(uid);
     assert(ss);
     ss_state_get_key(ss->held, rname, &ret);
+    return ret;
+}
+
+void G_StorageSite_SetLaidUp(uint32_t uid, const char *rname, int amount)
+{
+    struct ss_state *ss = ss_view(uid);
+    assert(ss);
+    ss_state_set_key(ss->laid_up, rname, MAX(amount, 0));
+}
+
+int G_StorageSite_GetLaidUp(uint32_t uid, const char *rname)
+{
+    int ret = 0;
+    struct ss_state *ss = ss_view(uid);
+    assert(ss);
+    ss_state_get_key(ss->laid_up, rname, &ret);
     return ret;
 }
 
@@ -2534,7 +2561,8 @@ int G_StorageSite_Request(uint32_t uid, const char *rname)
     case SS_CHIP_COLLECT:
     case SS_CHIP_RELAY:
     case SS_CHIP_EXPORT:
-        return MAX(desired, G_StorageSite_GetKeep(uid, rname) + G_StorageSite_GetHeld(uid, rname));
+        return MAX(desired, G_StorageSite_GetKeep(uid, rname) + G_StorageSite_GetHeld(uid, rname)
+            + G_StorageSite_GetLaidUp(uid, rname));
     case SS_CHIP_OFF:
         return 0;
     default:
@@ -2542,7 +2570,7 @@ int G_StorageSite_Request(uint32_t uid, const char *rname)
     }
 }
 
-int G_StorageSite_Surplus(uint32_t uid, const char *rname)
+static int surplus_beyond(uint32_t uid, const char *rname, int laid_up)
 {
     struct ss_state *ss = ss_view(uid);
     assert(ss);
@@ -2555,7 +2583,7 @@ int G_StorageSite_Surplus(uint32_t uid, const char *rname)
     /* What the site works from stays, like what it was told to keep */
     int working = draw_reserve(ss, rname);
 
-    int held = G_StorageSite_GetHeld(uid, rname);
+    int held = G_StorageSite_GetHeld(uid, rname) + laid_up;
     switch(G_StorageSite_GetChip(uid, rname)) {
     case SS_CHIP_HOLD:
         return 0;
@@ -2568,6 +2596,23 @@ int G_StorageSite_Surplus(uint32_t uid, const char *rname)
     default:
         return MAX(curr - MAX(MAX(desired, working), G_StorageSite_GetKeep(uid, rname) + held), 0);
     }
+}
+
+bool G_StorageSite_RunningDry(uint32_t uid, const char *rname)
+{
+    if(G_StorageSite_GetUseAlt(uid) || G_StorageSite_GetDraw(uid, rname) <= 0.0f)
+        return false;
+    return G_StorageSite_GetCurr(uid, rname) < G_StorageSite_LowMark(uid, rname);
+}
+
+int G_StorageSite_Surplus(uint32_t uid, const char *rname)
+{
+    return surplus_beyond(uid, rname, G_StorageSite_GetLaidUp(uid, rname));
+}
+
+int G_StorageSite_SurplusInNeed(uint32_t uid, const char *rname)
+{
+    return surplus_beyond(uid, rname, 0);
 }
 
 int G_StorageSite_GetReserve(uint32_t uid, const char *rname)
@@ -2584,12 +2629,13 @@ int G_StorageSite_GetReserve(uint32_t uid, const char *rname)
         return 0;
     ss_state_get_key(ss->desired, rname, &desired);
     desired = MAX(desired, draw_reserve(ss, rname));
-    return MAX(desired, G_StorageSite_GetKeep(uid, rname) + G_StorageSite_GetHeld(uid, rname));
+    return MAX(desired, G_StorageSite_GetKeep(uid, rname) + G_StorageSite_GetHeld(uid, rname)
+        + G_StorageSite_GetLaidUp(uid, rname));
 }
 
 /* What a building being built may take: all but the player's reserve, as it
  * comes before the stock any building asks for to work from */
-int G_StorageSite_SurplusForSite(uint32_t uid, const char *rname)
+int G_StorageSite_SurplusForSite(uint32_t uid, const char *rname, uint32_t site)
 {
     struct ss_state *ss = ss_view(uid);
     assert(ss);
@@ -2598,6 +2644,11 @@ int G_StorageSite_SurplusForSite(uint32_t uid, const char *rname)
 
     int curr = 0;
     ss_state_get_key(ss->curr, rname, &curr);
+    /* What a district laid up is for its own sites */
+    int laid_up = G_StorageSite_GetLaidUp(uid, rname);
+    if(laid_up > 0 && G_District_Of(uid) == G_District_Of(site)) {
+        laid_up = 0;
+    }
 
     switch(G_StorageSite_GetChip(uid, rname)) {
     case SS_CHIP_HOLD:
@@ -2605,9 +2656,9 @@ int G_StorageSite_SurplusForSite(uint32_t uid, const char *rname)
     case SS_CHIP_OFF:
     case SS_CHIP_RELAY:
     case SS_CHIP_EXPORT:
-        return curr;
+        return MAX(curr - laid_up, 0);
     default:
-        return MAX(curr - MAX(G_StorageSite_GetKeep(uid, rname), draw_reserve(ss, rname)), 0);
+        return MAX(curr - MAX(G_StorageSite_GetKeep(uid, rname) + laid_up, draw_reserve(ss, rname)), 0);
     }
 }
 
@@ -3457,6 +3508,7 @@ bool G_StorageSite_SaveState(struct SDL_RWops *stream)
         CHK_TRUE_RET(save_table(curr.keep, "num_keep", stream));
         CHK_TRUE_RET(save_table(curr.chip, "num_chip", stream));
         CHK_TRUE_RET(save_table(curr.held, "num_held", stream));
+        CHK_TRUE_RET(save_table(curr.laid_up, "num_laid_up", stream));
         CHK_TRUE_RET(save_draws(&curr, stream));
         Sched_TryYield();
     });
@@ -3512,6 +3564,7 @@ bool G_StorageSite_SaveState(struct SDL_RWops *stream)
         CHK_TRUE_RET(save_table(curr.keep, "num_keep", stream));
         CHK_TRUE_RET(save_table(curr.chip, "num_chip", stream));
         CHK_TRUE_RET(save_table(curr.held, "num_held", stream));
+        CHK_TRUE_RET(save_table(curr.laid_up, "num_laid_up", stream));
         CHK_TRUE_RET(save_draws(&curr, stream));
         Sched_TryYield();
     });
@@ -3687,6 +3740,9 @@ bool G_StorageSite_LoadState(struct SDL_RWops *stream)
         if(Attr_NextKeyIs(stream, "num_held")) {
             CHK_TRUE_RET(load_table(ss->held, stream));
         }
+        if(Attr_NextKeyIs(stream, "num_laid_up")) {
+            CHK_TRUE_RET(load_table(ss->laid_up, stream));
+        }
         if(Attr_NextKeyIs(stream, "num_draws")) {
             CHK_TRUE_RET(load_draws(ss, stream));
         }
@@ -3738,6 +3794,9 @@ bool G_StorageSite_LoadState(struct SDL_RWops *stream)
         CHK_TRUE_RET(load_table(ps->chip, stream));
         if(Attr_NextKeyIs(stream, "num_held")) {
             CHK_TRUE_RET(load_table(ps->held, stream));
+        }
+        if(Attr_NextKeyIs(stream, "num_laid_up")) {
+            CHK_TRUE_RET(load_table(ps->laid_up, stream));
         }
         if(Attr_NextKeyIs(stream, "num_draws")) {
             CHK_TRUE_RET(load_draws(ps, stream));

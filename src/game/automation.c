@@ -1343,7 +1343,7 @@ static int source_surplus(uint32_t site, const char *rname, uint32_t dest)
         return G_StorageSite_Surplus(site, rname);
     int short_of = G_Automation_UpkeepShort(G_GetFactionID(site), rname);
     if(G_StorageSite_GetUseAlt(dest))
-        return G_StorageSite_SurplusForSite(site, rname) - short_of;
+        return G_StorageSite_SurplusForSite(site, rname, dest) - short_of;
     return G_StorageSite_SurplusForSowing(site, rname) - short_of;
 }
 
@@ -2289,7 +2289,7 @@ static bool site_starved(uint32_t uid, const vec_entity_t *sites)
             uint32_t src = vec_AT(sites, j);
             if(src == uid || G_EntityIsZombie(src) || !is_representative(src) || G_GetFactionID(src) != faction)
                 continue;
-            spare += G_StorageSite_SurplusForSite(src, names[i]) - pool_pickups_pending(src, names[i]);
+            spare += G_StorageSite_SurplusForSite(src, names[i], uid) - pool_pickups_pending(src, names[i]);
         }
         if(spare <= 0)
             return true;

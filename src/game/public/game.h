@@ -1070,6 +1070,13 @@ int  G_StorageSite_GetKeep(uint32_t uid, const char *rname);
 void G_StorageSite_SetHeld(uint32_t uid, const char *rname, int held);
 int  G_StorageSite_GetHeld(uint32_t uid, const char *rname);
 
+/* What is laid up for the site's own district on top of the keep and what is held:
+ * brought in, left by other stores unless one is running dry, and open to the
+ * district's building sites alone
+ */
+void G_StorageSite_SetLaidUp(uint32_t uid, const char *rname, int amount);
+int  G_StorageSite_GetLaidUp(uint32_t uid, const char *rname);
+
 /* The rate the site eats a class of goods at, in one another's stead, set from
  * what it makes; the stock it works from, and asks for, follows from the rate
  * and how long a load takes to reach it 
@@ -1108,7 +1115,11 @@ int  G_StorageSite_Request(uint32_t uid, const char *rname);
 /* How much of a resource the site can give away 
  */
 int  G_StorageSite_Surplus(uint32_t uid, const char *rname);
-int  G_StorageSite_SurplusForSite(uint32_t uid, const char *rname);
+/* Whether the site draws on the resource and holds less than its low mark */
+bool G_StorageSite_RunningDry(uint32_t uid, const char *rname);
+/* What it can give a store that is running dry: what it laid up too */
+int  G_StorageSite_SurplusInNeed(uint32_t uid, const char *rname);
+int  G_StorageSite_SurplusForSite(uint32_t uid, const char *rname, uint32_t site);
 int  G_StorageSite_SurplusForSowing(uint32_t uid, const char *rname);
 
 /* The reserve the site holds back: its keep, or more for what its recipes need 
