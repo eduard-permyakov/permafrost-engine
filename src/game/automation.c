@@ -135,6 +135,8 @@
 #define NODE_MEMO_NODES              (512)
 #define NODE_NONE_TICKS              (40)
 #define DRAW_MEMO_SLOTS              (128)
+#define NEAR_MEMO_SLOTS              (1024)
+#define NEAR_MEMO_TICKS              (40)
 /* How much further a worker goes for a food the less of it is in store, and how
  * much behind another his own must be for him to leave it */
 #define STOCK_MINUTE_SLACK           (60.0f)
@@ -597,6 +599,16 @@ struct draw_memo{
 };
 
 static struct draw_memo  s_draw_memo[DRAW_MEMO_SLOTS];
+
+struct near_memo{
+    uint32_t    site;
+    char        rname[64];
+    uint32_t    tick;
+    bool        used;
+    bool        near;
+};
+
+static struct near_memo  s_near_memo[NEAR_MEMO_SLOTS];
 static struct work_snapshot s_snapshot;
 static khash_t(trace)  *s_traces;
 static khash_t(events) *s_events;
@@ -1587,6 +1599,34 @@ static void collect_sources(vec_source_t *out, const vec_entity_t *sites, const 
     }
 }
 
+/* The sites that hold any of a good, in the order of 'sites', looked over
+ * once for each good of a pass: only they can spare any */
+struct good_holders{
+    const char  *rname;
+    vec_entity_t sites;
+};
+
+static const vec_entity_t *holders_of(struct good_holders *holders, size_t *inout_n, size_t cap,
+                                      const vec_entity_t *sites, const char *rname)
+{
+    for(size_t i = 0; i < *inout_n; i++) {
+        if(!strcmp(holders[i].rname, rname))
+            return &holders[i].sites;
+    }
+    if(*inout_n == cap)
+        return sites;
+    struct good_holders *ret = &holders[(*inout_n)++];
+    ret->rname = rname;
+    vec_entity_init(&ret->sites);
+    for(int i = 0; i < vec_size(sites); i++) {
+        uint32_t site = vec_AT(sites, i);
+        if(!G_EntityIsZombie(site) && G_StorageSite_GetCurr(site, rname) > 0) {
+            vec_entity_push(&ret->sites, site);
+        }
+    }
+    return &ret->sites;
+}
+
 /* Why no site can give a request any of its good: there is none outside the
  * buildings being built, all there is is set aside, or all that is spare is
  * already promised to carriers */
@@ -1686,7 +1726,7 @@ static int asked_after(const vec_request_t *requests, int idx)
 }
 
 /* Whether a node of the good lies within the gatherers' reach of the site, on its island */
-static bool gatherable_near(uint32_t site, const char *rname)
+static bool gatherable_near_now(uint32_t site, const char *rname)
 {
     uint32_t nodes[256];
     vec2_t pos = G_Pos_GetXZ(site);
@@ -1698,6 +1738,26 @@ static bool gatherable_near(uint32_t site, const char *rname)
             return true;
     }
     return false;
+}
+
+/* The same as last looked for, held two seconds or so: nodes come and go by
+ * the minute, and every request left waiting asks at every judging pass */
+static bool gatherable_near(uint32_t site, const char *rname)
+{
+    uint32_t h = site * 2654435761u;
+    for(const char *c = rname; *c; c++) {
+        h = (h ^ (uint8_t)*c) * 16777619u;
+    }
+    struct near_memo *m = &s_near_memo[h % ARR_SIZE(s_near_memo)];
+    uint32_t held = NEAR_MEMO_TICKS + site % NEAR_MEMO_TICKS;
+    if(m->used && m->site == site && s_tick - m->tick < held && !strcmp(m->rname, rname))
+        return m->near;
+    m->site = site;
+    pf_strlcpy(m->rname, rname, sizeof(m->rname));
+    m->tick = s_tick;
+    m->used = true;
+    m->near = gatherable_near_now(site, rname);
+    return m->near;
 }
 
 /* Each faction's carts, with when and where each comes free of what it is doing */
@@ -2194,6 +2254,8 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
     vec_source_t sources;
     vec_source_init(&sources);
     int njobs = 0;
+    struct good_holders holders[MAX_RESOURCES];
+    size_t nholders = 0;
 
     for(int i = 0; i < vec_size(&requests) && njobs < MAX_JOBS_PER_PASS; i++) {
 
@@ -2207,7 +2269,8 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
         vec2_t dest_pos = G_Pos_GetXZ(req->site);
 
         vec_source_reset(&sources);
-        collect_sources(&sources, &sites, req->rname, faction, req->site);
+        collect_sources(&sources, holders_of(holders, &nholders, ARR_SIZE(holders), &sites, req->rname),
+            req->rname, faction, req->site);
 
         int dest_district = G_District_Of(req->site);
         struct pending *req_pend = pending_get(req->site, req->rname, false);
@@ -2418,6 +2481,9 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
         s_nlanes_next = 0;
     }
 
+    for(size_t i = 0; i < nholders; i++) {
+        vec_entity_destroy(&holders[i].sites);
+    }
     vec_source_destroy(&sources);
     vec_request_destroy(&requests);
     vec_entity_destroy(&sites);
@@ -4541,6 +4607,7 @@ bool G_Automation_Init(void)
 {
     memset(s_node_memo, 0, sizeof(s_node_memo));
     memset(s_draw_memo, 0, sizeof(s_draw_memo));
+    memset(s_near_memo, 0, sizeof(s_near_memo));
     if((s_entity_state_table = kh_init(state)) == NULL)
         goto fail_entity_state_table;
     if((s_transport_count = kh_init(count)) == NULL)
