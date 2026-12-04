@@ -5622,6 +5622,10 @@ struct nk_pool {
     nk_size cap;
 };
 
+#ifndef NK_WINDOW_CACHE_SIZE
+#define NK_WINDOW_CACHE_SIZE 1024
+#endif
+
 struct nk_context {
 /* public: can be accessed freely */
     struct nk_input input;
@@ -5662,6 +5666,8 @@ struct nk_context {
     struct nk_page_element *freelist;
     unsigned int count;
     unsigned int seq;
+    /* the window last found under each slot of its name hash */
+    struct nk_window *win_cache[NK_WINDOW_CACHE_SIZE];
 };
 
 /* ==============================================================
@@ -5927,6 +5933,7 @@ enum nk_window_insert_location {
 NK_LIB void *nk_create_window(struct nk_context *ctx);
 NK_LIB void nk_remove_window(struct nk_context*, struct nk_window*);
 NK_LIB void nk_free_window(struct nk_context *ctx, struct nk_window *win);
+NK_LIB void nk_uncache_window(struct nk_context *ctx, struct nk_window *win);
 NK_API struct nk_window *nk_find_window(struct nk_context *ctx, nk_hash hash, const char *name);
 NK_LIB void nk_insert_window(struct nk_context *ctx, struct nk_window *win, enum nk_window_insert_location loc);
 
@@ -16918,10 +16925,18 @@ nk_create_window(struct nk_context *ctx)
     return &elem->data.win;
 }
 NK_LIB void
+nk_uncache_window(struct nk_context *ctx, struct nk_window *win)
+{
+    struct nk_window **slot = &ctx->win_cache[win->name & (NK_WINDOW_CACHE_SIZE - 1)];
+    if (*slot == win)
+        *slot = 0;
+}
+NK_LIB void
 nk_free_window(struct nk_context *ctx, struct nk_window *win)
 {
     /* unlink windows from list */
     struct nk_table *it = win->tables;
+    nk_uncache_window(ctx, win);
     if (win->popup.win) {
         nk_free_window(ctx, win->popup.win);
         win->popup.win = 0;
@@ -16948,13 +16963,20 @@ NK_API struct nk_window*
 nk_find_window(struct nk_context *ctx, nk_hash hash, const char *name)
 {
     struct nk_window *iter;
+    struct nk_window **slot = &ctx->win_cache[hash & (NK_WINDOW_CACHE_SIZE - 1)];
+    iter = *slot;
+    if (iter && iter->name == hash
+    && !nk_stricmpn(iter->name_string, name, nk_strlen(iter->name_string)))
+        return iter;
     iter = ctx->begin;
     while (iter) {
         NK_ASSERT(iter != iter->next);
         if (iter->name == hash) {
             int max_len = nk_strlen(iter->name_string);
-            if (!nk_stricmpn(iter->name_string, name, max_len))
+            if (!nk_stricmpn(iter->name_string, name, max_len)) {
+                *slot = iter;
                 return iter;
+            }
         }
         iter = iter->next;
     }
@@ -17008,6 +17030,7 @@ nk_insert_window(struct nk_context *ctx, struct nk_window *win,
 NK_LIB void
 nk_remove_window(struct nk_context *ctx, struct nk_window *win)
 {
+    nk_uncache_window(ctx, win);
     if (win == ctx->begin || win == ctx->end) {
         if (win == ctx->begin) {
             ctx->begin = win->next;
