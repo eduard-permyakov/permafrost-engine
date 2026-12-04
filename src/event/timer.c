@@ -55,6 +55,10 @@
 
 #define TIMER_INTERVAL  (1000.0f/60.0f)
 #define MAX_TICK_BACKLOG (15)
+/* The ticks slower than 20 Hz come this many sixtieths after one of the 20 Hz
+ * ticks, so that their work and the 20 Hz tick's do not share a frame
+ */
+#define SLOW_TICK_PHASE  (2)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -111,16 +115,16 @@ static void timer_60hz_handler(void *unused1, void *unused2)
 {
     s_num_60hz_ticks++;
 
-    if(s_num_60hz_ticks % 120 == 0)
+    if(s_num_60hz_ticks % 120 == SLOW_TICK_PHASE)
         E_Global_Notify(EVENT_HALFHZ_TICK, NULL, ES_ENGINE);
 
-    if(s_num_60hz_ticks % 60 == 0)
+    if(s_num_60hz_ticks % 60 == SLOW_TICK_PHASE)
         E_Global_Notify(EVENT_1HZ_TICK, NULL, ES_ENGINE);
 
-    if(s_num_60hz_ticks % 12 == 0)
+    if(s_num_60hz_ticks % 12 == SLOW_TICK_PHASE)
         E_Global_Notify(EVENT_5HZ_TICK, NULL, ES_ENGINE);
 
-    if(s_num_60hz_ticks % 6 == 0)
+    if(s_num_60hz_ticks % 6 == SLOW_TICK_PHASE)
         E_Global_Notify(EVENT_10HZ_TICK, NULL, ES_ENGINE);
 
     if(s_num_60hz_ticks % 4 == 0)
