@@ -172,7 +172,7 @@ static PyTypeObject PyPerfInfo_type = {
     0,                              /* tp_getattro */
     0,                              /* tp_setattro */
     0,                              /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE, /* tp_flags */
     "Zero-copy view over a struct perf_info produced by the engine's perf system. "
     "Field accessors read directly from the underlying C buffer; no per-entry "
     "Python objects are eagerly allocated. The buffer is freed when the wrapper "

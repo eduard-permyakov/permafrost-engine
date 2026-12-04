@@ -702,7 +702,7 @@ static PyTypeObject PyUIButtonStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG, /* tp_flags */
     "Style configuration for Permafrost Engine UI buttons.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -821,7 +821,7 @@ static PyTypeObject PyUIHeaderStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG, /* tp_flags */
     "Style configuration for Permafrost Engine UI window headers.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -987,7 +987,7 @@ static PyTypeObject PyUISelectableStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG, /* tp_flags */
     "Style configuration for Permafrost Engine selectable labels.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -1161,7 +1161,7 @@ static PyTypeObject PyUIComboStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG, /* tp_flags */
     "Style configuration for Permafrost Engine combo box UI elements.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -1314,7 +1314,7 @@ static PyTypeObject PyUIToggleStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG, /* tp_flags */
     "Style configuration for Permafrost Engine UI toggle-able options.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -1457,7 +1457,7 @@ static PyTypeObject PyUIScrollbarStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG, /* tp_flags */
     "Style configuration for Permafrost Engine UI toggle-able options.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -1650,7 +1650,7 @@ static PyTypeObject PyUIEditStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT,        /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG,        /* tp_flags */
     "Style configuration for Permafrost Engine UI toggle-able options.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -1801,7 +1801,7 @@ static PyTypeObject PyUIPropertyStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT,        /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG,        /* tp_flags */
     "Style configuration for Permafrost Engine UI property fields.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -1997,7 +1997,7 @@ static PyTypeObject PyUISliderStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT,        /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG,        /* tp_flags */
     "Style configuration for Permafrost Engine UI slider options.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -2139,7 +2139,7 @@ static PyTypeObject PyUIProgressStyle_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT,        /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG,        /* tp_flags */
     "Style configuration for Permafrost Engine UI progress bar options.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */

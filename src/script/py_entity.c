@@ -441,7 +441,7 @@ static PyTypeObject PyEntity_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE, /* tp_flags */
     "Permafrost Engine generic game entity.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
@@ -507,7 +507,7 @@ static PyTypeObject PyAnimEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.AnimEntity",
     .tp_basicsize = sizeof(PyAnimEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine animated entity. This type requires the "
                     "'idle_clip' keyword argument to be passed to __init__. "
                     "This is a subclass of pf.Entity.",
@@ -704,7 +704,7 @@ static PyTypeObject PyCombatableEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.CombatableEntity",
     .tp_basicsize = sizeof(PyCombatableEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine entity which is able to take part in combat. This type "
                     "requires the 'max_hp' and 'base_dmg' keyword arguments, along with exactly "
                     "one of 'armour_points' (flat armour) or 'base_armour' (the fraction of damage "
@@ -833,7 +833,7 @@ static PyTypeObject PyBuildableEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.BuildableEntity",
     .tp_basicsize = sizeof(PyBuildableEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine entity buildable entity. This is a subclass of pf.Entity. "
                     "The building starts out in the 'PLACEMENT' state. It must then go through the 'MARKED', "
                     "'FOUNDED', 'SUPPLIED', and 'COMPLETED' states. This type requires the 'required_resources' "
@@ -913,7 +913,7 @@ static PyTypeObject PyBuilderEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.BuilderEntity",
     .tp_basicsize = sizeof(PyBuilderEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine builder entity. This is a subclass of pf.Entity. This kind of "
                     "entity is able to construct and repair pf.BuildableEntity instances. This type "
                     "requires the 'build_speed' keyword argument to be passed to '__init__'.",
@@ -1033,7 +1033,7 @@ static PyTypeObject PyResourceEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.ResourceEntity",
     .tp_basicsize = sizeof(PyResourceEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine resource entity. This is a subclass of pf.Entity. This type "
                     "requires the 'resource_name' and 'resource_amount' keyword arguments to be passed to '__init__'.",
     .tp_methods   = PyResourceEntity_methods,
@@ -1251,7 +1251,7 @@ static PyTypeObject PyHarvesterEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.HarvesterEntity",
     .tp_basicsize = sizeof(PyHarvesterEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine resource entity. This is a subclass of pf.Entity. This kind of "
                     "entity is able to gather and transport resources (from pf.ResourceEntity types).",
     .tp_methods   = PyHarvesterEntity_methods,
@@ -1514,7 +1514,7 @@ static PyTypeObject PyStorageSiteEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.StorageSiteEntity",
     .tp_basicsize = sizeof(PyStorageSiteEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine storage site entity. This is a subclass of pf.Entity. This kind of "
                     "entity is able to hold resources that can be dropped off by pf.HarvesterEntity types.",
     .tp_methods   = PyStorageSiteEntity_methods,
@@ -1615,7 +1615,7 @@ static PyTypeObject PyMovableEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.MovableEntity",
     .tp_basicsize = sizeof(PyMovableEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine movable entity. This is a subclass of pf.Entity. This kind of "
                     "entity is able to receive move orders and travel around the map.",
     .tp_methods   = PyMovableEntity_methods,
@@ -1657,7 +1657,7 @@ static PyTypeObject PyWaterEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.WaterEntity",
     .tp_basicsize = sizeof(PyWaterEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine water-based entity. This is a subclass of pf.Entity. "
                     "This kind of entity ignores ground and water obstacles.",
     .tp_methods   = PyWaterEntity_methods,
@@ -1699,7 +1699,7 @@ static PyTypeObject PyAirEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.AirEntity",
     .tp_basicsize = sizeof(PyAirEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine air-based (flying) entity. This is a subclass of pf.Entity. "
                     "This kind of entity .",
     .tp_methods   = PyAirEntity_methods,
@@ -1771,7 +1771,7 @@ static PyTypeObject PyGarrisonEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.GarrisonEntity",
     .tp_basicsize = sizeof(PyGarrisonEntityObject), 
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine entity that is able to be garrisoned inside buildings or "
                     "transport units. This is a subclass of pf.Entity.",
     .tp_methods   = PyGarrisonEntity_methods,
@@ -1851,7 +1851,7 @@ static PyTypeObject PyGarrisonableEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.GarrisonableEntity",
     .tp_basicsize = sizeof(PyGarrisonableEntityObject),
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine entity that is able to hold a garrison of units. "
                     "This is a subclass of pf.Entity.",
     .tp_methods   = PyGarrisonableEntity_methods,
@@ -1894,7 +1894,7 @@ static PyTypeObject PyPopulationContributorEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.PopulationContributorEntity",
     .tp_basicsize = sizeof(PyPopulationContributorEntityObject),
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine entity that counts towards its faction's population total. "
                     "This is a subclass of pf.Entity.",
     .tp_methods   = PyPopulationContributorEntity_methods,
@@ -1952,7 +1952,7 @@ static PyTypeObject PyPopulationLimitContributorEntity_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name      = "pf.PopulationLimitContributorEntity",
     .tp_basicsize = sizeof(PyPopulationLimitContributorEntityObject),
-    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags     = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc       = "Permafrost Engine entity that raises its faction's population limit by a fixed "
                     "amount once it has been completed. Requires a 'population_limit' keyword argument "
                     "to __init__. This is a subclass of pf.Entity.",
@@ -1969,10 +1969,41 @@ static PyTypeObject PyPopulationLimitContributorEntity_type = {
 static khash_t(PyObject) *s_uid_pyobj_table;
 static khash_t(sinfo)    *s_script_info;
 static PyObject          *s_loaded;
+/* The names of duty kinds and givers, interned the first time they are read */
+static PyObject          *s_duty_kind_names[DUTY_INGREDIENT + 1];
+static PyObject          *s_duty_by_names[DUTY_BY_AUTO + 1];
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
+
+static PyObject *vec3_tuple(vec3_t v)
+{
+    PyObject *ret = PyTuple_New(3);
+    if(!ret)
+        return NULL;
+
+    for(int i = 0; i < 3; i++) {
+        PyObject *coord = PyFloat_FromDouble(v.raw[i]);
+        if(!coord) {
+            Py_DECREF(ret);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(ret, i, coord);
+    }
+    return ret;
+}
+
+/* A new reference to the name of value 'idx', kept interned in 'slots' once asked for */
+static PyObject *interned_name(PyObject **slots, size_t nslots, int idx, const char *name)
+{
+    if(idx < 0 || idx >= nslots)
+        return PyString_FromString(name);
+    if(!slots[idx])
+        slots[idx] = PyString_InternFromString(name);
+    Py_XINCREF(slots[idx]);
+    return slots[idx];
+}
 
 static bool s_has_super_method(const char *method_name, PyObject *type, PyObject *self)
 {
@@ -2250,8 +2281,25 @@ static PyObject *PyEntity_get_duty(PyEntityObject *self, void *closure)
     if(!(view ? G_ScriptView_Duty(view, self->ent, &d) : G_Duty_Get(self->ent, &d)))
         Py_RETURN_NONE;
     PyObject *target = (d.target != NULL_UID) ? S_Entity_ObjForUID(d.target) : NULL;
-    return Py_BuildValue("(sOssO)", G_Duty_KindName(d.kind), target ? target : Py_None, d.good,
-        G_Duty_ByName(d.by), d.waiting ? Py_True : Py_False);
+    if(!target)
+        target = Py_None;
+
+    PyObject *ret = PyTuple_New(5);
+    if(!ret)
+        return NULL;
+    Py_INCREF(target);
+    PyTuple_SET_ITEM(ret, 0, interned_name(s_duty_kind_names, ARR_SIZE(s_duty_kind_names),
+        d.kind, G_Duty_KindName(d.kind)));
+    PyTuple_SET_ITEM(ret, 1, target);
+    PyTuple_SET_ITEM(ret, 2, PyString_FromString(d.good));
+    PyTuple_SET_ITEM(ret, 3, interned_name(s_duty_by_names, ARR_SIZE(s_duty_by_names),
+        d.by, G_Duty_ByName(d.by)));
+    PyTuple_SET_ITEM(ret, 4, PyBool_FromLong(d.waiting));
+    if(!PyTuple_GET_ITEM(ret, 0) || !PyTuple_GET_ITEM(ret, 2) || !PyTuple_GET_ITEM(ret, 3)) {
+        Py_DECREF(ret);
+        return NULL;
+    }
+    return ret;
 }
 
 static PyObject *PyEntity_get_duty_age(PyEntityObject *self, void *closure)
@@ -2295,7 +2343,7 @@ static PyObject *PyEntity_get_pos(PyEntityObject *self, void *closure)
     if(S_View_Read(&view) < 0)
         return NULL;
     vec3_t pos = view ? G_ScriptView_Pos(view, self->ent) : G_Pos_Get(self->ent);
-    return Py_BuildValue("(f,f,f)", pos.x, pos.y, pos.z);
+    return vec3_tuple(pos);
 }
 
 static int PyEntity_set_pos(PyEntityObject *self, PyObject *value, void *closure)
@@ -4578,7 +4626,7 @@ static PyObject *PyBuildableEntity_get_pos(PyBuildableEntityObject *self, void *
     if(S_View_Read(&view) < 0)
         return NULL;
     vec3_t pos = view ? G_ScriptView_Pos(view, self->super.ent) : G_Pos_Get(self->super.ent);
-    return Py_BuildValue("(f,f,f)", pos.x, pos.y, pos.z);
+    return vec3_tuple(pos);
 }
 
 static int PyBuildableEntity_set_pos(PyBuildableEntityObject *self, PyObject *value, void *closure)
@@ -7462,6 +7510,10 @@ bool S_Entity_Init(void)
 void S_Entity_Clear(void)
 {
     Py_CLEAR(s_loaded);
+    for(int i = 0; i < ARR_SIZE(s_duty_kind_names); i++)
+        Py_CLEAR(s_duty_kind_names[i]);
+    for(int i = 0; i < ARR_SIZE(s_duty_by_names); i++)
+        Py_CLEAR(s_duty_by_names[i]);
 }
 
 void S_Entity_Shutdown(void)

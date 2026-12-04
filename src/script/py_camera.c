@@ -180,7 +180,7 @@ static PyTypeObject PyCamera_type = {
     0,                         /* tp_getattro */
     0,                         /* tp_setattro */
     0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, /* tp_flags */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE, /* tp_flags */
     "Permafrost Engine camera object.                               \n" 
     "                                                               \n"
     "The camera takes the following (optional) keyword  arguments   \n"

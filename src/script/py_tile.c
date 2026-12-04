@@ -143,7 +143,7 @@ static PyTypeObject PyTile_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name        = "pf.Tile",
     .tp_basicsize   = sizeof(PyTileObject),
-    .tp_flags       = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_flags       = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE,
     .tp_doc         = "Map tile representation for Permafrost Engine maps.",
     .tp_members     = PyTile_members,
     .tp_methods     = PyTile_methods,
