@@ -224,6 +224,9 @@ struct automation_state{
     vec2_t            idle_dest;
     /* Finding its own work, it takes posts in workshops */
     bool              automatic_posts;
+    /* Called up, it takes no work of its own finding and waits to be made
+     * into another unit */
+    bool              mobilized;
     /* When a cart was last wanted for a haul between districts; not saved */
     uint32_t          far_tick;
 };
@@ -2486,7 +2489,7 @@ static bool waiting_carrier(uint32_t uid, struct automation_state *astate)
         return false;
     if(G_Posts_Holds(uid))
         return false;
-    if(!astate->automatic_transport || build_pinned(astate))
+    if(!astate->automatic_transport || build_pinned(astate) || astate->mobilized)
         return false;
     if(G_Harvester_GetCurrTotalCarry(uid))
         return false;
@@ -3544,6 +3547,10 @@ static bool try_assign_work(uint32_t uid, struct automation_state *astate, bool 
         trace_note(uid, "work", "skipped", "manual", NULL, NULL_UID);
         return false;
     }
+    if(astate->mobilized) {
+        trace_note(uid, "work", "skipped", "mobilized", NULL, NULL_UID);
+        return false;
+    }
     if(G_Provision_WantsFood(uid)) {
         trace_note(uid, "work", "skipped", "hungry", NULL, NULL_UID);
         return false;
@@ -3830,6 +3837,8 @@ static void assign_transport_jobs(void)
 static bool post_worker(uint32_t uid, const struct automation_state *astate, struct post_worker *out)
 {
     uint32_t flags = G_FlagsGet(uid);
+    if(astate->mobilized)
+        return false;
     if(!astate->automatic_work || !astate->automatic_posts || (astate->pinned[0] && !posts_pinned(astate))
     || !(flags & ENTITY_FLAG_HARVESTER) || option(G_GetFactionID(uid), OPT_MAN_WORKSHOPS) == 0.0f)
         return false;
@@ -4585,6 +4594,22 @@ bool G_Automation_GetAutomaticPosts(uint32_t uid)
     if(!astate)
         return false;
     return astate->automatic_posts;
+}
+
+void G_Automation_SetMobilized(uint32_t uid, bool on)
+{
+    struct automation_state *astate = astate_get(uid);
+    if(!astate)
+        return;
+    astate->mobilized = on;
+}
+
+bool G_Automation_GetMobilized(uint32_t uid)
+{
+    struct automation_state *astate = astate_get(uid);
+    if(!astate)
+        return false;
+    return astate->mobilized;
 }
 
 void G_Automation_SetPinnedWork(uint32_t uid, const char *rname)
@@ -5403,6 +5428,12 @@ bool G_Automation_SaveState(struct SDL_RWops *stream)
             .val.as_bool = astate.automatic_posts
         };
         CHK_TRUE_RET(Attr_Write(stream, &automatic_posts, "automatic_posts"));
+
+        struct attr mobilized = (struct attr){
+            .type = TYPE_BOOL,
+            .val.as_bool = astate.mobilized
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &mobilized, "mobilized"));
         Sched_TryYield();
     });
 
@@ -5504,6 +5535,11 @@ bool G_Automation_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
             CHK_TRUE_RET(attr.type == TYPE_BOOL);
             astate->automatic_posts = attr.val.as_bool;
+        }
+        if(Attr_NextKeyIs(stream, "mobilized")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_BOOL);
+            astate->mobilized = attr.val.as_bool;
         }
         Sched_TryYield();
     }

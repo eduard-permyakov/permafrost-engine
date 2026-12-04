@@ -1062,6 +1062,8 @@ static PyObject *PyHarvesterEntity_get_automatic_work(PyHarvesterEntityObject *s
 static int       PyHarvesterEntity_set_automatic_work(PyHarvesterEntityObject *self, PyObject *value, void *closure);
 static PyObject *PyHarvesterEntity_get_automatic_posts(PyHarvesterEntityObject *self, void *closure);
 static int       PyHarvesterEntity_set_automatic_posts(PyHarvesterEntityObject *self, PyObject *value, void *closure);
+static PyObject *PyHarvesterEntity_get_mobilized(PyHarvesterEntityObject *self, void *closure);
+static int       PyHarvesterEntity_set_mobilized(PyHarvesterEntityObject *self, PyObject *value, void *closure);
 static PyObject *PyHarvesterEntity_get_pinned_work(PyHarvesterEntityObject *self, void *closure);
 static PyObject *PyHarvesterEntity_get_player_managed(PyHarvesterEntityObject *self, void *closure);
 static PyObject *PyHarvesterEntity_get_order_hold(PyHarvesterEntityObject *self, void *closure);
@@ -1183,6 +1185,10 @@ static PyGetSetDef PyHarvesterEntity_getset[] = {
     (getter)PyHarvesterEntity_get_automatic_posts, (setter)PyHarvesterEntity_set_automatic_posts,
     "Whether the worker finding its own work takes posts in workshops. The player's orders send it to "
     "one either way.",
+    NULL},
+    {"mobilized",
+    (getter)PyHarvesterEntity_get_mobilized, (setter)PyHarvesterEntity_set_mobilized,
+    "Whether the worker is called up: it finds no work of its own and waits to be made into another unit.",
     NULL},
     {"home_district",
     (getter)PyHarvesterEntity_get_home_district, (setter)PyHarvesterEntity_set_home_district,
@@ -5744,6 +5750,28 @@ static int PyHarvesterEntity_set_automatic_posts(PyHarvesterEntityObject *self, 
         return -1;
     }
     G_Automation_SetAutomaticPosts(self->super.ent, PyObject_IsTrue(value));
+    return 0;
+}
+
+static PyObject *PyHarvesterEntity_get_mobilized(PyHarvesterEntityObject *self, void *closure)
+{
+    const struct script_view *view;
+    if(S_View_Read(&view) < 0)
+        return NULL;
+    if(view ? G_ScriptView_Mobilized(view, self->super.ent)
+            : G_Automation_GetMobilized(self->super.ent)) {
+        Py_RETURN_TRUE;
+    }
+    Py_RETURN_FALSE;
+}
+
+static int PyHarvesterEntity_set_mobilized(PyHarvesterEntityObject *self, PyObject *value, void *closure)
+{
+    if(G_FlagsGet(self->super.ent) & ENTITY_FLAG_ZOMBIE) {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot set attribute of zombie entity.");
+        return -1;
+    }
+    G_Automation_SetMobilized(self->super.ent, PyObject_IsTrue(value));
     return 0;
 }
 

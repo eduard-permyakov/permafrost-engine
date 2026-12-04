@@ -1551,6 +1551,11 @@ bool G_Automation_GetAutomaticWork(uint32_t uid);
 void G_Automation_SetAutomaticPosts(uint32_t uid, bool on);
 bool G_Automation_GetAutomaticPosts(uint32_t uid);
 
+/* A worker called up finds no work of its own and waits to be made into another unit
+ */
+void G_Automation_SetMobilized(uint32_t uid, bool on);
+bool G_Automation_GetMobilized(uint32_t uid);
+
 /* Keeps a worker left to itself to gathering one resource, or to building with BUILD_PIN; "" lets it choose 
  */
 void G_Automation_SetPinnedWork(uint32_t uid, const char *rname);
@@ -1795,6 +1800,7 @@ int         G_ScriptView_HomeDistrict(const struct script_view *view, uint32_t u
 bool        G_ScriptView_AutomaticWork(const struct script_view *view, uint32_t uid);
 bool        G_ScriptView_AutomaticTransport(const struct script_view *view, uint32_t uid);
 bool        G_ScriptView_PlayerManaged(const struct script_view *view, uint32_t uid);
+bool        G_ScriptView_Mobilized(const struct script_view *view, uint32_t uid);
 const char *G_ScriptView_PinnedWork(const struct script_view *view, uint32_t uid);
 uint32_t    G_ScriptView_PostWorkshop(const struct script_view *view, uint32_t uid);
 bool        G_ScriptView_IsIngredient(const struct script_view *view, uint32_t uid);

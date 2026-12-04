@@ -69,6 +69,7 @@ enum{
     VU_HAS_DUTY        = (1 << 6),
     VU_HAS_QUEUED      = (1 << 7),
     VU_HAS_JOB         = (1 << 8),
+    VU_MOBILIZED       = (1 << 9),
 };
 
 /* What a unit's or building's script attributes read, beyond its flags,
@@ -147,6 +148,8 @@ static struct view_unit unit_fill(uint32_t uid, int flags)
             ret.bits |= VU_AUTO_TRANSPORT;
         if(G_Automation_PlayerManaged(uid))
             ret.bits |= VU_PLAYER_MANAGED;
+        if(G_Automation_GetMobilized(uid))
+            ret.bits |= VU_MOBILIZED;
         if(G_Automation_IsIdle(uid))
             ret.bits |= VU_IDLE;
         if(G_Duty_Get(uid, &ret.duty))
@@ -391,6 +394,12 @@ bool G_ScriptView_AutomaticWork(const struct script_view *view, uint32_t uid)
 {
     const struct view_unit *vu = view_unit(view, uid);
     return vu && (vu->bits & VU_AUTO_WORK);
+}
+
+bool G_ScriptView_Mobilized(const struct script_view *view, uint32_t uid)
+{
+    const struct view_unit *vu = view_unit(view, uid);
+    return vu && (vu->bits & VU_MOBILIZED);
 }
 
 bool G_ScriptView_AutomaticTransport(const struct script_view *view, uint32_t uid)
