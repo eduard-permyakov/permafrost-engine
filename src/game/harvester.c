@@ -745,8 +745,12 @@ static int site_spare(uint32_t src, uint32_t dest, const char *rname)
 /* What a source can give the destination */
 static int source_spare(uint32_t src, uint32_t dest, const char *rname)
 {
-    if(building_site(dest))
+    if(!G_EntityExists(dest) || G_EntityIsZombie(dest) || !(G_FlagsGet(dest) & ENTITY_FLAG_STORAGE_SITE))
+        return G_StorageSite_Surplus(src, rname);
+    if(building_site(dest) || G_Automation_HubStockAwaited(dest, rname))
         return site_spare(src, dest, rname);
+    if(G_StorageSite_RunningDry(dest, rname))
+        return G_StorageSite_SurplusInNeed(src, rname);
     return G_StorageSite_Surplus(src, rname);
 }
 
@@ -790,8 +794,12 @@ static bool valid_storage_site_source(uint32_t curr, void *arg)
     /* What is kept back is not for building with */
     if(building_site(sarg->storage) && site_spare(curr, sarg->storage, sarg->rname) <= 0)
         return false;
+    /* A site whose district lays up its goods draws on its own district first */
+    if(building_site(sarg->storage) && G_District_Of(curr) != G_District_Of(sarg->storage)
+    && !G_Automation_SiteDrawsFar(sarg->storage, sarg->rname))
+        return false;
     /* Nor is what is kept, held or worked from for carrying off, whoever asks */
-    if(!building_site(sarg->storage) && G_StorageSite_Surplus(curr, sarg->rname) <= 0)
+    if(!building_site(sarg->storage) && source_spare(curr, sarg->storage, sarg->rname) <= 0)
         return false;
     /* Last, as it walks the ground about the store */
     if(!storage_site_reachable(sarg->ent, curr))

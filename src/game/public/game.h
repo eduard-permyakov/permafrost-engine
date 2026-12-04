@@ -1527,7 +1527,8 @@ void G_Automation_JoinCity(uint32_t uid, int district);
 enum duty_by G_Automation_ManagedBy(uint32_t uid);
 
 /* The realm's settings for how its automation goes about the work, by name:
- * carry_share, build_share, reach, breadth, man_workshops, pull_to_build, roam_far 
+ * carry_share, build_share, reach, breadth, man_workshops, pull_to_build, roam_far,
+ * rebalance_s, tenure_s, stock_band, cart_grace_s, cart_local_leash, site_far_after_s
  */
 bool G_Automation_SetOption(int faction, const char *name, float value);
 bool G_Automation_GetOption(int faction, const char *name, float *out);
@@ -1652,6 +1653,26 @@ void G_Automation_Balance(int faction, const char *rname, int *out_surplus, int 
 /* What the site's pool still asks for, net of what carriers bring it other than 'own_load' 
  */
 int  G_Automation_Shortfall(uint32_t site, const char *rname, int own_load);
+
+/* What the buildings a faction is raising still lack, loads on their way counted in, by
+ * the district they stand in and the good
+ */
+struct site_need{
+    int         district;
+    const char *rname;
+    int         amount;
+};
+size_t G_Automation_SiteNeeds(int faction, size_t maxout, struct site_need *out);
+
+/* Whether a building site may draw on other districts for the good: at once where its own
+ * district lays none up for it, else only once it has waited on its own for a while
+ */
+bool G_Automation_SiteDrawsFar(uint32_t site, const char *rname);
+
+/* Whether the store is a hub short of what it lays up for a building of its district:
+ * it is given what that building would be
+ */
+bool G_Automation_HubStockAwaited(uint32_t site, const char *rname);
 
 /* What the faction's Upkeep requests being served are still short of: not for building with 
  */

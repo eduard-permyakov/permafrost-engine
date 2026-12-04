@@ -376,6 +376,7 @@ static PyObject *PyPf_set_district_preview(PyObject *self, PyObject *args);
 static PyObject *PyPf_cluster_preview_join(PyObject *self, PyObject *args);
 static PyObject *PyPf_provision_counts(PyObject *self, PyObject *args);
 static PyObject *PyPf_provision_demand(PyObject *self, PyObject *args);
+static PyObject *PyPf_site_needs(PyObject *self, PyObject *args);
 static PyObject *PyPf_resource_balance(PyObject *self, PyObject *args);
 static PyObject *PyPf_clusters(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_good_weight(PyObject *self, PyObject *args);
@@ -1564,7 +1565,8 @@ static PyMethodDef pf_module_methods[] = {
     {"set_automation_option",
     (PyCFunction)PyPf_set_automation_option, METH_VARARGS,
     "Takes a faction ID, the name of a setting of how its automation goes about the work (carry_share, "
-    "build_share, reach, breadth, man_workshops, pull_to_build, roam_far) and its value, kept within bounds."},
+    "build_share, reach, breadth, man_workshops, pull_to_build, roam_far, rebalance_s, tenure_s, stock_band, "
+    "cart_grace_s, cart_local_leash, site_far_after_s) and its value, kept within bounds."},
 
     {"set_overlay_span",
     (PyCFunction)PyPf_set_overlay_span, METH_VARARGS,
@@ -1645,6 +1647,12 @@ static PyMethodDef pf_module_methods[] = {
     (PyCFunction)PyPf_provision_demand, METH_VARARGS,
     "Takes a faction ID and returns a dictionary of the rations per minute its units eat, keyed by the "
     "ID of the district they are in, 0 for those out of every district."},
+
+    {"site_needs",
+    (PyCFunction)PyPf_site_needs, METH_VARARGS,
+    "Takes a faction ID and returns a dictionary, keyed by district ID (0 for land out of every district), "
+    "of dictionaries of what the buildings being raised there still lack of each good, loads on their way "
+    "counted in."},
 
     {"cluster_preview_join",
     (PyCFunction)PyPf_cluster_preview_join, METH_VARARGS,
@@ -7246,6 +7254,47 @@ static PyObject *PyPf_provision_demand(PyObject *self, PyObject *args)
         }
     }
     return ret;
+}
+
+static PyObject *PyPf_site_needs(PyObject *self, PyObject *args)
+{
+    int faction;
+    if(!PyArg_ParseTuple(args, "i", &faction) || faction < 0 || faction >= MAX_FACTIONS) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a faction ID.");
+        return NULL;
+    }
+    struct site_need needs[512];
+    size_t n = G_Automation_SiteNeeds(faction, ARR_SIZE(needs), needs);
+
+    PyObject *ret = PyDict_New();
+    if(!ret)
+        return NULL;
+    for(int i = 0; i < n; i++) {
+        PyObject *key = PyInt_FromLong(needs[i].district);
+        if(!key)
+            goto fail;
+        PyObject *goods = PyDict_GetItem(ret, key);
+        if(!goods) {
+            goods = PyDict_New();
+            int status = goods ? PyDict_SetItem(ret, key, goods) : -1;
+            Py_XDECREF(goods);
+            if(status) {
+                Py_DECREF(key);
+                goto fail;
+            }
+        }
+        Py_DECREF(key);
+        PyObject *val = PyInt_FromLong(needs[i].amount);
+        int status = val ? PyDict_SetItemString(goods, needs[i].rname, val) : -1;
+        Py_XDECREF(val);
+        if(status)
+            goto fail;
+    }
+    return ret;
+
+fail:
+    Py_DECREF(ret);
+    return NULL;
 }
 
 static PyObject *PyPf_cluster_preview_join(PyObject *self, PyObject *args)

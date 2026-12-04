@@ -106,6 +106,16 @@
 #define MAX_PLAN_SOURCES             (32)
 /* A haul this long waits for a full load */
 #define FULL_LOAD_TRAVEL             (400.0f)
+/* How long after its carts were last wanted between districts a faction's
+ * hauls within one are still weighed against them, and how long a cart so
+ * wanted is kept from a haul within a district */
+/* A worker's hand load stands in for a cart's late one only when it comes this many times sooner */
+#define WORKER_LEAD                  (1.5f)
+#define MAX_SITE_WAITS               (64)
+/* A request met and asked again within this long has been asked all along: 60 s */
+#define POSTED_LINGER_TICKS          (1200)
+#define FAR_WORK_TICKS               (1200)
+#define FAR_HOLD_TICKS               (20)
 #define MAX_RESOURCES                (64)
 #define MAX_DEMANDS                  (256)
 #define MAX_WORK_SITES               (512)
@@ -214,6 +224,8 @@ struct automation_state{
     vec2_t            idle_dest;
     /* Finding its own work, it takes posts in workshops */
     bool              automatic_posts;
+    /* When a cart was last wanted for a haul between districts; not saved */
+    uint32_t          far_tick;
 };
 
 /* A site's want of one resource */
@@ -247,6 +259,10 @@ struct job_source{
 /* How long a request has been waiting, and why, if it has waited too long */
 struct pending{
     uint32_t            since_tick;
+    /* When it was first asked, which a load on its way does not move on */
+    uint32_t            posted_tick;
+    /* When it was last met, or 0 while it waits: asked again soon after, it is the same request still */
+    uint32_t            met_tick;
     enum request_status reason;
     bool                touched;
     int                 tier;
@@ -304,6 +320,15 @@ enum sched_option{
     OPT_TENURE_S,
     /* The share of a good's target its stock must stand above to count as stocked */
     OPT_STOCK_BAND,
+    /* How long a load from another district is left to the carts before a
+     * worker may take it, half as long for a store running dry */
+    OPT_CART_GRACE_S,
+    /* How far a cart of no district goes for a haul within one while there
+     * are hauls between districts */
+    OPT_CART_LOCAL_LEASH,
+    /* How long a building site whose district lays up its goods waits on
+     * its own district before it draws on the others */
+    OPT_SITE_FAR_AFTER_S,
     NUM_SCHED_OPTIONS
 };
 
@@ -377,6 +402,12 @@ struct fleet_cart{
     float    free_s;
     vec2_t   pos;
     bool     waiting;
+};
+
+enum site_wait{
+    SITE_WAIT_NONE,
+    SITE_WAIT_GOODS,
+    SITE_WAIT_BUILDERS,
 };
 
 struct cart_fleet{
@@ -532,9 +563,18 @@ static const struct sched_option_desc s_option_descs[NUM_SCHED_OPTIONS] = {
     [OPT_REBALANCE_S]   = {"rebalance_s",   5.0f,    1.0f,    30.0f},
     [OPT_TENURE_S]      = {"tenure_s",      60.0f,   0.0f,    300.0f},
     [OPT_STOCK_BAND]    = {"stock_band",    0.2f,    0.0f,    1.0f},
+    [OPT_CART_GRACE_S]  = {"cart_grace_s",  20.0f,   0.0f,    120.0f},
+    [OPT_CART_LOCAL_LEASH] = {"cart_local_leash", 400.0f, 0.0f, 3000.0f},
+    [OPT_SITE_FAR_AFTER_S] = {"site_far_after_s", 60.0f, 0.0f, 600.0f},
 };
 static float           s_options[MAX_FACTIONS][NUM_SCHED_OPTIONS];
 static struct cart_fleet s_fleets[MAX_FACTIONS];
+/* The goods that buildings going up lack, by district, each with the builders
+ * waiting for it, as of the last time the requests were collected */
+static struct site_need s_site_waits[MAX_SITE_WAITS];
+static size_t          s_nsite_waits;
+/* When each faction's carts were last wanted for a haul between districts, or 0 */
+static uint32_t        s_far_tick[MAX_FACTIONS];
 /* The lanes of the last judging pass and of the one being made */
 static struct carry_lane s_lanes[MAX_CARRY_LANES];
 static size_t            s_nlanes;
@@ -976,7 +1016,7 @@ static struct pending *pending_get(uint32_t site, const char *rname, bool create
 {
     uint64_t key = pending_key(site, rname);
     khiter_t k = kh_get(pending, s_pending, key);
-    if(k != kh_end(s_pending))
+    if(k != kh_end(s_pending) && (create || !kh_value(s_pending, k).met_tick))
         return &kh_value(s_pending, k);
     if(!create)
         return NULL;
@@ -986,6 +1026,7 @@ static struct pending *pending_get(uint32_t site, const char *rname, bool create
         return NULL;
     kh_value(s_pending, k) = (struct pending){
         .since_tick = s_tick,
+        .posted_tick = s_tick,
         .reason = REQUEST_OK,
         .touched = true
     };
@@ -1178,6 +1219,57 @@ static const char *asked_member(int faction, size_t nmembers, const char **membe
     return ret;
 }
 
+static void note_site_waits(const vec_entity_t *sites)
+{
+    s_nsite_waits = 0;
+    for(int i = 0; i < vec_size(sites); i++) {
+        uint32_t site = vec_AT(sites, i);
+        if(G_EntityIsZombie(site) || !G_StorageSite_GetUseAlt(site))
+            continue;
+        int district = G_District_Of(site);
+        int builders = G_StorageSite_Builders(site);
+        const char *names[MAX_RESOURCES];
+        size_t nnames = G_StorageSite_GetStorableResources(site, ARR_SIZE(names), names);
+        for(size_t j = 0; j < nnames && s_nsite_waits < MAX_SITE_WAITS; j++) {
+            if(G_StorageSite_Request(site, names[j]) - G_StorageSite_GetCurr(site, names[j])
+            - pool_en_route(site, names[j]) <= 0)
+                continue;
+            size_t k = 0;
+            while(k < s_nsite_waits && (s_site_waits[k].district != district || s_site_waits[k].rname != names[j])) {
+                k++;
+            }
+            if(k == s_nsite_waits) {
+                s_site_waits[s_nsite_waits++] = (struct site_need){district, names[j], 0};
+            }
+            s_site_waits[k].amount += builders;
+        }
+    }
+}
+
+/* What the store, if a hub that lays the good up, has a building of its
+ * district lacking: none, the good, or the good with builders waiting for it */
+static enum site_wait hub_stock_wait(uint32_t site, const char *rname)
+{
+    if(s_nsite_waits == 0 || !G_EntityExists(site) || G_EntityIsZombie(site) || !(G_FlagsGet(site) & ENTITY_FLAG_STORAGE_SITE)
+    || G_StorageSite_GetLaidUp(site, rname) <= 0)
+        return SITE_WAIT_NONE;
+    int district = G_District_Of(site);
+    if(!district || G_Cluster_Of(site) != district)
+        return SITE_WAIT_NONE;
+    for(size_t i = 0; i < s_nsite_waits; i++) {
+        if(s_site_waits[i].district == district && s_site_waits[i].rname == rname)
+            return s_site_waits[i].amount > 0 ? SITE_WAIT_BUILDERS : SITE_WAIT_GOODS;
+    }
+    return SITE_WAIT_NONE;
+}
+
+/* Whether the store is a hub short of what it lays up for a building of its
+ * district that builders wait at: it asks as the building would */
+static bool hub_stock_awaited(uint32_t site, const char *rname)
+{
+    return hub_stock_wait(site, rname) == SITE_WAIT_BUILDERS;
+}
+
 static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
 {
     for(khint_t k = kh_begin(s_pending); k != kh_end(s_pending); k++) {
@@ -1186,6 +1278,7 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
         }
     }
     memset(s_nupkeep, 0, sizeof(s_nupkeep));
+    note_site_waits(sites);
 
     for(int i = 0; i < vec_size(sites); i++) {
 
@@ -1236,6 +1329,9 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
                 }else if(drawing) {
                     tier = (curr < G_StorageSite_LowMark(site, rname)) ? TIER_STARVING : TIER_BUFFERING;
                     key = G_StorageSite_MinutesOfStock(site, rname);
+                }else if(hub_stock_awaited(site, rname)) {
+                    tier = TIER_STARVING;
+                    key = 0.0f;
                 }else{
                     tier = TIER_BUFFERING;
                     key = KEEP_MINUTES * curr / (float)want;
@@ -1253,6 +1349,11 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
             if(!pend)
                 continue;
             pend->touched = true;
+            if(pend->met_tick) {
+                pend->met_tick = 0;
+                pend->since_tick = s_tick;
+                pend->reason = REQUEST_OK;
+            }
             float waited_s = (s_tick - pend->since_tick) * TICK_MS / 1000.0f;
 
             /* What keeps people alive comes before all else, a Low request
@@ -1285,7 +1386,12 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
 
     /* Requests that are met are no longer waiting */
     for(khint_t k = kh_begin(s_pending); k != kh_end(s_pending); k++) {
-        if(kh_exist(s_pending, k) && !kh_value(s_pending, k).touched) {
+        if(!kh_exist(s_pending, k) || kh_value(s_pending, k).touched)
+            continue;
+        struct pending *pend = &kh_value(s_pending, k);
+        if(!pend->met_tick) {
+            pend->met_tick = s_tick ? s_tick : 1;
+        }else if(s_tick - pend->met_tick >= POSTED_LINGER_TICKS) {
             kh_del(pending, s_pending, k);
         }
     }
@@ -1339,8 +1445,13 @@ static bool takes_as_site(uint32_t site)
 
 static int source_surplus(uint32_t site, const char *rname, uint32_t dest)
 {
-    if(!takes_as_site(dest))
+    if(hub_stock_wait(dest, rname) != SITE_WAIT_NONE)
+        return G_StorageSite_SurplusForSite(site, rname, dest) - G_Automation_UpkeepShort(G_GetFactionID(site), rname);
+    if(!takes_as_site(dest)) {
+        if(G_StorageSite_RunningDry(dest, rname))
+            return G_StorageSite_SurplusInNeed(site, rname);
         return G_StorageSite_Surplus(site, rname);
+    }
     int short_of = G_Automation_UpkeepShort(G_GetFactionID(site), rname);
     if(G_StorageSite_GetUseAlt(dest))
         return G_StorageSite_SurplusForSite(site, rname, dest) - short_of;
@@ -1559,7 +1670,7 @@ static bool cart_can_serve(const struct fleet_cart *cart, const struct job_reque
  * being drawn from, and never for one only laying up stock */
 static float need_by_s(const struct job_request *req, int held)
 {
-    if(G_StorageSite_GetUseAlt(req->site))
+    if(G_StorageSite_GetUseAlt(req->site) || hub_stock_awaited(req->site, req->rname))
         return 0.0f;
     float per_min = G_StorageSite_GetDraw(req->site, req->rname);
     if(per_min <= 0.0f)
@@ -1567,11 +1678,117 @@ static float need_by_s(const struct job_request *req, int held)
     return held * 60.0f / per_min;
 }
 
+/* The cart has a load between districts it would be given: it is kept from the
+ * hauls within one for a while */
+static void note_far_haul(uint32_t cart)
+{
+    struct automation_state *astate = astate_get(cart);
+    if(astate) {
+        astate->far_tick = s_tick;
+    }
+    int faction = G_GetFactionID(cart);
+    if(faction >= 0 && faction < MAX_FACTIONS) {
+        s_far_tick[faction] = s_tick;
+    }
+}
+
+/* Whether a cart of no district may take a haul within one: any, while its
+ * faction has none between districts; else one near it and worth a cart, and
+ * only with no haul between districts for it to take */
+static bool cart_spared_for_local(const struct automation_state *cstate, int faction, float travel,
+                                  int load, int max_carry)
+{
+    if(!s_far_tick[faction] || s_tick - s_far_tick[faction] >= FAR_WORK_TICKS)
+        return true;
+    if(cstate && cstate->far_tick && s_tick - cstate->far_tick < FAR_HOLD_TICKS)
+        return false;
+    if(travel > option(faction, OPT_CART_LOCAL_LEASH))
+        return false;
+    return load >= (max_carry + 1) / 2;
+}
+
+/* Whether a building site may draw on other districts: at once where its own
+ * lays nothing up for it, else only after waiting on its own for a while */
+static bool site_draws_far(uint32_t site, const char *rname)
+{
+    int district = G_District_Of(site);
+    if(!district)
+        return true;
+    /* With no carts to bring it to the hub by the load, staging it there only adds a carry */
+    int faction = G_GetFactionID(site);
+    if(faction >= 0 && faction < MAX_FACTIONS && s_fleets[faction].ncarts == 0)
+        return true;
+    uint32_t hub = G_Cluster_Anchor(district);
+    if(hub == NULL_UID || !G_EntityExists(hub) || !(G_FlagsGet(hub) & ENTITY_FLAG_STORAGE_SITE))
+        return true;
+    if(G_StorageSite_GetLaidUp(hub, rname) <= 0)
+        return true;
+    struct pending *pend = pending_get(pool_representative(site), rname, false);
+    if(!pend)
+        return false;
+    float waited_s = (s_tick - pend->since_tick) * TICK_MS / 1000.0f;
+    return waited_s >= option(G_GetFactionID(site), OPT_SITE_FAR_AFTER_S);
+}
+
+size_t G_Automation_SiteNeeds(int faction, size_t maxout, struct site_need *out)
+{
+    vec_entity_t sites;
+    vec_entity_init(&sites);
+    G_StorageSite_GetAll(&sites);
+
+    size_t ret = 0;
+    for(int i = 0; i < vec_size(&sites); i++) {
+        uint32_t site = vec_AT(&sites, i);
+        if(G_EntityIsZombie(site) || G_GetFactionID(site) != faction || !G_StorageSite_GetUseAlt(site))
+            continue;
+        int district = G_District_Of(site);
+        const char *names[MAX_RESOURCES];
+        size_t nnames = G_StorageSite_GetStorableResources(site, ARR_SIZE(names), names);
+        for(size_t j = 0; j < nnames; j++) {
+            int lacks = G_StorageSite_Request(site, names[j]) - G_StorageSite_GetCurr(site, names[j])
+                      - G_Harvester_EnRoute(site, names[j]);
+            if(lacks <= 0)
+                continue;
+            size_t k = 0;
+            while(k < ret && (out[k].district != district || out[k].rname != names[j])) {
+                k++;
+            }
+            if(k == ret) {
+                if(ret == maxout)
+                    continue;
+                out[ret++] = (struct site_need){district, names[j], 0};
+            }
+            out[k].amount += lacks;
+        }
+    }
+    vec_entity_destroy(&sites);
+    return ret;
+}
+
+bool G_Automation_HubStockAwaited(uint32_t site, const char *rname)
+{
+    return hub_stock_wait(site, rname) != SITE_WAIT_NONE;
+}
+
+bool G_Automation_SiteDrawsFar(uint32_t site, const char *rname)
+{
+    return site_draws_far(site, rname);
+}
+
+static void drop_far_sources(vec_source_t *sources, int district)
+{
+    for(int i = vec_size(sources) - 1; i >= 0; i--) {
+        if(G_District_Of(vec_AT(sources, i).site) != district) {
+            vec_source_del(sources, i);
+        }
+    }
+}
+
 /* Lays what the request wants from other districts, as far as they can spare
  * it, on the carts: each load, nearest source first, goes to the cart that
  * can deliver it soonest, and that cart is then taken up until it has */
 static void plan_carts(struct cart_fleet *fleet, const struct job_request *req, const vec_source_t *sources,
-                       int dest_district, struct carry_plan *out)
+                       int dest_district, float waited_s, struct carry_plan *out)
 {
     out->valid = true;
     out->nloads = 0;
@@ -1638,7 +1855,12 @@ static void plan_carts(struct cart_fleet *fleet, const struct job_request *req, 
         }
 
         struct fleet_cart *cart = &fleet->carts[best];
-        int amount = MIN(left, MIN(spare[source], G_Harvester_GetMaxCarry(cart->uid, req->rname)));
+        int max_carry = G_Harvester_GetMaxCarry(cart->uid, req->rname);
+        int amount = MIN(left, MIN(spare[source], max_carry));
+        float travel = distance(cart->pos, spos) + distance(spos, dest_pos);
+        if(spare[source] >= min_load_for(travel, max_carry, left, waited_s)) {
+            note_far_haul(cart->uid);
+        }
         out->loads[out->nloads++] = (struct plan_load){
             .cart = best,
             .src_district = src_district,
@@ -1671,7 +1893,7 @@ static int plan_late_load(const struct carry_plan *plan, float eta)
 {
     for(int i = plan->nloads - 1; i >= 0; i--) {
         const struct plan_load *load = &plan->loads[i];
-        if(load->late && !load->now && eta < load->eta)
+        if(load->late && !load->now && eta * WORKER_LEAD < load->eta)
             return i;
     }
     return -1;
@@ -1891,10 +2113,19 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
         vec_source_reset(&sources);
         collect_sources(&sources, &sites, req->rname, faction, req->site);
 
+        int dest_district = G_District_Of(req->site);
+        struct pending *req_pend = pending_get(req->site, req->rname, false);
+        float waited_s = req_pend ? (s_tick - req_pend->since_tick) * TICK_MS / 1000.0f : 0.0f;
+        float posted_s = req_pend ? (s_tick - req_pend->posted_tick) * TICK_MS / 1000.0f : 0.0f;
+        float grace_s = option(faction, OPT_CART_GRACE_S) * ((req->tier <= TIER_STARVING) ? 0.5f : 1.0f);
+        if(G_StorageSite_GetUseAlt(req->site) && !site_draws_far(req->site, req->rname)) {
+            drop_far_sources(&sources, dest_district);
+        }
+
         struct cart_fleet *fleet = &s_fleets[faction];
         struct carry_plan plan = {0};
         if(req->tier < TIER_TOPPING) {
-            plan_carts(fleet, req, &sources, G_District_Of(req->site), &plan);
+            plan_carts(fleet, req, &sources, dest_district, waited_s, &plan);
         }
 
         bool any_idle = false;
@@ -1902,9 +2133,6 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
         bool any_reachable = false;
         bool any_district_bar = false;
         bool any_small = false;
-        int dest_district = G_District_Of(req->site);
-        struct pending *req_pend = pending_get(req->site, req->rname, false);
-        float waited_s = req_pend ? (s_tick - req_pend->since_tick) * TICK_MS / 1000.0f : 0.0f;
 
         while(req->shortfall > 0 && vec_size(carriers) > 0 && njobs < MAX_JOBS_PER_PASS) {
 
@@ -1946,17 +2174,28 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
                         any_small = any_small || src->surplus > 0;
                         continue;
                     }
-                    if(home && G_District_Of(src->site) != home) {
+                    int src_district = G_District_Of(src->site);
+                    /* A cart on District duty keeps to its district; a worker of one
+                     * brings in from the others what the carts do not */
+                    if(home && src_district != home && !(flags & ENTITY_FLAG_BUILDER)) {
                         any_district_bar = true;
                         continue;
                     }
-                    int src_district = G_District_Of(src->site);
+                    if(!home && !(flags & ENTITY_FLAG_BUILDER) && src_district == dest_district
+                    && !cart_spared_for_local(cstate, faction, travel, MIN(req->shortfall, src->surplus), max_carry)) {
+                        any_small = true;
+                        continue;
+                    }
                     bool planned = false;
                     float worker_eta = INFINITY;
                     if((flags & ENTITY_FLAG_BUILDER) && src_district != dest_district) {
                         enum carry_out_mode mode = G_Automation_GetCarryOutMode(src_district);
                         if(mode == CARRY_OUT_OFF) {
                             any_district_bar = true;
+                            continue;
+                        }
+                        if(mode == CARRY_OUT_AUTO && fleet->ncarts > 0 && posted_s < grace_s) {
+                            any_small = true;
                             continue;
                         }
                         float speed = 0.0f;
