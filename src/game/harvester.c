@@ -221,6 +221,8 @@ struct hstate{
     /* The replenishable resource it gathered out, which it fetches for and
      * waits by until the resource is replenished */
     uint32_t    sowing;
+    /* The resource with a limit to its gatherers that it holds a place at */
+    uint32_t    place;
 };
 
 struct searcharg{
@@ -292,6 +294,7 @@ static inline khint_t reach_key_hash(struct reach_key key)
 
 KHASH_INIT(reach, struct reach_key, struct reach_memo, 1, reach_key_hash, reach_key_equal)
 KHASH_MAP_INIT_INT(enroute, vec_entity_t)
+KHASH_MAP_INIT_INT(places, int)
 
 static void on_motion_begin_harvest(void *user, void *event);
 static void on_motion_begin_travel(void *user, void *event);
@@ -324,6 +327,9 @@ static float reach_after(uint32_t uid, uint32_t site, int fails);
 static float distance_to(uint32_t uid, uint32_t site);
 static void note_short_arrival(uint32_t uid, struct hstate *hs, uint32_t site);
 static void wait_to_sow(uint32_t uid, struct hstate *hs);
+static bool place_holds(uint32_t uid, const struct hstate *hs);
+static void take_place(struct hstate *hs, uint32_t resource);
+static bool resource_full(uint32_t resource, uint32_t uid);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -346,6 +352,10 @@ static khash_t(enroute) *s_pickups;
 static const struct map *s_map;
 /* The 20 Hz ticks so far, to spread the reach checks over */
 static uint32_t          s_tick;
+/* The places held at each resource with a limit to its gatherers, counted
+ * afresh in a tick they are asked for and after any is taken */
+static khash_t(places)  *s_places;
+static uint32_t          s_places_tick = UINT32_MAX;
 
 static bool              s_gather_on_lclick = false;
 static bool              s_pick_up_on_lclick = false;
@@ -481,6 +491,7 @@ static bool hstate_init(struct hstate *hs)
     hs->nfailed = 0;
     hs->gather_for = NULL_UID;
     hs->sowing = NULL_UID;
+    hs->place = NULL_UID;
     return true;
 }
 
@@ -1147,6 +1158,9 @@ static bool gathering_by_order(uint32_t uid)
 /* How many gatherers stand about a node at once: its rim in worker widths */
 static int node_capacity(uint32_t node, float worker_radius)
 {
+    int limit = G_Resource_GetMaxGatherers(node);
+    if(limit)
+        return limit;
     float rim;
     if(G_FlagsGet(node) & ENTITY_FLAG_BUILDING) {
         struct obb obb;
@@ -1158,8 +1172,60 @@ static int node_capacity(uint32_t node, float worker_radius)
     return MAX(1, (int)(rim / (2.0f * worker_radius + NODE_GAP)));
 }
 
+/* Whether the place the gatherer took still is its: the resource stands and
+ * gathering its good is the gatherer's duty yet */
+static bool place_holds(uint32_t uid, const struct hstate *hs)
+{
+    if(hs->place == NULL_UID || !G_EntityExists(hs->place) || G_EntityIsZombie(hs->place) || G_EntityIsZombie(uid))
+        return false;
+    if(!(G_FlagsGet(hs->place) & ENTITY_FLAG_RESOURCE) || !G_Resource_GetMaxGatherers(hs->place))
+        return false;
+    struct duty duty;
+    return G_Duty_Get(uid, &duty) && duty.kind == DUTY_GATHER && !strcmp(duty.good, G_Resource_GetName(hs->place));
+}
+
+static void take_place(struct hstate *hs, uint32_t resource)
+{
+    uint32_t place = G_Resource_GetMaxGatherers(resource) ? resource : NULL_UID;
+    if(hs->place != place) {
+        hs->place = place;
+        s_places_tick = UINT32_MAX;
+    }
+}
+
+static bool resource_full(uint32_t resource, uint32_t uid)
+{
+    int limit = G_Resource_GetMaxGatherers(resource);
+    return limit && G_Harvester_PlacesHeld(resource, uid) >= limit;
+}
+
+/* The nearest node of the good about a full one that has a place left */
+static uint32_t node_with_room_near(uint32_t uid, uint32_t full)
+{
+    uint32_t nodes[256];
+    vec2_t at = G_Pos_GetXZ(full);
+    size_t nnodes = G_Harvester_ResourcesNear(uid, at, G_Resource_GetName(full), ORDER_RADIUS, ARR_SIZE(nodes), nodes);
+    uint32_t ret = NULL_UID;
+    float least = INFINITY;
+
+    for(int i = 0; i < nnodes; i++) {
+        if(nodes[i] == full || resource_full(nodes[i], uid))
+            continue;
+        vec2_t node_pos = G_Pos_GetXZ(nodes[i]), delta;
+        PFM_Vec2_Sub(&node_pos, &at, &delta);
+        float len = PFM_Vec2_Len(&delta);
+        if(len < least && G_Harvester_ResourceReachable(uid, nodes[i])) {
+            least = len;
+            ret = nodes[i];
+        }
+    }
+    return ret;
+}
+
 static int gatherers_aimed_at(uint32_t node, uint32_t exclude)
 {
+    if(G_Resource_GetMaxGatherers(node))
+        return G_Harvester_PlacesHeld(node, exclude);
     int ret = 0;
     uint32_t uid;
     struct hstate *hs;
@@ -3221,6 +3287,11 @@ void G_Harvester_Shutdown(void)
     kh_destroy(enroute, s_pickups);
     kh_destroy(reach, s_reach_memo);
     kh_destroy(state, s_entity_state_table);
+    if(s_places) {
+        kh_destroy(places, s_places);
+        s_places = NULL;
+    }
+    s_places_tick = UINT32_MAX;
     mpa_buff_destroy(&s_mpool);
 }
 
@@ -3601,6 +3672,14 @@ static bool gather_order(uint32_t harvester, uint32_t resource)
     if(G_Resource_GetDormant(resource))
         return false;
 
+    /* A resource with every place taken sends the gatherer on to the nearest with one left */
+    if(resource_full(resource, harvester)) {
+        resource = node_with_room_near(harvester, resource);
+        if(resource == NULL_UID)
+            return false;
+        resource_flags = G_FlagsGet(resource);
+    }
+
     const char *rname = G_Resource_GetName(resource);
     hs->sowing = NULL_UID;
     if(!(s_for_site && G_Duty_Kind(harvester) == DUTY_BUILD)) {
@@ -3626,6 +3705,7 @@ static bool gather_order(uint32_t harvester, uint32_t resource)
 
     hs->state = STATE_HARVESTING_SEEK_RESOURCE;
     hs->res_uid = resource;
+    take_place(hs, resource);
     hs->res_last_pos = G_Pos_GetXZ(resource);
     hs->order_pos = hs->res_last_pos;
     hs->nfailed = 0;
@@ -3962,6 +4042,39 @@ const char *G_Harvester_QueuedGather(uint32_t uid)
     if(!G_EntityExists(resource) || G_EntityIsZombie(resource))
         return NULL;
     return G_Resource_GetName(resource);
+}
+
+int G_Harvester_PlacesHeld(uint32_t resource, uint32_t exclude)
+{
+    if(!s_places) {
+        s_places = kh_init(places);
+    }
+    if(s_places && s_places_tick != s_tick) {
+        kh_clear(places, s_places);
+        uint32_t uid;
+        struct hstate *hs;
+        kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
+            if(!place_holds(uid, hs))
+                continue;
+            int status;
+            khiter_t k = kh_put(places, s_places, hs->place, &status);
+            if(status == -1)
+                continue;
+            kh_value(s_places, k) = (status == 0) ? kh_value(s_places, k) + 1 : 1;
+        });
+        s_places_tick = s_tick;
+    }
+    if(!s_places)
+        return 0;
+    khiter_t k = kh_get(places, s_places, resource);
+    int ret = (k == kh_end(s_places)) ? 0 : kh_value(s_places, k);
+    return ret - (int)(exclude != NULL_UID && G_Harvester_Place(exclude) == resource);
+}
+
+uint32_t G_Harvester_Place(uint32_t harvester)
+{
+    struct hstate *hs = hstate_get(harvester);
+    return (hs && place_holds(harvester, hs)) ? hs->place : NULL_UID;
 }
 
 int G_Harvester_BoundFor(uint32_t dest, const char *rname)
@@ -4550,6 +4663,12 @@ bool G_Harvester_SaveState(struct SDL_RWops *stream)
             .val.as_int = curr.sowing
         };
         CHK_TRUE_RET(Attr_Write(stream, &sowing, "sowing"));
+
+        struct attr place = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = curr.place
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &place, "place"));
         Sched_TryYield();
     });
     return true;
@@ -4793,6 +4912,12 @@ bool G_Harvester_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
             CHK_TRUE_RET(attr.type == TYPE_INT);
             hs->sowing = attr.val.as_int;
+        }
+        hs->place = NULL_UID;
+        if(Attr_NextKeyIs(stream, "place")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            hs->place = attr.val.as_int;
         }
         Sched_TryYield();
     };

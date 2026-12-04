@@ -518,6 +518,8 @@ static bool eaten_first(const char *rname);
 static bool backing_up(int faction, const char *rname, const vec_entity_t *sites);
 static const char *asked_member(int faction, size_t nmembers, const char **members, const vec_entity_t *sites);
 static int gatherers_wanted(int surplus, int shortfall, int target, int for_rate);
+static bool place_left(int faction, const char *rname);
+
 static int gatherers_for_rate(int faction, const char *rname);
 static struct good_priority *priority_get(int faction, int district, const char *rname, bool create);
 static float good_weight(int faction, int district, const char *rname);
@@ -2698,6 +2700,37 @@ static int gatherers_wanted(int surplus, int shortfall, int target, int for_rate
     return for_rate + 1 + short_by / GOOD_PER_GATHERER;
 }
 
+static bool holds_place_of(uint32_t uid, const char *rname)
+{
+    uint32_t own = G_Harvester_Place(uid);
+    return own != NULL_UID && !strcmp(G_Resource_GetName(own), rname);
+}
+
+/* Whether a gatherer more could find a place at any resource of the good:
+ * with every field's places taken, nobody looks the land over for one. Read
+ * once a tick for each good. */
+static bool place_left(int faction, const char *rname)
+{
+    static struct{
+        char     rname[PINNED_LEN];
+        int      faction;
+        uint32_t tick;
+        bool     left;
+    }s_memo[16];
+    static int s_next;
+
+    for(int i = 0; i < ARR_SIZE(s_memo); i++) {
+        if(s_memo[i].tick == s_tick && s_memo[i].faction == faction && !strcmp(s_memo[i].rname, rname))
+            return s_memo[i].left;
+    }
+    int idx = s_next++ % ARR_SIZE(s_memo);
+    pf_strlcpy(s_memo[idx].rname, rname, sizeof(s_memo[idx].rname));
+    s_memo[idx].faction = faction;
+    s_memo[idx].tick = s_tick;
+    s_memo[idx].left = (G_Resource_FreePlaces(rname, faction) != 0);
+    return s_memo[idx].left;
+}
+
 /* What one of the faction's gatherers brings in of the good a minute, walks
  * to and from the store included */
 static float gatherer_rate(const struct good_priority *realm)
@@ -2938,6 +2971,9 @@ static int aimed_near(const struct work_snapshot *snap, vec2_t at)
 /* How many gatherers stand about a node at once: its rim in worker widths */
 static int node_capacity(uint32_t node, float worker_radius)
 {
+    int limit = G_Resource_GetMaxGatherers(node);
+    if(limit)
+        return limit;
     float rim;
     if(G_FlagsGet(node) & ENTITY_FLAG_BUILDING) {
         struct obb obb;
@@ -3042,7 +3078,9 @@ static uint32_t best_resource_within(uint32_t uid, vec2_t origin, const char *rn
             scores[i] = INFINITY;
             continue;
         }
-        int aimed = aimed_at(snap, nodes[i]);
+        /* A resource with only so many places counts those holding one, away with a load or at a meal too */
+        int aimed = G_Resource_GetMaxGatherers(nodes[i]) ? G_Harvester_PlacesHeld(nodes[i], uid)
+                                                         : aimed_at(snap, nodes[i]);
         if(aimed >= node_capacity(nodes[i], worker_radius)) {
             scores[i] = INFINITY;
             crowded = true;
@@ -3084,6 +3122,12 @@ static uint32_t best_resource_within(uint32_t uid, vec2_t origin, const char *rn
 static uint32_t best_resource(uint32_t uid, vec2_t origin, const char *rname, float radius,
                               bool roams, int home, struct work_snapshot *snap)
 {
+    /* The place the worker holds, while there is something to gather there */
+    uint32_t own = G_Harvester_Place(uid);
+    if(own != NULL_UID && !strcmp(G_Resource_GetName(own), rname) && G_Resource_GetAmount(own) > 0
+    && !G_Resource_GetDormant(own) && (!home || in_home_territory(G_GetFactionID(uid), home, own)))
+        return own;
+
     float ring = MIN(radius, NODE_RING_FIRST);
     while(true) {
         float score = INFINITY;
@@ -3562,6 +3606,8 @@ static float member_cost(uint32_t uid, const struct automation_state *astate, co
     struct good_demand *raw = good_demand_get(snap, faction, rname);
     if(!raw || raw->stocked)
         return INFINITY;
+    if(!place_left(faction, rname) && !holds_place_of(uid, rname))
+        return INFINITY;
     uint32_t node = gather_node(uid, astate, rname, snap);
     if(node == NULL_UID)
         return INFINITY;
@@ -3755,6 +3801,12 @@ static bool try_assign_work(uint32_t uid, struct automation_state *astate, bool 
         nodes[i] = NULL_UID;
         searched[i] = false;
         goods[i] = candidates[i];
+        if(!pinned && !class_named(candidates[i]) && !place_left(faction, candidates[i])
+        && !holds_place_of(uid, candidates[i])) {
+            scores[i] = -1.0f;
+            why[i] = "crowded";
+            continue;
+        }
         if(roams && demands[i] && demands[i]->workers < (int)ceilf(demands[i]->wanted * MAX(weight, 1.0f))) {
             nodes[i] = node_for(uid, astate, candidates[i], snap, &goods[i]);
             searched[i] = true;

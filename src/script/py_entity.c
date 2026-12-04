@@ -947,6 +947,9 @@ static PyObject *PyResourceEntity_get_dormant(PyResourceEntityObject *self, void
 static int       PyResourceEntity_set_dormant(PyResourceEntityObject *self, PyObject *value, void *closure);
 static PyObject *PyResourceEntity_get_hunt_hits(PyResourceEntityObject *self, void *closure);
 static int       PyResourceEntity_set_hunt_hits(PyResourceEntityObject *self, PyObject *value, void *closure);
+static PyObject *PyResourceEntity_get_max_gatherers(PyResourceEntityObject *self, void *closure);
+static int       PyResourceEntity_set_max_gatherers(PyResourceEntityObject *self, PyObject *value, void *closure);
+static PyObject *PyResourceEntity_get_gatherers(PyResourceEntityObject *self, void *closure);
 static PyObject *PyResourceEntity_get_restored_amount(PyResourceEntityObject *self, void *closure);
 static int       PyResourceEntity_set_restored_amount(PyResourceEntityObject *self, PyObject *value, void *closure);
 static PyObject *PyResourceEntity_get_replenish_amount(PyResourceEntityObject *self, PyObject *args);
@@ -1001,6 +1004,15 @@ static PyGetSetDef PyResourceEntity_getset[] = {
     (getter)PyResourceEntity_get_hunt_hits, (setter)PyResourceEntity_set_hunt_hits,
     "The number of arrows a harvester must still land, shooting from range, before it can work the "
     "resource (game to be hunted). Each fires EVENT_HUNT_HIT on the resource, with the hunter as the arg.",
+    NULL},
+    {"max_gatherers",
+    (getter)PyResourceEntity_get_max_gatherers, (setter)PyResourceEntity_set_max_gatherers,
+    "How many gatherers may work the resource at once, 0 for no limit of its own. One who works a resource "
+    "with a limit holds a place at it through his loads to the store and his meals, until he is given other work.",
+    NULL},
+    {"gatherers",
+    (getter)PyResourceEntity_get_gatherers, NULL,
+    "The number of gatherers holding a place at the resource, which has 'max_gatherers' of them (readonly).",
     NULL},
     {"restored_amount",
     (getter)PyResourceEntity_get_restored_amount, (setter)PyResourceEntity_set_restored_amount,
@@ -5252,6 +5264,38 @@ static PyObject *PyResourceEntity_get_hunt_hits(PyResourceEntityObject *self, vo
         return NULL;
     }
     return PyInt_FromLong(G_Resource_GetHuntHits(self->super.ent));
+}
+
+static PyObject *PyResourceEntity_get_max_gatherers(PyResourceEntityObject *self, void *closure)
+{
+    if(G_FlagsGet(self->super.ent) & ENTITY_FLAG_ZOMBIE) {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
+        return NULL;
+    }
+    return PyInt_FromLong(G_Resource_GetMaxGatherers(self->super.ent));
+}
+
+static int PyResourceEntity_set_max_gatherers(PyResourceEntityObject *self, PyObject *value, void *closure)
+{
+    if(G_FlagsGet(self->super.ent) & ENTITY_FLAG_ZOMBIE) {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot set attribute of zombie entity.");
+        return -1;
+    }
+    if(!PyInt_Check(value)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be an integer.");
+        return -1;
+    }
+    G_Resource_SetMaxGatherers(self->super.ent, PyInt_AS_LONG(value));
+    return 0;
+}
+
+static PyObject *PyResourceEntity_get_gatherers(PyResourceEntityObject *self, void *closure)
+{
+    if(G_FlagsGet(self->super.ent) & ENTITY_FLAG_ZOMBIE) {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
+        return NULL;
+    }
+    return PyInt_FromLong(G_Harvester_PlacesHeld(self->super.ent, NULL_UID));
 }
 
 static int PyResourceEntity_set_hunt_hits(PyResourceEntityObject *self, PyObject *value, void *closure)

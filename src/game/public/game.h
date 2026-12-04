@@ -881,6 +881,17 @@ float       G_Resource_DropDistance(uint32_t uid, int faction);
 void        G_Resource_SetDormant(uint32_t uid, bool set);
 int         G_Resource_GetHuntHits(uint32_t uid);
 void        G_Resource_SetHuntHits(uint32_t uid, int hits);
+
+/* How many gatherers may work the resource at once, 0 for no limit of its
+ * own. One who works a resource with a limit holds a place at it for as long
+ * as gathering its good is his duty: through his loads to the store and his
+ * meals, until he is given other work or takes a place elsewhere. 
+ */
+int         G_Resource_GetMaxGatherers(uint32_t uid);
+void        G_Resource_SetMaxGatherers(uint32_t uid, int max);
+/* The places left for gatherers at the faction's and nobody's resources of
+ * the good, or -1 if one of them takes any number */
+int         G_Resource_FreePlaces(const char *rname, int faction);
 bool        G_Resource_SetReplenishAmount(uint32_t uid, const char *rname, int amount);
 int         G_Resource_GetReplenishAmount(uint32_t uid, const char *rname);
 int         G_Resource_GetRestoredAmount(uint32_t uid);
@@ -951,6 +962,14 @@ const char *G_Harvester_QueuedGather(uint32_t uid);
 /* How many units are fetching, gathering or bringing 'rname' for 'dest' 
  */
 int   G_Harvester_BoundFor(uint32_t dest, const char *rname);
+
+/* The gatherers holding a place at a resource with a limit to them, 'exclude' not counted 
+ */
+int   G_Harvester_PlacesHeld(uint32_t resource, uint32_t exclude);
+
+/* The resource with a limit to its gatherers that the harvester holds a place at, or NULL_UID 
+ */
+uint32_t G_Harvester_Place(uint32_t harvester);
 
 /* How much of 'rname' carriers on their way to 'src' are to take from it 
  */

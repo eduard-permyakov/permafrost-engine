@@ -101,6 +101,8 @@ struct rstate{
     bool        dormant;
     /* Hits a hunter's arrows must still land before it can be worked */
     int         hunt_hits;
+    /* How many gatherers may work it at once, 0 for as many as find room about it */
+    int         max_gatherers;
     kh_int_t   *replenish_resources;
     bool        is_storage_site;
     bool        ss_do_not_take_land;
@@ -245,6 +247,7 @@ bool G_Resource_AddEntity(uint32_t uid)
         .instant = false,
         .dormant = false,
         .hunt_hits = 0,
+        .max_gatherers = 0,
         .replenish_resources = kh_init(int),
         .is_storage_site = false,
         .ss_do_not_take_land = false,
@@ -385,6 +388,42 @@ void G_Resource_SetHuntHits(uint32_t uid, int hits)
     struct rstate *rs = rstate_get(uid);
     assert(rs);
     rs->hunt_hits = (hits > 0) ? hits : 0;
+}
+
+int G_Resource_GetMaxGatherers(uint32_t uid)
+{
+    struct rstate *rs = rstate_get(uid);
+    return rs ? rs->max_gatherers : 0;
+}
+
+int G_Resource_FreePlaces(const char *rname, int faction)
+{
+    int ret = 0;
+    uint32_t uid;
+    struct rstate rs;
+    kh_foreach(s_entity_state_table, uid, rs, {
+        if(strcmp(rs.name, rname))
+            continue;
+        uint32_t flags = G_FlagsGet(uid);
+        if((flags & ENTITY_FLAG_ZOMBIE) || rs.dormant)
+            continue;
+        if((flags & ENTITY_FLAG_BUILDING) && !G_Building_IsCompleted(uid))
+            continue;
+        int owner = G_GetFactionID(uid);
+        if(owner != 0 && owner != faction)
+            continue;
+        if(rs.max_gatherers == 0)
+            return -1;
+        ret += MAX(rs.max_gatherers - G_Harvester_PlacesHeld(uid, NULL_UID), 0);
+    });
+    return ret;
+}
+
+void G_Resource_SetMaxGatherers(uint32_t uid, int max)
+{
+    struct rstate *rs = rstate_get(uid);
+    assert(rs);
+    rs->max_gatherers = (max > 0) ? max : 0;
 }
 
 bool G_Resource_SetReplenishAmount(uint32_t uid, const char *rname, int amount)
@@ -742,6 +781,12 @@ bool G_Resource_SaveState(struct SDL_RWops *stream)
         };
         CHK_TRUE_RET(Attr_Write(stream, &hunt_hits, "hunt_hits"));
 
+        struct attr max_gatherers = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = curr.max_gatherers
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &max_gatherers, "max_gatherers"));
+
         Sched_TryYield();
     });
 
@@ -880,6 +925,12 @@ bool G_Resource_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
             CHK_TRUE_RET(attr.type == TYPE_INT);
             rstate->hunt_hits = attr.val.as_int;
+        }
+
+        if(Attr_NextKeyIs(stream, "max_gatherers")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            rstate->max_gatherers = attr.val.as_int;
         }
 
         Sched_TryYield();
