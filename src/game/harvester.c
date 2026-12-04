@@ -312,6 +312,8 @@ static void on_harvest_anim_finished(void *user, void *event);
 static void on_harvest_anim_finished_source(void *user, void *event);
 static void on_20hz_tick(void *user, void *event);
 static int  home_bound(uint32_t uid);
+static bool join_sowing(uint32_t uid, const char *rname);
+static void wait_to_sow(uint32_t uid, struct hstate *hs);
 static bool hunted(uint32_t res);
 static bool in_hunt_range(uint32_t uid, uint32_t res);
 static bool aimed_at_game(uint32_t uid, uint32_t res, float min_cos);
@@ -1306,7 +1308,7 @@ static void entity_try_gather_nearest(uint32_t uid, const char *rname)
         uint32_t newtarget = ordered_node(uid, rname, NULL_UID);
         if(newtarget != NULL_UID) {
             regather(uid, newtarget);
-        }else{
+        }else if(!join_sowing(uid, rname)) {
             entity_try_drop_off(uid);
         }
         return;
@@ -1316,9 +1318,7 @@ static void entity_try_gather_nearest(uint32_t uid, const char *rname)
     if(newtarget == NULL_UID && !home_bound(uid)) {
         newtarget = nearest_resource(uid, rname);
     }
-    if(newtarget != NULL_UID) {
-        regather(uid, newtarget);
-    }else{
+    if((newtarget == NULL_UID || !regather(uid, newtarget)) && !join_sowing(uid, rname)) {
         entity_try_drop_off(uid);
     }
 }
@@ -1353,6 +1353,57 @@ static void entity_try_retarget(uint32_t uid)
         return;
     }
     entity_try_gather_nearest(uid, rname);
+}
+
+static bool sown_resource(uint32_t uid, void *arg)
+{
+    struct valid_resource_arg *vrarg = arg;
+    uint32_t flags = G_FlagsGet(uid);
+
+    if(!(flags & ENTITY_FLAG_RESOURCE) || (flags & ENTITY_FLAG_ZOMBIE))
+        return false;
+    if(!G_Resource_GetReplenishable(uid) || !G_Resource_IsReplenishing(uid) || G_Resource_GetDormant(uid))
+        return false;
+    if(strcmp(vrarg->rname, G_Resource_GetName(uid)))
+        return false;
+    return resource_reachable(vrarg->ent_layer, vrarg->ent_water, vrarg->ent_pos, uid);
+}
+
+/* A gatherer left with no node of its resource to work joins those
+ * replenishing the nearest one gathered out: it brings what that still lacks,
+ * or waits by it to gather again
+ */
+static bool join_sowing(uint32_t uid, const char *rname)
+{
+    struct hstate *hs = hstate_get(uid);
+    if(G_Duty_Kind(uid) != DUTY_GATHER)
+        return false;
+
+    vec2_t pos = G_Pos_GetXZ(uid);
+    struct valid_resource_arg arg = (struct valid_resource_arg){
+        .ent_pos = pos,
+        .ent_layer = Entity_NavLayer(uid),
+        .ent_water = !!(G_FlagsGet(uid) & ENTITY_FLAG_WATER),
+        .rname = rname,
+        .exclude = UID_NONE
+    };
+    /* Its own place first, at a resource that has only so many */
+    uint32_t resource = G_Harvester_Place(uid);
+    if(resource == NULL_UID || !sown_resource(resource, (void*)&arg)) {
+        resource = G_Pos_NearestWithPred(pos, sown_resource, (void*)&arg, REACQUIRE_RADIUS);
+    }
+    if(resource == NULL_UID || resource_full(resource, uid))
+        return false;
+    int home = home_bound(uid);
+    if(home && G_District_Of(resource) != home)
+        return false;
+
+    hs->sowing = resource;
+    take_place(hs, resource);
+    if(!G_Harvester_ReplenishResource(uid, resource)) {
+        wait_to_sow(uid, hs);
+    }
+    return true;
 }
 
 /* With nothing to replenish its resource with yet, the gatherer waits by it
