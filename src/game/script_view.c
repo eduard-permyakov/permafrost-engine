@@ -166,7 +166,7 @@ static struct view_unit unit_fill(uint32_t uid, int flags)
             ret.bits |= VU_HAS_JOB;
         }
     }
-    if((flags & ENTITY_FLAG_GARRISONABLE) && !(flags & ENTITY_FLAG_ZOMBIE)
+    if((flags & ENTITY_FLAG_GARRISON) && !(flags & ENTITY_FLAG_ZOMBIE)
     && G_Garrison_IsIngredient(uid))
         ret.bits |= VU_INGREDIENT;
     if((flags & ENTITY_FLAG_BUILDING) && !(flags & ENTITY_FLAG_ZOMBIE)
