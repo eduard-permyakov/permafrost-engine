@@ -347,6 +347,9 @@ enum sched_option{
     /* How long a building site whose district lays up its goods waits on
      * its own district before it draws on the others */
     OPT_SITE_FAR_AFTER_S,
+    /* How many times a good's kept stock the realm lays up at most by the
+     * work of those with nothing else to do; without end when 0 */
+    OPT_SPARE_STOCK,
     NUM_SCHED_OPTIONS
 };
 
@@ -518,6 +521,7 @@ static bool eaten_first(const char *rname);
 static bool backing_up(int faction, const char *rname, const vec_entity_t *sites);
 static const char *asked_member(int faction, size_t nmembers, const char **members, const vec_entity_t *sites);
 static int gatherers_wanted(int surplus, int shortfall, int target, int for_rate);
+static int spare_places(int faction, const struct good_demand *demand);
 static bool place_left(int faction, const char *rname);
 
 static int gatherers_for_rate(int faction, const char *rname);
@@ -601,6 +605,7 @@ static const struct sched_option_desc s_option_descs[NUM_SCHED_OPTIONS] = {
     [OPT_CART_GRACE_S]  = {"cart_grace_s",  20.0f,   0.0f,    120.0f},
     [OPT_CART_LOCAL_LEASH] = {"cart_local_leash", 400.0f, 0.0f, 3000.0f},
     [OPT_SITE_FAR_AFTER_S] = {"site_far_after_s", 60.0f, 0.0f, 600.0f},
+    [OPT_SPARE_STOCK]   = {"spare_stock",   0.0f,    0.0f,    100.0f},
 };
 static float           s_options[MAX_FACTIONS][NUM_SCHED_OPTIONS];
 static struct cart_fleet s_fleets[MAX_FACTIONS];
@@ -2731,6 +2736,21 @@ static bool place_left(int faction, const char *rname)
     return s_memo[idx].left;
 }
 
+/* How many may gather the good with nothing else to do, past those it wants:
+ * one for each GOOD_PER_GATHERER its spare stock is short of the most the
+ * realm lays up of it, so that they thin out as the stock nears that and do
+ * not all leave, or come back, at once */
+static int spare_places(int faction, const struct good_demand *demand)
+{
+    float times = option(faction, OPT_SPARE_STOCK);
+    if(times <= 0.0f)
+        return INT_MAX / 2;
+    int most = demand->shortfall + (int)(demand->target * times);
+    if(demand->surplus >= most)
+        return 0;
+    return 1 + (most - demand->surplus) / GOOD_PER_GATHERER;
+}
+
 /* What one of the faction's gatherers brings in of the good a minute, walks
  * to and from the store included */
 static float gatherer_rate(const struct good_priority *realm)
@@ -3833,6 +3853,11 @@ static bool try_assign_work(uint32_t uid, struct automation_state *astate, bool 
             why[i] = demands[i]->stocked ? "stocked" : "enough";
             continue;
         }
+        if(!pinned && spare && demands[i]->workers >= wanted + spare_places(faction, demands[i])) {
+            scores[i] = -1.0f;
+            why[i] = "plenty";
+            continue;
+        }
         scores[i] = weight * demands[i]->need * gather_speed_for(uid, candidates[i]) 
                   / (1.0f + demands[i]->workers);
         why[i] = "lower";
@@ -4931,6 +4956,10 @@ static bool leaves_gathering(uint32_t uid, const char *rname, uint32_t node)
     struct good_demand *demand = demand_get(snap, faction, rname);
     /* The few that keep up its rate stay on, and so do the rest while nothing
      * more urgent wants them; one goes at a time, after a while at it */
+    if(demand && demand->workers > demand->wanted + spare_places(faction, demand)) {
+        demand->workers--;
+        return true;
+    }
     if(demand && demand->stocked && demand->workers > demand->wanted) {
         if(!tenure_up(uid) || !pool_may_reassign(uid, astate) || !more_urgent_work(uid, astate, snap, rname))
             return false;

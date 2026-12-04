@@ -1566,7 +1566,7 @@ static PyMethodDef pf_module_methods[] = {
     (PyCFunction)PyPf_set_automation_option, METH_VARARGS,
     "Takes a faction ID, the name of a setting of how its automation goes about the work (carry_share, "
     "build_share, reach, breadth, man_workshops, pull_to_build, roam_far, rebalance_s, tenure_s, stock_band, "
-    "cart_grace_s, cart_local_leash, site_far_after_s) and its value, kept within bounds."},
+    "cart_grace_s, cart_local_leash, site_far_after_s, spare_stock) and its value, kept within bounds."},
 
     {"set_overlay_span",
     (PyCFunction)PyPf_set_overlay_span, METH_VARARGS,

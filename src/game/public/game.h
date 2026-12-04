@@ -1547,7 +1547,7 @@ enum duty_by G_Automation_ManagedBy(uint32_t uid);
 
 /* The realm's settings for how its automation goes about the work, by name:
  * carry_share, build_share, reach, breadth, man_workshops, pull_to_build, roam_far,
- * rebalance_s, tenure_s, stock_band, cart_grace_s, cart_local_leash, site_far_after_s
+ * rebalance_s, tenure_s, stock_band, cart_grace_s, cart_local_leash, site_far_after_s, spare_stock
  */
 bool G_Automation_SetOption(int faction, const char *name, float value);
 bool G_Automation_GetOption(int faction, const char *name, float *out);
