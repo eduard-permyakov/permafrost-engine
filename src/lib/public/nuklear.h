@@ -13721,8 +13721,6 @@ nk_font_query_outline_glyph(nk_handle handle, float height,
 NK_API const struct nk_font_glyph*
 nk_font_find_glyph(struct nk_font *font, nk_rune unicode)
 {
-    int i = 0;
-    int count;
     int total_glyphs = 0;
     const struct nk_font_glyph *glyph = 0;
     const struct nk_font_config *iter = 0;
@@ -13734,10 +13732,10 @@ nk_font_find_glyph(struct nk_font *font, nk_rune unicode)
 
     glyph = font->fallback;
     iter = font->config;
-    do {count = nk_range_count(iter->range);
-        for (i = 0; i < count; ++i) {
-            nk_rune f = iter->range[(i*2)+0];
-            nk_rune t = iter->range[(i*2)+1];
+    do {const nk_rune *range = iter->range;
+        for (; range[0] != 0; range += 2) {
+            nk_rune f = range[0];
+            nk_rune t = range[1];
             int diff = (int)((t - f) + 1);
             if (unicode >= f && unicode <= t)
                 return &font->glyphs[((nk_rune)total_glyphs + (unicode - f))];
