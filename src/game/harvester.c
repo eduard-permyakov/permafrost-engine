@@ -3758,8 +3758,13 @@ static bool gather_order(uint32_t harvester, uint32_t resource)
 
     const char *rname = G_Resource_GetName(resource);
     hs->sowing = NULL_UID;
+    bool held = place_holds(harvester, hs);
     if(!(s_for_site && G_Duty_Kind(harvester) == DUTY_BUILD)) {
         G_Duty_Set(harvester, DUTY_GATHER, drop_site_for(harvester, resource, rname), rname, DUTY_BY_PLAYER);
+    }
+    /* A place kept from before counts from now, held by the new duty */
+    if(!held && place_holds(harvester, hs)) {
+        s_places_tick = UINT32_MAX;
     }
 
     if(G_Harvester_GetCurrTotalCarry(harvester)) {
