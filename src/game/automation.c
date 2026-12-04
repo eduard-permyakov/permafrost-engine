@@ -134,6 +134,7 @@
 #define NODE_MEMO_SLOTS              (512)
 #define NODE_MEMO_NODES              (512)
 #define NODE_NONE_TICKS              (40)
+#define DRAW_MEMO_SLOTS              (128)
 /* How much further a worker goes for a food the less of it is in store, and how
  * much behind another his own must be for him to leave it */
 #define STOCK_MINUTE_SLACK           (60.0f)
@@ -586,6 +587,16 @@ struct node_memo{
 };
 
 static struct node_memo  s_node_memo[NODE_MEMO_SLOTS];
+
+struct draw_memo{
+    char        rname[64];
+    int         faction;
+    uint32_t    tick;
+    bool        used;
+    int         gatherers;
+};
+
+static struct draw_memo  s_draw_memo[DRAW_MEMO_SLOTS];
 static struct work_snapshot s_snapshot;
 static khash_t(trace)  *s_traces;
 static khash_t(events) *s_events;
@@ -3371,7 +3382,7 @@ static float rate_fix(int faction, const char *rname, const struct work_snapshot
 
 /* How many gatherers the realm's draw of the good takes: the nodes nearest
  * its stores first, each up to its rim, a far patch asking more of them */
-static int gatherers_for_draw(int faction, const char *rname, const struct work_snapshot *snap)
+static int gatherers_for_draw_now(int faction, const char *rname, const struct work_snapshot *snap)
 {
     vec_entity_t sites;
     vec_entity_init(&sites);
@@ -3433,6 +3444,34 @@ static int gatherers_for_draw(int faction, const char *rname, const struct work_
         workers += (int)ceilf(left / GATHERER_RATE);
     }
     return workers;
+}
+
+/* The draw's gatherers as last reckoned, held a second or two: the stores,
+ * the nodes about them and the pace it is reckoned from change by the
+ * second, and it is asked for by the tick */
+static int gatherers_for_draw(int faction, const char *rname, const struct work_snapshot *snap)
+{
+    struct draw_memo *free_slot = NULL, *oldest = &s_draw_memo[0];
+    for(int i = 0; i < ARR_SIZE(s_draw_memo); i++) {
+        struct draw_memo *curr = &s_draw_memo[i];
+        /* The slots outlast one another by a tick or more, so that the goods are not all reckoned in one */
+        bool fresh = curr->used && s_tick - curr->tick < RATE_SAMPLE_TICKS + (i * 7) % RATE_SAMPLE_TICKS;
+        if(fresh && curr->faction == faction && !strcmp(curr->rname, rname))
+            return curr->gatherers;
+        if(!fresh && !free_slot) {
+            free_slot = curr;
+        }
+        if(curr->tick < oldest->tick) {
+            oldest = curr;
+        }
+    }
+    struct draw_memo *slot = free_slot ? free_slot : oldest;
+    pf_strlcpy(slot->rname, rname, sizeof(slot->rname));
+    slot->faction = faction;
+    slot->tick = s_tick;
+    slot->used = true;
+    slot->gatherers = gatherers_for_draw_now(faction, rname, snap);
+    return slot->gatherers;
 }
 
 /* A good counts as stocked only once its stock has stood a while above its
@@ -4461,6 +4500,7 @@ void G_Automation_RemoveEntity(uint32_t uid)
 bool G_Automation_Init(void)
 {
     memset(s_node_memo, 0, sizeof(s_node_memo));
+    memset(s_draw_memo, 0, sizeof(s_draw_memo));
     if((s_entity_state_table = kh_init(state)) == NULL)
         goto fail_entity_state_table;
     if((s_transport_count = kh_init(count)) == NULL)
