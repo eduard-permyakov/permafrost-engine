@@ -83,6 +83,11 @@
 /* How often the waiting carriers are matched to the requests */
 #define JOB_PASS_TICKS               (10)
 #define MAX_JOBS_PER_PASS            (32)
+/* The most units at the end of their work looked for a job for in one tick,
+ * and the ticks within which a crowd of them waiting is worked off
+ */
+#define MAX_SEARCHES_PER_TICK        (2)
+#define STOPPING_CLEAR_TICKS         (8)
 /* A request goes unserved this long before it says why */
 #define BLOCKED_AFTER_MS             (20000)
 /* A Low request waits behind the others at most this long */
@@ -104,6 +109,7 @@
 #define MAX_FLEET_CARTS              (64)
 #define MAX_PLAN_LOADS               (32)
 #define MAX_PLAN_SOURCES             (32)
+#define MAX_FEEDER_MISSES            (32)
 /* A haul this long waits for a full load */
 #define FULL_LOAD_TRAVEL             (400.0f)
 /* How long after its carts were last wanted between districts a faction's
@@ -119,6 +125,7 @@
 #define MAX_RESOURCES                (64)
 #define MAX_DEMANDS                  (256)
 #define MAX_WORK_SITES               (512)
+#define MAX_BUILDERS_COUNTED         (8192)
 /* How far a worker will go for work it finds by itself */
 #define WORK_RADIUS                  (600.0f)
 /* Each gatherer already bound for a node makes it read this many world
@@ -151,6 +158,8 @@
 #define STOCKED_HOLD_TICKS           (600)
 /* Nodes this close together fill up as one patch */
 #define PATCH_RADIUS                 (60.0f)
+/* Twice the patch, so that no node in a cell beyond the next is within a patch of a point */
+#define PATCH_CELL                   (2.0f * PATCH_RADIUS)
 #define MAX_CLASSES                  (4)
 #define MAX_CLASS_MEMBERS            (8)
 /* Stock of a good beyond what is asked for, past which gathering more of it waits */
@@ -388,12 +397,32 @@ enum work_share{
 
 KHASH_MAP_INIT_INT(pool, struct pool_census)
 
-/* What every worker looking for a job this tick weighs, gathered once for all of them */
+/* A node gatherers are bound for, and where it stands, by its cell of the patch grid */
+struct aimed_node{
+    int      cx, cz;
+    vec2_t   pos;
+    uint32_t node;
+    int      count;
+};
+
+VEC_TYPE(aimed, struct aimed_node)
+VEC_IMPL(static inline, aimed, struct aimed_node)
+
+/* What every worker looking for a job this tick weighs, gathered once for all of
+ * them: its sites and its requests the first time each is asked for
+ */
 struct work_snapshot{
     bool               valid;
     uint32_t           tick;
+    bool               sites_valid;
+    bool               requests_valid;
     /* Gatherers bound for each node, counting those handed one this pass */
     struct kh_count_s *aimed;
+    /* The same by cell, those of the snapshot sorted and those handed one since after them */
+    vec_aimed_t        aimed_cells;
+    size_t             naimed_sorted;
+    /* Builders at work on each building */
+    struct kh_count_s *builders;
     vec_request_t      requests;
     size_t             ndemands;
     struct good_demand demands[MAX_DEMANDS];
@@ -442,6 +471,15 @@ enum site_wait{
 struct cart_fleet{
     int               ncarts;
     struct fleet_cart carts[MAX_FLEET_CARTS];
+};
+
+/* What a judging pass has left to judge, spread over the ticks to the next */
+struct judging{
+    bool              active;
+    vec_request_t     requests;
+    size_t            next;
+    int               slices_left;
+    struct cart_fleet fleets[MAX_FACTIONS];
 };
 
 /* A load of a request laid on a cart, and what the cart was before it */
@@ -547,6 +585,8 @@ static vec2_t work_origin(uint32_t uid, const struct automation_state *astate);
 static bool in_home_territory(int faction, int home, uint32_t node);
 static void reconsider_work(uint32_t uid, struct automation_state *astate);
 static struct work_snapshot *snapshot_get(void);
+static void snapshot_sites(struct work_snapshot *snap);
+static const vec_request_t *snapshot_requests(struct work_snapshot *snap);
 static struct good_demand *demand_get(struct work_snapshot *snap, int faction, const char *rname);
 static struct good_demand *good_demand_get(struct work_snapshot *snap, int faction, const char *rname);
 static const struct good_class *class_named(const char *name);
@@ -575,6 +615,7 @@ static vec_entity_t    s_stopping;
 static khash_t(pending)*s_pending;
 static uint32_t        s_tick;
 static bool            s_tick_due;
+static bool            s_judging_due;
 
 /* What a search for a good's nodes about a point found: the points are the
  * hubs, so that hundreds of workers' searches are a dozen; held for the rest
@@ -638,6 +679,7 @@ static const struct sched_option_desc s_option_descs[NUM_SCHED_OPTIONS] = {
 };
 static float           s_options[MAX_FACTIONS][NUM_SCHED_OPTIONS];
 static struct cart_fleet s_fleets[MAX_FACTIONS];
+static struct judging  s_judging;
 /* The goods that buildings going up lack, by district, each with the builders
  * waiting for it, as of the last time the requests were collected */
 static struct site_need s_site_waits[MAX_SITE_WAITS];
@@ -959,10 +1001,15 @@ static bool try_find_job(uint32_t uid)
 /* A unit at the end of its work is given its next job before it is let go
  * idle, so that one with more work to do never shows as idle in between.
  * The job finders may add entities, so this runs outside the table walk.
+ * Those past the tick's searches wait, still stopping, ahead of the next
+ * tick's.
  */
 static void settle_stopping(void)
 {
-    for(int i = 0; i < vec_size(&s_stopping); i++) {
+    int searches = 0;
+    int most = MAX(MAX_SEARCHES_PER_TICK, (int)vec_size(&s_stopping) / STOPPING_CLEAR_TICKS);
+    int i = 0;
+    for(; i < vec_size(&s_stopping) && searches < most; i++) {
 
         uint32_t uid = vec_AT(&s_stopping, i);
         struct automation_state *astate = astate_get(uid);
@@ -995,6 +1042,7 @@ static void settle_stopping(void)
             continue;
         }
 
+        searches++;
         if(try_find_job(uid)) {
             settled_as(uid, STATE_ACTIVE);
             continue;
@@ -1014,7 +1062,9 @@ static void settle_stopping(void)
         trace_note(uid, "idle", "taken", "no_work", NULL, NULL_UID);
         E_Global_Notify(EVENT_UNIT_BECAME_IDLE, (void*)((uintptr_t)uid), ES_ENGINE);
     }
-    vec_entity_reset(&s_stopping);
+    size_t left = vec_size(&s_stopping) - i;
+    memmove(s_stopping.array, s_stopping.array + i, left * sizeof(uint32_t));
+    s_stopping.size = left;
 }
 
 static void recompute_idle(void)
@@ -1435,6 +1485,7 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
     note_site_waits(sites);
     struct asked_memo asked[16];
     size_t nasked = 0;
+    spare_hold();
 
     for(int i = 0; i < vec_size(sites); i++) {
 
@@ -1539,6 +1590,8 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
             });
         }
     }
+
+    spare_release();
 
     /* Requests that are met are no longer waiting */
     for(khint_t k = kh_begin(s_pending); k != kh_end(s_pending); k++) {
@@ -1773,13 +1826,61 @@ static int asked_after(const vec_request_t *requests, int idx)
     return ret;
 }
 
+/* A node of a good, and where it stands */
+struct node_at{
+    uint32_t uid;
+    vec2_t   pos;
+};
+
+/* The nodes of the good a search of the grid would find, wherever they stand,
+ * where there are no more than 'maxout' of them: a search for them about a
+ * point then looks them over alone, not every unit about it
+ */
+static bool nodes_listed(const char *rname, size_t maxout, struct node_at out[], size_t *out_n)
+{
+    vec_entity_t all;
+    vec_entity_init(&all);
+    G_Resource_GetAllNamed(rname, &all);
+    bool ret = true;
+    size_t n = 0;
+    for(int i = 0; i < vec_size(&all); i++) {
+        uint32_t uid = vec_AT(&all, i);
+        if(!node_of_good(uid, (void*)rname) || (G_FlagsGet(uid) & ENTITY_FLAG_GARRISONED))
+            continue;
+        if(n == maxout) {
+            ret = false;
+            break;
+        }
+        out[n++] = (struct node_at){ .uid = uid, .pos = G_Pos_GetXZ(uid) };
+    }
+    vec_entity_destroy(&all);
+    *out_n = n;
+    return ret;
+}
+
+static size_t nodes_in_circle(const struct node_at nodes[], size_t nnodes, vec2_t centre, float range,
+                              size_t maxout, uint32_t out[])
+{
+    size_t ret = 0;
+    for(size_t i = 0; i < nnodes && ret < maxout; i++) {
+        if(G_Pos_InCircle(nodes[i].pos, centre, range)) {
+            out[ret++] = nodes[i].uid;
+        }
+    }
+    return ret;
+}
+
 /* Whether a node of the good lies within the gatherers' reach of the site, on its island */
 static bool gatherable_near_now(uint32_t site, const char *rname)
 {
     uint32_t nodes[256];
+    struct node_at listed[ARR_SIZE(nodes)];
+    size_t nlisted;
     vec2_t pos = G_Pos_GetXZ(site);
-    size_t nnodes = G_Pos_EntsInCircleWithPred(pos, option(G_GetFactionID(site), OPT_REACH), nodes,
-        ARR_SIZE(nodes), node_of_good, (void*)rname);
+    float reach = option(G_GetFactionID(site), OPT_REACH);
+    size_t nnodes = nodes_listed(rname, ARR_SIZE(listed), listed, &nlisted)
+        ? nodes_in_circle(listed, nlisted, pos, reach, ARR_SIZE(nodes), nodes)
+        : G_Pos_EntsInCircleWithPred(pos, reach, nodes, ARR_SIZE(nodes), node_of_good, (void*)rname);
     const struct map *map = G_GetPrevTickMap();
     for(int i = 0; i < nnodes; i++) {
         if(M_NavLocationsReachable(map, NAV_LAYER_GROUND_1X1, pos, G_Pos_GetXZ(nodes[i])))
@@ -2215,12 +2316,48 @@ static const char *fed_as(const struct job_request *req, const vec_entity_t *sit
     return gathered_member(G_GetFactionID(req->site), req->site, nmembers, members, sites);
 }
 
-static enum request_status send_feeder(const struct job_request *req, const char *rname)
+/* The searches for a feeder in a pass that found nobody: within the pass only
+ * those sent off are taken from the workers that could be, and so a search for
+ * the same good in the same district finds nobody again
+ */
+struct feeder_misses{
+    size_t n;
+    struct{
+        int         faction;
+        int         district;
+        const char *rname;
+    }keys[MAX_FEEDER_MISSES];
+};
+
+static bool feeder_missed(const struct feeder_misses *misses, int faction, int district, const char *rname)
+{
+    for(size_t i = 0; i < misses->n; i++) {
+        if(misses->keys[i].faction == faction && misses->keys[i].district == district
+        && !strcmp(misses->keys[i].rname, rname))
+            return true;
+    }
+    return false;
+}
+
+static void feeder_miss_note(struct feeder_misses *misses, int faction, int district, const char *rname)
+{
+    if(misses->n == MAX_FEEDER_MISSES)
+        return;
+    misses->keys[misses->n].faction = faction;
+    misses->keys[misses->n].district = district;
+    misses->keys[misses->n].rname = rname;
+    misses->n++;
+}
+
+static enum request_status send_feeder(const struct job_request *req, const char *rname,
+                                       struct feeder_misses *misses)
 {
     int faction = G_GetFactionID(req->site);
     int district = G_District_Of(req->site);
+    if(feeder_missed(misses, faction, district, rname))
+        return REQUEST_NO_CARRIER;
     vec2_t dest = G_Pos_GetXZ(req->site);
-    struct work_snapshot *snap = snapshot_get();
+    struct work_snapshot *snap = NULL;
     uint32_t best = NULL_UID;
     bool best_idle = false;
     float best_need = 0.0f, best_dist = 0.0f;
@@ -2247,6 +2384,9 @@ static enum request_status send_feeder(const struct job_request *req, const char
         if(!is_idle && (!good || G_Duty_Kind(uid) != DUTY_GATHER || G_Duty_ByPlayer(uid)
         || !pool_may_reassign(uid, astate)))
             continue;
+        if(!is_idle && !snap) {
+            snap = snapshot_get();
+        }
         struct good_demand *demand = is_idle ? NULL : demand_get(snap, faction, good);
         float need = demand ? demand->need / (1.0f + demand->workers) : 0.0f;
         float dist = distance(G_Pos_GetXZ(uid), dest);
@@ -2260,8 +2400,10 @@ static enum request_status send_feeder(const struct job_request *req, const char
         }
     });
 
-    if(best == NULL_UID)
+    if(best == NULL_UID) {
+        feeder_miss_note(misses, faction, district, rname);
         return REQUEST_NO_CARRIER;
+    }
     astate = astate_get(best);
     G_Duty_TagNext(best, by_of(astate));
     if(!G_Harvester_GatherGoodFor(best, req->site, rname))
@@ -2275,9 +2417,332 @@ static enum request_status send_feeder(const struct job_request *req, const char
     return REQUEST_OK;
 }
 
+/* What a pass over the requests works from: the requests in the order they
+ * are served, the realm's stores, and the carts' plan as it stands
+ */
+struct carry_pass{
+    vec_request_t      *requests;
+    vec_entity_t        sites;
+    vec_source_t        sources;
+    struct good_holders holders[MAX_RESOURCES];
+    size_t              nholders;
+    struct cart_fleet  *fleets;
+    int                 njobs;
+    struct feeder_misses misses;
+};
+
+static void pass_init(struct carry_pass *pass, vec_request_t *requests, struct cart_fleet *fleets)
+{
+    pass->requests = requests;
+    vec_entity_init(&pass->sites);
+    G_StorageSite_GetAll(&pass->sites);
+    vec_source_init(&pass->sources);
+    pass->nholders = 0;
+    pass->fleets = fleets;
+    pass->njobs = 0;
+    pass->misses.n = 0;
+}
+
+static void pass_destroy(struct carry_pass *pass)
+{
+    for(size_t i = 0; i < pass->nholders; i++) {
+        vec_entity_destroy(&pass->holders[i].sites);
+    }
+    vec_source_destroy(&pass->sources);
+    vec_entity_destroy(&pass->sites);
+}
+
+/* Gives the request the carriers and sources that get its goods to it
+ * soonest; a judging pass also says why it goes unserved
+ */
+static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers, bool judge)
+{
+    struct job_request *req = &vec_AT(pass->requests, i);
+    int faction = G_GetFactionID(req->site);
+    vec2_t dest_pos = G_Pos_GetXZ(req->site);
+
+    vec_source_reset(&pass->sources);
+    collect_sources(&pass->sources, holders_of(pass->holders, &pass->nholders, ARR_SIZE(pass->holders),
+        &pass->sites, req->rname), req->rname, faction, req->site);
+
+    int dest_district = G_District_Of(req->site);
+    struct pending *req_pend = pending_get(req->site, req->rname, false);
+    float waited_s = req_pend ? (s_tick - req_pend->since_tick) * TICK_MS / 1000.0f : 0.0f;
+    float posted_s = req_pend ? (s_tick - req_pend->posted_tick) * TICK_MS / 1000.0f : 0.0f;
+    float grace_s = option(faction, OPT_CART_GRACE_S) * ((req->tier <= TIER_STARVING) ? 0.5f : 1.0f);
+    if(G_StorageSite_GetUseAlt(req->site) && !site_draws_far(req->site, req->rname)) {
+        drop_far_sources(&pass->sources, dest_district);
+    }
+
+    struct cart_fleet *fleet = &pass->fleets[faction];
+    struct carry_plan plan = {0};
+    if(req->tier < TIER_TOPPING) {
+        plan_carts(fleet, req, &pass->sources, dest_district, waited_s, &plan);
+    }
+
+    bool any_idle = false;
+    bool any_carrier = false;
+    bool any_reachable = false;
+    bool any_district_bar = false;
+    bool any_small = false;
+
+    while(req->shortfall > 0 && vec_size(carriers) > 0 && pass->njobs < MAX_JOBS_PER_PASS) {
+
+        int best_carrier = -1, best_source = -1;
+        float best_travel = 0.0f;
+        bool best_planned = false;
+        float best_eta = INFINITY;
+
+        for(int c = 0; c < vec_size(carriers); c++) {
+
+            uint32_t carrier = vec_AT(carriers, c);
+            if(G_GetFactionID(carrier) != faction)
+                continue;
+            any_idle = true;
+            if(!carrier_can_take(carrier, req->rname))
+                continue;
+            struct automation_state *cstate = astate_get(carrier);
+            int home = cstate ? cstate->home_district : 0;
+            if(home && dest_district != home) {
+                any_district_bar = true;
+                continue;
+            }
+            any_carrier = true;
+            vec2_t cpos = G_Pos_GetXZ(carrier);
+            uint32_t flags = G_FlagsGet(carrier);
+            int max_carry = G_Harvester_GetMaxCarry(carrier, req->rname);
+
+            for(int s = 0; s < vec_size(&pass->sources); s++) {
+                struct job_source *src = &vec_AT(&pass->sources, s);
+                vec2_t spos = G_Pos_GetXZ(src->site);
+                float travel = distance(cpos, spos) + distance(spos, dest_pos);
+                /* A top-up is a full load's walk, and no long one for a small carrier */
+                bool topping = (req->tier >= TIER_TOPPING);
+                if(topping && travel > TOP_UP_WALK * max_carry / MIN_LOAD) {
+                    any_small = true;
+                    continue;
+                }
+                if(src->surplus < min_load_for(travel, max_carry, req->shortfall, topping ? 0.0f : waited_s)) {
+                    any_small = any_small || src->surplus > 0;
+                    continue;
+                }
+                int src_district = G_District_Of(src->site);
+                /* A cart on District duty keeps to its district; a worker of one
+                 * brings in from the others what the carts do not */
+                if(home && src_district != home && !(flags & ENTITY_FLAG_BUILDER)) {
+                    any_district_bar = true;
+                    continue;
+                }
+                if(!home && !(flags & ENTITY_FLAG_BUILDER) && src_district == dest_district
+                && !cart_spared_for_local(cstate, faction, travel, MIN(req->shortfall, src->surplus), max_carry)) {
+                    any_small = true;
+                    continue;
+                }
+                bool planned = false;
+                float worker_eta = INFINITY;
+                if((flags & ENTITY_FLAG_BUILDER) && src_district != dest_district) {
+                    enum carry_out_mode mode = G_Automation_GetCarryOutMode(src_district);
+                    if(mode == CARRY_OUT_OFF) {
+                        any_district_bar = true;
+                        continue;
+                    }
+                    if(mode == CARRY_OUT_AUTO && fleet->ncarts > 0 && posted_s < grace_s) {
+                        any_small = true;
+                        continue;
+                    }
+                    float speed = 0.0f;
+                    Move_GetEffectiveSpeed(carrier, &speed);
+                    worker_eta = (speed > 0.0f) ? travel / speed : INFINITY;
+                    if(mode == CARRY_OUT_AUTO && !plan_leaves_load(fleet, &plan, worker_eta)) {
+                        any_small = true;
+                        continue;
+                    }
+                    planned = (mode == CARRY_OUT_AUTO);
+                }
+                if(G_StorageSite_GetDoNotTake(flags, src->site))
+                    continue;
+                if(best_carrier == -1 || travel < best_travel) {
+                    uint32_t srcm = nearest_member(src->site, cpos);
+                    uint32_t dstm = nearest_member(req->site, spos);
+                    if(!G_Harvester_CanReachSite(carrier, srcm)
+                    || !G_Harvester_CanReachSite(carrier, dstm))
+                        continue;
+                    best_carrier = c;
+                    best_source = s;
+                    best_travel = travel;
+                    best_planned = planned;
+                    best_eta = worker_eta;
+                }
+            }
+        }
+
+        if(best_carrier == -1)
+            break;
+        any_reachable = true;
+
+        uint32_t carrier = vec_AT(carriers, best_carrier);
+        struct job_source *src = &vec_AT(&pass->sources, best_source);
+        vec2_t cpos = G_Pos_GetXZ(carrier);
+        uint32_t srcm = nearest_member(src->site, cpos);
+        uint32_t dstm = nearest_member(req->site, G_Pos_GetXZ(srcm));
+        int max_carry = G_Harvester_GetMaxCarry(carrier, req->rname);
+        int amount = MIN(req->shortfall, MIN(src->surplus, max_carry));
+        int room = long_haul_room(req, best_travel);
+        if(room > amount) {
+            int spare = src->surplus - asked_after(pass->requests, i);
+            amount = MAX(amount, MIN(room, MIN(spare, max_carry)));
+        }
+
+        vec_entity_del(carriers, best_carrier);
+        struct automation_state *cstate = astate_get(carrier);
+        if(cstate) {
+            G_Duty_TagNext(carrier, by_of(cstate));
+        }
+        bool sent = G_Harvester_TransportJob(carrier, srcm, dstm, req->rname, amount);
+        spare_forget();
+        if(!sent)
+            continue;
+        wake_for_work(carrier);
+
+        struct automation_state *astate = astate_get(carrier);
+        if(astate) {
+            if(astate->transport_target != NULL_UID) {
+                try_decrement_assigned_transporters(astate->transport_target);
+            }
+            increment_assigned_transporters(dstm);
+            astate->transport_target = dstm;
+        }
+        req->shortfall -= amount;
+        src->surplus -= amount;
+        pass->njobs++;
+        if(best_planned) {
+            plan_take(fleet, &plan, best_eta, amount);
+        }
+
+        /* A request waits from its last load, so that one left unserved 
+         * comes to outweigh the ones being served */
+        struct pending *pend = pending_get(req->site, req->rname, false);
+        if(pend) {
+            pend->since_tick = s_tick;
+        }
+    }
+
+    if(judge && plan.valid) {
+        lanes_note(faction, dest_district, req->rname, &plan);
+    }
+    if(!judge || req->tier >= TIER_TOPPING)
+        return;
+
+    /* Waiting for a load worth the trip, or for one on its way, is not being blocked */
+    const char *feed = fed_as(req, &pass->sites);
+    if(req->shortfall > 0 && !any_reachable && !any_small 
+    && !pool_bound_for(req->site, req->rname) && !pool_bound_for(req->site, feed)) {
+        bool none = (vec_size(&pass->sources) == 0);
+        /* A good gathered on the site's own island comes from its nodes,
+         * by a worker sent to gather for it once it has waited
+         */
+        if((none || any_district_bar) && gatherable_near(req->site, feed)) {
+            struct pending *pend = pending_get(req->site, req->rname, false);
+            enum request_status why = REQUEST_OK;
+            if(waited_s * 1000.0f >= BLOCKED_AFTER_MS) {
+                why = send_feeder(req, feed, &pass->misses);
+            }
+            if(why != REQUEST_OK) {
+                /* With goods to spare in other districts, those districts' rule is what bars them */
+                note_blocked(req, none ? why : REQUEST_NOT_CONNECTED);
+            }else if(pend) {
+                pend->reason = REQUEST_OK;
+            }
+        }else if(none) {
+            note_blocked(req, no_source_reason(&pass->sites, req));
+        }else if(any_district_bar) {
+            note_blocked(req, REQUEST_NOT_CONNECTED);
+        }else if(any_idle) {
+            /* With every carrier busy it only waits its turn */
+            note_blocked(req, any_carrier ? REQUEST_UNREACHABLE : REQUEST_NO_CARRIER);
+        }
+    }else{
+        struct pending *pend = pending_get(req->site, req->rname, false);
+        if(pend) {
+            pend->reason = REQUEST_OK;
+        }
+    }
+}
+
+static void lanes_publish(void)
+{
+    lanes_note_workers();
+    memcpy(s_lanes, s_lanes_next, s_nlanes_next * sizeof(struct carry_lane));
+    s_nlanes = s_nlanes_next;
+    s_nlanes_next = 0;
+}
+
+/* Judges the next 'n' requests of the judging pass, those met since it began passed over */
+static void judging_run(size_t n)
+{
+    spare_hold();
+    vec_entity_t none;
+    vec_entity_init(&none);
+    struct carry_pass pass;
+    pass_init(&pass, &s_judging.requests, s_judging.fleets);
+
+    size_t end = MIN(s_judging.next + n, vec_size(&s_judging.requests));
+    for(; s_judging.next < end; s_judging.next++) {
+        const struct job_request *req = &vec_AT(&s_judging.requests, s_judging.next);
+        if(!G_EntityExists(req->site) || G_EntityIsZombie(req->site) || !pending_get(req->site, req->rname, false))
+            continue;
+        serve_request(&pass, s_judging.next, &none, true);
+    }
+
+    pass_destroy(&pass);
+    vec_entity_destroy(&none);
+    spare_release();
+    if(s_judging.next == vec_size(&s_judging.requests)) {
+        s_judging.active = false;
+        lanes_publish();
+    }
+}
+
+/* Leaves the requests from 'from' on to be judged over the ticks to the next
+ * judging pass, with the carts' plan as the requests before them left it
+ */
+static void judging_begin(const vec_request_t *requests, size_t from)
+{
+    if(s_judging.active) {
+        judging_run(SIZE_MAX);
+    }
+    vec_request_reset(&s_judging.requests);
+    for(size_t i = from; i < vec_size(requests); i++) {
+        vec_request_push(&s_judging.requests, vec_AT((vec_request_t*)requests, i));
+    }
+    memcpy(s_judging.fleets, s_fleets, sizeof(s_fleets));
+    s_judging.next = 0;
+    s_judging.slices_left = JOB_PASS_TICKS;
+    s_judging.active = true;
+    if(vec_size(&s_judging.requests) == 0) {
+        judging_run(0);
+    }
+}
+
+/* Judges an even share of what is left of the judging pass over its ticks still to come */
+static void judging_step(void)
+{
+    if(!s_judging.active)
+        return;
+    PERF_ENTER();
+    size_t left = vec_size(&s_judging.requests) - s_judging.next;
+    size_t slices = MAX(s_judging.slices_left, 1);
+    s_judging.slices_left--;
+    judging_run((left + slices - 1) / slices);
+    PERF_RETURN_VOID();
+}
+
 /* Gives the waiting carriers the most pressing requests: each request takes 
  * the carrier and source that get its goods to it soonest. Only a pass over 
- * all the waiting carriers can 'judge' why a request goes unserved. */
+ * all the waiting carriers can 'judge' why a request goes unserved, which
+ * it does for those left once the carriers are given out over the ticks to
+ * the next.
+ */
 static void assign_jobs(vec_entity_t *carriers, bool judge)
 {
     /* A judging pass says why requests wait even with every carrier at work */
@@ -2288,256 +2753,29 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
     spare_hold();
     fleets_build();
 
-    vec_entity_t sites;
-    vec_entity_init(&sites);
-    G_StorageSite_GetAll(&sites);
-
     vec_request_t requests;
     vec_request_init(&requests);
+    struct carry_pass pass;
+    pass_init(&pass, &requests, s_fleets);
     PERF_PUSH("automation::collect_requests");
-    collect_requests(&requests, &sites);
+    collect_requests(&requests, &pass.sites);
     PERF_POP();
     favour_near_requests(&requests, carriers);
     qsort(requests.array, vec_size(&requests), sizeof(struct job_request), compare_requests);
 
-    vec_source_t sources;
-    vec_source_init(&sources);
-    int njobs = 0;
-    struct good_holders holders[MAX_RESOURCES];
-    size_t nholders = 0;
-
-    for(int i = 0; i < vec_size(&requests) && njobs < MAX_JOBS_PER_PASS; i++) {
-
-        /* With no carrier left there is nothing more to give out, and only a
-         * judging pass looks further */
-        if(vec_size(carriers) == 0 && !judge)
+    int i = 0;
+    for(; i < vec_size(&requests) && pass.njobs < MAX_JOBS_PER_PASS; i++) {
+        /* With no carrier left there is nothing more to give out */
+        if(vec_size(carriers) == 0)
             break;
-
-        struct job_request *req = &vec_AT(&requests, i);
-        int faction = G_GetFactionID(req->site);
-        vec2_t dest_pos = G_Pos_GetXZ(req->site);
-
-        vec_source_reset(&sources);
-        collect_sources(&sources, holders_of(holders, &nholders, ARR_SIZE(holders), &sites, req->rname),
-            req->rname, faction, req->site);
-
-        int dest_district = G_District_Of(req->site);
-        struct pending *req_pend = pending_get(req->site, req->rname, false);
-        float waited_s = req_pend ? (s_tick - req_pend->since_tick) * TICK_MS / 1000.0f : 0.0f;
-        float posted_s = req_pend ? (s_tick - req_pend->posted_tick) * TICK_MS / 1000.0f : 0.0f;
-        float grace_s = option(faction, OPT_CART_GRACE_S) * ((req->tier <= TIER_STARVING) ? 0.5f : 1.0f);
-        if(G_StorageSite_GetUseAlt(req->site) && !site_draws_far(req->site, req->rname)) {
-            drop_far_sources(&sources, dest_district);
-        }
-
-        struct cart_fleet *fleet = &s_fleets[faction];
-        struct carry_plan plan = {0};
-        if(req->tier < TIER_TOPPING) {
-            plan_carts(fleet, req, &sources, dest_district, waited_s, &plan);
-        }
-
-        bool any_idle = false;
-        bool any_carrier = false;
-        bool any_reachable = false;
-        bool any_district_bar = false;
-        bool any_small = false;
-
-        while(req->shortfall > 0 && vec_size(carriers) > 0 && njobs < MAX_JOBS_PER_PASS) {
-
-            int best_carrier = -1, best_source = -1;
-            float best_travel = 0.0f;
-            bool best_planned = false;
-            float best_eta = INFINITY;
-
-            for(int c = 0; c < vec_size(carriers); c++) {
-
-                uint32_t carrier = vec_AT(carriers, c);
-                if(G_GetFactionID(carrier) != faction)
-                    continue;
-                any_idle = true;
-                if(!carrier_can_take(carrier, req->rname))
-                    continue;
-                struct automation_state *cstate = astate_get(carrier);
-                int home = cstate ? cstate->home_district : 0;
-                if(home && dest_district != home) {
-                    any_district_bar = true;
-                    continue;
-                }
-                any_carrier = true;
-                vec2_t cpos = G_Pos_GetXZ(carrier);
-                uint32_t flags = G_FlagsGet(carrier);
-                int max_carry = G_Harvester_GetMaxCarry(carrier, req->rname);
-
-                for(int s = 0; s < vec_size(&sources); s++) {
-                    struct job_source *src = &vec_AT(&sources, s);
-                    vec2_t spos = G_Pos_GetXZ(src->site);
-                    float travel = distance(cpos, spos) + distance(spos, dest_pos);
-                    /* A top-up is a full load's walk, and no long one for a small carrier */
-                    bool topping = (req->tier >= TIER_TOPPING);
-                    if(topping && travel > TOP_UP_WALK * max_carry / MIN_LOAD) {
-                        any_small = true;
-                        continue;
-                    }
-                    if(src->surplus < min_load_for(travel, max_carry, req->shortfall, topping ? 0.0f : waited_s)) {
-                        any_small = any_small || src->surplus > 0;
-                        continue;
-                    }
-                    int src_district = G_District_Of(src->site);
-                    /* A cart on District duty keeps to its district; a worker of one
-                     * brings in from the others what the carts do not */
-                    if(home && src_district != home && !(flags & ENTITY_FLAG_BUILDER)) {
-                        any_district_bar = true;
-                        continue;
-                    }
-                    if(!home && !(flags & ENTITY_FLAG_BUILDER) && src_district == dest_district
-                    && !cart_spared_for_local(cstate, faction, travel, MIN(req->shortfall, src->surplus), max_carry)) {
-                        any_small = true;
-                        continue;
-                    }
-                    bool planned = false;
-                    float worker_eta = INFINITY;
-                    if((flags & ENTITY_FLAG_BUILDER) && src_district != dest_district) {
-                        enum carry_out_mode mode = G_Automation_GetCarryOutMode(src_district);
-                        if(mode == CARRY_OUT_OFF) {
-                            any_district_bar = true;
-                            continue;
-                        }
-                        if(mode == CARRY_OUT_AUTO && fleet->ncarts > 0 && posted_s < grace_s) {
-                            any_small = true;
-                            continue;
-                        }
-                        float speed = 0.0f;
-                        Move_GetEffectiveSpeed(carrier, &speed);
-                        worker_eta = (speed > 0.0f) ? travel / speed : INFINITY;
-                        if(mode == CARRY_OUT_AUTO && !plan_leaves_load(fleet, &plan, worker_eta)) {
-                            any_small = true;
-                            continue;
-                        }
-                        planned = (mode == CARRY_OUT_AUTO);
-                    }
-                    if(G_StorageSite_GetDoNotTake(flags, src->site))
-                        continue;
-                    if(best_carrier == -1 || travel < best_travel) {
-                        uint32_t srcm = nearest_member(src->site, cpos);
-                        uint32_t dstm = nearest_member(req->site, spos);
-                        if(!G_Harvester_CanReachSite(carrier, srcm)
-                        || !G_Harvester_CanReachSite(carrier, dstm))
-                            continue;
-                        best_carrier = c;
-                        best_source = s;
-                        best_travel = travel;
-                        best_planned = planned;
-                        best_eta = worker_eta;
-                    }
-                }
-            }
-
-            if(best_carrier == -1)
-                break;
-            any_reachable = true;
-
-            uint32_t carrier = vec_AT(carriers, best_carrier);
-            struct job_source *src = &vec_AT(&sources, best_source);
-            vec2_t cpos = G_Pos_GetXZ(carrier);
-            uint32_t srcm = nearest_member(src->site, cpos);
-            uint32_t dstm = nearest_member(req->site, G_Pos_GetXZ(srcm));
-            int max_carry = G_Harvester_GetMaxCarry(carrier, req->rname);
-            int amount = MIN(req->shortfall, MIN(src->surplus, max_carry));
-            int room = long_haul_room(req, best_travel);
-            if(room > amount) {
-                int spare = src->surplus - asked_after(&requests, i);
-                amount = MAX(amount, MIN(room, MIN(spare, max_carry)));
-            }
-
-            vec_entity_del(carriers, best_carrier);
-            struct automation_state *cstate = astate_get(carrier);
-            if(cstate) {
-                G_Duty_TagNext(carrier, by_of(cstate));
-            }
-            bool sent = G_Harvester_TransportJob(carrier, srcm, dstm, req->rname, amount);
-            spare_forget();
-            if(!sent)
-                continue;
-            wake_for_work(carrier);
-
-            struct automation_state *astate = astate_get(carrier);
-            if(astate) {
-                if(astate->transport_target != NULL_UID) {
-                    try_decrement_assigned_transporters(astate->transport_target);
-                }
-                increment_assigned_transporters(dstm);
-                astate->transport_target = dstm;
-            }
-            req->shortfall -= amount;
-            src->surplus -= amount;
-            njobs++;
-            if(best_planned) {
-                plan_take(fleet, &plan, best_eta, amount);
-            }
-
-            /* A request waits from its last load, so that one left unserved 
-             * comes to outweigh the ones being served */
-            struct pending *pend = pending_get(req->site, req->rname, false);
-            if(pend) {
-                pend->since_tick = s_tick;
-            }
-        }
-
-        if(judge && plan.valid) {
-            lanes_note(faction, dest_district, req->rname, &plan);
-        }
-        if(!judge || req->tier >= TIER_TOPPING)
-            continue;
-
-        /* Waiting for a load worth the trip, or for one on its way, is not being blocked */
-        const char *feed = fed_as(req, &sites);
-        if(req->shortfall > 0 && !any_reachable && !any_small 
-        && !pool_bound_for(req->site, req->rname) && !pool_bound_for(req->site, feed)) {
-            bool none = (vec_size(&sources) == 0);
-            /* A good gathered on the site's own island comes from its nodes,
-             * by a worker sent to gather for it once it has waited
-             */
-            if((none || any_district_bar) && gatherable_near(req->site, feed)) {
-                struct pending *pend = pending_get(req->site, req->rname, false);
-                enum request_status why = REQUEST_OK;
-                if(waited_s * 1000.0f >= BLOCKED_AFTER_MS) {
-                    why = send_feeder(req, feed);
-                }
-                if(why != REQUEST_OK) {
-                    /* With goods to spare in other districts, those districts' rule is what bars them */
-                    note_blocked(req, none ? why : REQUEST_NOT_CONNECTED);
-                }else if(pend) {
-                    pend->reason = REQUEST_OK;
-                }
-            }else if(none) {
-                note_blocked(req, no_source_reason(&sites, req));
-            }else if(any_district_bar) {
-                note_blocked(req, REQUEST_NOT_CONNECTED);
-            }else if(any_idle) {
-                /* With every carrier busy it only waits its turn */
-                note_blocked(req, any_carrier ? REQUEST_UNREACHABLE : REQUEST_NO_CARRIER);
-            }
-        }else{
-            struct pending *pend = pending_get(req->site, req->rname, false);
-            if(pend) {
-                pend->reason = REQUEST_OK;
-            }
-        }
+        serve_request(&pass, i, carriers, judge);
     }
-
     if(judge) {
-        lanes_note_workers();
-        memcpy(s_lanes, s_lanes_next, s_nlanes_next * sizeof(struct carry_lane));
-        s_nlanes = s_nlanes_next;
-        s_nlanes_next = 0;
+        judging_begin(&requests, (pass.njobs < MAX_JOBS_PER_PASS) ? i : vec_size(&requests));
     }
 
-    for(size_t i = 0; i < nholders; i++) {
-        vec_entity_destroy(&holders[i].sites);
-    }
-    vec_source_destroy(&sources);
+    pass_destroy(&pass);
     vec_request_destroy(&requests);
-    vec_entity_destroy(&sites);
     spare_release();
     PERF_RETURN_VOID();
 }
@@ -2585,10 +2823,11 @@ static void count_crews(int out[MAX_FACTIONS])
     });
 }
 
-static bool crew_full(const struct work_snapshot *snap, int faction)
+static bool crew_full(struct work_snapshot *snap, int faction)
 {
     if(faction < 0 || faction >= MAX_FACTIONS)
         return true;
+    snapshot_sites(snap);
     return snap->crew[faction] >= snap->crew_size[faction];
 }
 
@@ -2793,6 +3032,7 @@ static bool road_work(uint32_t uid)
 static struct work_site *nearest_site(struct work_snapshot *snap, vec2_t pos, 
                                       const struct site_search *ss)
 {
+    snapshot_sites(snap);
     struct work_site *ret = NULL;
     float best = ss->far ? INFINITY : WORK_RADIUS;
     for(int i = 0; i < snap->nsites; i++) {
@@ -3105,6 +3345,19 @@ static void reconsider_work(uint32_t uid, struct automation_state *astate)
     try_assign_work(uid, astate, false);
 }
 
+static int patch_cell(float coord)
+{
+    return (int)floorf(coord / PATCH_CELL);
+}
+
+static int compare_aimed_cells(const void *a, const void *b)
+{
+    const struct aimed_node *na = a, *nb = b;
+    if(na->cz != nb->cz) return (na->cz < nb->cz) ? -1 : 1;
+    if(na->cx != nb->cx) return (na->cx < nb->cx) ? -1 : 1;
+    return 0;
+}
+
 static void note_aimed(struct work_snapshot *snap, uint32_t node)
 {
     int status;
@@ -3112,6 +3365,44 @@ static void note_aimed(struct work_snapshot *snap, uint32_t node)
     if(status == -1)
         return;
     kh_value(snap->aimed, k) = (status == 0) ? kh_value(snap->aimed, k) + 1 : 1;
+    if(!G_EntityExists(node))
+        return;
+    vec2_t pos = G_Pos_GetXZ(node);
+    vec_aimed_push(&snap->aimed_cells, (struct aimed_node){
+        .cx = patch_cell(pos.x),
+        .cz = patch_cell(pos.z),
+        .pos = pos,
+        .node = node,
+        .count = 1
+    });
+}
+
+/* The builders at work on each building, counted in one look over them all */
+static bool count_builders(khash_t(count) *out)
+{
+    kh_clear(count, out);
+    uint32_t *targets = PF_MALLOC(MAX_BUILDERS_COUNTED * sizeof(uint32_t));
+    if(!targets)
+        return false;
+    size_t ntargets = G_Builder_Targets(MAX_BUILDERS_COUNTED, targets);
+    bool ret = (ntargets < MAX_BUILDERS_COUNTED);
+    for(size_t i = 0; ret && i < ntargets; i++) {
+        int status;
+        khiter_t k = kh_put(count, out, targets[i], &status);
+        if(status == -1) {
+            ret = false;
+            break;
+        }
+        kh_value(out, k) = (status == 0) ? kh_value(out, k) + 1 : 1;
+    }
+    PF_FREE(targets);
+    return ret;
+}
+
+static int count_of(khash_t(count) *counts, uint32_t uid)
+{
+    khiter_t k = kh_get(count, counts, uid);
+    return (k == kh_end(counts)) ? 0 : kh_value(counts, k);
 }
 
 static struct work_snapshot *snapshot_get(void)
@@ -3120,29 +3411,6 @@ static struct work_snapshot *snapshot_get(void)
         return &s_snapshot;
     PERF_ENTER();
 
-    vec_entity_t sites;
-    vec_entity_init(&sites);
-    G_StorageSite_GetAll(&sites);
-    vec_request_reset(&s_snapshot.requests);
-    collect_requests(&s_snapshot.requests, &sites);
-
-    s_snapshot.nsites = 0;
-    for(int i = 0; i < vec_size(&sites) && s_snapshot.nsites < MAX_WORK_SITES; i++) {
-        uint32_t uid = vec_AT(&sites, i);
-        if(!unfinished_site(uid))
-            continue;
-        s_snapshot.sites[s_snapshot.nsites++] = (struct work_site){
-            .uid = uid,
-            .faction = G_GetFactionID(uid),
-            .builders = G_Builder_CountOn(uid),
-            .starved = site_starved(uid, &sites),
-            .road = road_work(uid)
-        };
-    }
-    vec_entity_destroy(&sites);
-
-    count_crews(s_snapshot.crew);
-    size_crews(&s_snapshot, s_snapshot.crew_size);
     if(!s_snapshot.pools) {
         s_snapshot.pools = kh_init(pool);
     }
@@ -3152,16 +3420,73 @@ static struct work_snapshot *snapshot_get(void)
         s_snapshot.aimed = kh_init(count);
     }
     kh_clear(count, s_snapshot.aimed);
+    vec_aimed_reset(&s_snapshot.aimed_cells);
     uint32_t targets[2048];
     size_t ntargets = G_Harvester_AimedTargets(ARR_SIZE(targets), targets);
     for(int i = 0; i < ntargets; i++) {
         note_aimed(&s_snapshot, targets[i]);
     }
+    qsort(s_snapshot.aimed_cells.array, vec_size(&s_snapshot.aimed_cells), sizeof(struct aimed_node),
+        compare_aimed_cells);
+    s_snapshot.naimed_sorted = vec_size(&s_snapshot.aimed_cells);
 
+    s_snapshot.sites_valid = false;
+    s_snapshot.requests_valid = false;
     s_snapshot.ndemands = 0;
     s_snapshot.tick = s_tick;
     s_snapshot.valid = true;
     PERF_RETURN(&s_snapshot);
+}
+
+/* The snapshot's sites to be built and the crews for them, gathered the first time they are asked for in its tick */
+static void snapshot_sites(struct work_snapshot *snap)
+{
+    if(snap->sites_valid)
+        return;
+    PERF_ENTER();
+
+    vec_entity_t sites;
+    vec_entity_init(&sites);
+    G_StorageSite_GetAll(&sites);
+    if(!snap->builders) {
+        snap->builders = kh_init(count);
+    }
+    bool counted = count_builders(snap->builders);
+    snap->nsites = 0;
+    for(int i = 0; i < vec_size(&sites) && snap->nsites < MAX_WORK_SITES; i++) {
+        uint32_t uid = vec_AT(&sites, i);
+        if(!unfinished_site(uid))
+            continue;
+        snap->sites[snap->nsites++] = (struct work_site){
+            .uid = uid,
+            .faction = G_GetFactionID(uid),
+            .builders = counted ? count_of(snap->builders, uid) : G_Builder_CountOn(uid),
+            .starved = site_starved(uid, &sites),
+            .road = road_work(uid)
+        };
+    }
+    vec_entity_destroy(&sites);
+
+    count_crews(snap->crew);
+    size_crews(snap, snap->crew_size);
+    snap->sites_valid = true;
+    PERF_RETURN_VOID();
+}
+
+/* The snapshot's requests, collected the first time they are asked for in its tick */
+static const vec_request_t *snapshot_requests(struct work_snapshot *snap)
+{
+    if(snap->requests_valid)
+        return &snap->requests;
+    PERF_ENTER();
+    vec_entity_t sites;
+    vec_entity_init(&sites);
+    G_StorageSite_GetAll(&sites);
+    vec_request_reset(&snap->requests);
+    collect_requests(&snap->requests, &sites);
+    vec_entity_destroy(&sites);
+    snap->requests_valid = true;
+    PERF_RETURN(&snap->requests);
 }
 
 static int aimed_at(const struct work_snapshot *snap, uint32_t node)
@@ -3172,18 +3497,44 @@ static int aimed_at(const struct work_snapshot *snap, uint32_t node)
 
 /* The gatherers bound for the patch of nodes about a point, so that a patch
  * fills before the next is worked */
+static int aimed_in(const struct aimed_node *an, vec2_t at)
+{
+    if(distance(an->pos, at) > PATCH_RADIUS || !G_EntityExists(an->node))
+        return 0;
+    return an->count;
+}
+
+/* The first of the snapshot's sorted nodes not before the cell */
+static size_t aimed_cell_first(const struct work_snapshot *snap, int cx, int cz)
+{
+    struct aimed_node key = (struct aimed_node){ .cx = cx, .cz = cz };
+    size_t lo = 0, hi = snap->naimed_sorted;
+    while(lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if(compare_aimed_cells(&vec_AT((vec_aimed_t*)&snap->aimed_cells, mid), &key) < 0) {
+            lo = mid + 1;
+        }else{
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
 static int aimed_near(const struct work_snapshot *snap, vec2_t at)
 {
     int ret = 0;
-    uint32_t node;
-    uint32_t count;
-    kh_foreach(snap->aimed, node, count, {
-        if(!G_EntityExists(node))
-            continue;
-        if(distance(G_Pos_GetXZ(node), at) <= PATCH_RADIUS) {
-            ret += count;
+    int cx = patch_cell(at.x), cz = patch_cell(at.z);
+    for(int dz = -1; dz <= 1; dz++) {
+        for(size_t i = aimed_cell_first(snap, cx - 1, cz + dz); i < snap->naimed_sorted; i++) {
+            const struct aimed_node *an = &vec_AT((vec_aimed_t*)&snap->aimed_cells, i);
+            if(an->cz != cz + dz || an->cx > cx + 1)
+                break;
+            ret += aimed_in(an, at);
         }
-    });
+    }
+    for(size_t i = snap->naimed_sorted; i < vec_size(&snap->aimed_cells); i++) {
+        ret += aimed_in(&vec_AT((vec_aimed_t*)&snap->aimed_cells, i), at);
+    }
     return ret;
 }
 
@@ -3558,6 +3909,9 @@ static int gatherers_for_draw_now(int faction, const char *rname, const struct w
     float rates[512];
     size_t nnodes = 0;
     float reach = option(faction, OPT_REACH);
+    struct node_at listed[ARR_SIZE(nodes)];
+    size_t nlisted;
+    bool all_listed = nodes_listed(rname, ARR_SIZE(listed), listed, &nlisted);
     for(int i = 0; i < vec_size(&sites) && nnodes < ARR_SIZE(nodes); i++) {
         uint32_t site = vec_AT(&sites, i);
         if(G_EntityIsZombie(site) || G_GetFactionID(site) != faction || G_StorageSite_GetUseAlt(site))
@@ -3565,8 +3919,10 @@ static int gatherers_for_draw_now(int faction, const char *rname, const struct w
         if(!G_StorageSite_Accepts(site, rname) || G_StorageSite_GetCapacity(site, rname) <= 0)
             continue;
         uint32_t found[512];
-        size_t nfound = G_Pos_EntsInCircleWithPred(G_Pos_GetXZ(site), reach, found, ARR_SIZE(found),
-            node_of_good, (void*)rname);
+        size_t nfound = all_listed
+            ? nodes_in_circle(listed, nlisted, G_Pos_GetXZ(site), reach, ARR_SIZE(found), found)
+            : G_Pos_EntsInCircleWithPred(G_Pos_GetXZ(site), reach, found, ARR_SIZE(found),
+                node_of_good, (void*)rname);
         for(size_t j = 0; j < nfound && nnodes < ARR_SIZE(nodes); j++) {
             bool seen = false;
             for(size_t k = 0; k < nnodes; k++) {
@@ -3710,7 +4066,7 @@ static struct good_demand *good_demand_get(struct work_snapshot *snap, int facti
     *ret = (struct good_demand){
         .faction = faction,
         .target = target,
-        .need = resource_need(faction, rname, &snap->requests),
+        .need = resource_need(faction, rname, snapshot_requests(snap)),
         .workers = G_Harvester_CountGathering(faction, rname),
         .wanted = gatherers_allowed(faction, rname,
             gatherers_wanted(surplus, shortfall, target,
@@ -3920,6 +4276,7 @@ static uint32_t node_for(uint32_t uid, const struct automation_state *astate, co
 /* Why the nearest unfinished site, if any, took no builder */
 static void note_passed_site(uint32_t uid, struct work_snapshot *snap, vec2_t pos, int faction, int district)
 {
+    snapshot_sites(snap);
     struct work_site *nearest = NULL;
     float best = 0.0f;
     for(int i = 0; i < snap->nsites; i++) {
@@ -4472,8 +4829,26 @@ static uint64_t tick_us(uint64_t since)
     return (SDL_GetPerformanceCounter() - since) * 1000000 / SDL_GetPerformanceFrequency();
 }
 
+static void log_tick_prof(uint64_t t0, uint64_t t0b, uint64_t t1, uint64_t t2, uint64_t t2b, uint64_t t3)
+{
+    struct sval setting;
+    if(Settings_Get("pf.debug.log_perf_csv", &setting) == SS_OKAY && setting.as_bool
+    && tick_us(t0) > 5000) {
+        uint64_t freq = SDL_GetPerformanceFrequency();
+        fprintf(stdout, "[auto-prof] %u,%lu,%lu,%lu,%lu,%lu,%lu\n", s_tick,
+            (unsigned long)((t0b - t0) * 1000000 / freq),
+            (unsigned long)((t1 - t0b) * 1000000 / freq),
+            (unsigned long)((t2 - t1) * 1000000 / freq),
+            (unsigned long)((t2b - t2) * 1000000 / freq),
+            (unsigned long)((t3 - t2b) * 1000000 / freq),
+            (unsigned long)tick_us(t3));
+    }
+}
+
 /* The automation's tick is due on the sixtieth after the twentieth's own, so that
- * its work and the movement's do not fall to the same frame */
+ * its work and the movement's do not fall to the same frame, and the judging
+ * pass's share on the sixtieth after that
+ */
 static void on_20hz_tick(void *user, void *event)
 {
     s_tick_due = true;
@@ -4481,9 +4856,19 @@ static void on_20hz_tick(void *user, void *event)
 
 static void on_60hz_tick(void *user, void *event)
 {
+    if(s_judging_due) {
+        s_judging_due = false;
+        uint64_t t0 = SDL_GetPerformanceCounter();
+        PERF_PUSH("automation::judging_step");
+        judging_step();
+        PERF_POP();
+        uint64_t t1 = SDL_GetPerformanceCounter();
+        log_tick_prof(t0, t0, t0, t0, t0, t1);
+    }
     if(!s_tick_due)
         return;
     s_tick_due = false;
+    s_judging_due = s_judging.active;
     s_tick++;
     uint64_t t0 = SDL_GetPerformanceCounter();
     PERF_PUSH("automation::recompute_idle");
@@ -4510,19 +4895,9 @@ static void on_60hz_tick(void *user, void *event)
         PERF_PUSH("automation::assign_work");
         assign_work();
         PERF_POP();
+        s_judging_due = s_judging.active;
     }
-    struct sval setting;
-    if(Settings_Get("pf.debug.log_perf_csv", &setting) == SS_OKAY && setting.as_bool
-    && tick_us(t0) > 5000) {
-        uint64_t freq = SDL_GetPerformanceFrequency();
-        fprintf(stdout, "[auto-prof] %u,%lu,%lu,%lu,%lu,%lu,%lu\n", s_tick,
-            (unsigned long)((t0b - t0) * 1000000 / freq),
-            (unsigned long)((t1 - t0b) * 1000000 / freq),
-            (unsigned long)((t2 - t1) * 1000000 / freq),
-            (unsigned long)((t2b - t2) * 1000000 / freq),
-            (unsigned long)((t3 - t2b) * 1000000 / freq),
-            (unsigned long)tick_us(t3));
-    }
+    log_tick_prof(t0, t0b, t1, t2, t2b, t3);
 }
 
 static void on_update_ui(void *user, void *event)
@@ -4692,14 +5067,20 @@ bool G_Automation_Init(void)
         goto fail_reassigned;
     s_tick = 0;
     vec_request_init(&s_snapshot.requests);
+    vec_aimed_init(&s_snapshot.aimed_cells);
     vec_priority_init(&s_priorities);
     vec_district_init(&s_kept_home);
     vec_district_init(&s_carried_out);
     for(int i = 0; i < MAX_FACTIONS; i++) {
         s_crew_size[i] = CREW_AUTO;
+        s_snapshot.crew_size[i] = CREW_SIZE;
     }
     reset_options();
     s_snapshot.valid = false;
+    vec_request_init(&s_judging.requests);
+    s_judging.active = false;
+    s_judging_due = false;
+    s_nlanes_next = 0;
 
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     E_Global_Register(EVENT_60HZ_TICK, on_60hz_tick, NULL, G_RUNNING);
@@ -4827,6 +5208,8 @@ void G_Automation_Shutdown(void)
     E_Global_Unregister(EVENT_60HZ_TICK, on_60hz_tick);
     memset(s_nupkeep, 0, sizeof(s_nupkeep));
     vec_request_destroy(&s_snapshot.requests);
+    vec_aimed_destroy(&s_snapshot.aimed_cells);
+    vec_request_destroy(&s_judging.requests);
     vec_priority_destroy(&s_priorities);
     vec_district_destroy(&s_kept_home);
     vec_district_destroy(&s_carried_out);
@@ -5124,8 +5507,9 @@ static bool more_urgent_work(uint32_t uid, struct automation_state *astate, stru
 {
     int faction = G_GetFactionID(uid);
     if(astate->automatic_transport && !share_full(snap, uid, astate, SHARE_CARRY)) {
-        for(int i = 0; i < vec_size(&snap->requests); i++) {
-            const struct job_request *req = &vec_AT(&snap->requests, i);
+        const vec_request_t *requests = snapshot_requests(snap);
+        for(int i = 0; i < vec_size(requests); i++) {
+            const struct job_request *req = &vec_AT((vec_request_t*)requests, i);
             if(req->shortfall <= 0 || G_GetFactionID(req->site) != faction)
                 continue;
             if(astate->home_district && G_District_Of(req->site) != astate->home_district)
@@ -5291,8 +5675,9 @@ static bool carry_wanted(uint32_t uid, struct automation_state *astate, struct w
     vec_source_init(&sources);
     bool ret = false;
     int faction = G_GetFactionID(uid);
-    for(int i = 0; !ret && i < vec_size(&snap->requests); i++) {
-        const struct job_request *req = &vec_AT(&snap->requests, i);
+    const vec_request_t *requests = snapshot_requests(snap);
+    for(int i = 0; !ret && i < vec_size(requests); i++) {
+        const struct job_request *req = &vec_AT((vec_request_t*)requests, i);
         if(req->shortfall <= 0 || G_GetFactionID(req->site) != faction)
             continue;
         if(astate->home_district && G_District_Of(req->site) != astate->home_district)
@@ -5455,9 +5840,9 @@ bool G_Automation_OutputStocked(uint32_t site, const char *rname, int limit)
 {
     int faction = G_GetFactionID(site);
     uint32_t pool = pool_representative(site);
-    struct work_snapshot *snap = snapshot_get();
-    for(int i = 0; i < vec_size(&snap->requests); i++) {
-        const struct job_request *req = &vec_AT(&snap->requests, i);
+    const vec_request_t *requests = snapshot_requests(snapshot_get());
+    for(int i = 0; i < vec_size(requests); i++) {
+        const struct job_request *req = &vec_AT((vec_request_t*)requests, i);
         if(req->site == pool || G_GetFactionID(req->site) != faction || strcmp(req->rname, rname))
             continue;
         if(could_serve(site, req))

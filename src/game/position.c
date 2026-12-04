@@ -461,6 +461,16 @@ bool G_Pos_HasFrom(khash_t(pos) *table, uint32_t uid)
     return (kh_get(pos, table, uid) != kh_end(table));
 }
 
+bool G_Pos_InCircle(vec2_t xz_point, vec2_t centre, float range)
+{
+    if(range < 0.0f)
+        return false;
+    int64_t dx = (int64_t)BG_SCALE_F(xz_point.x) - BG_SCALE_F(centre.x);
+    int64_t dz = (int64_t)BG_SCALE_F(xz_point.z) - BG_SCALE_F(centre.z);
+    int64_t ir = BG_SCALE_F(range);
+    return dx * dx + dz * dz <= ir * ir;
+}
+
 void G_Pos_Delete(uint32_t uid)
 {
     ASSERT_IN_MAIN_THREAD();

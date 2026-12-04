@@ -770,6 +770,8 @@ int            G_Pos_EntsInCircleFrom(struct bg_ent_s *tree, struct kh_id_s *fla
 int            G_Pos_EntsInCircleWithPred(vec2_t xz_point, float range, uint32_t *out, size_t maxout,
                                   bool (*predicate)(uint32_t ent, void *arg), void *arg);
 int            G_Pos_EntsNearSegment(vec2_t a, vec2_t b, vec_entity_t *out);
+/* Whether the point lies within the circle as the queries of the grid reckon it */
+bool           G_Pos_InCircle(vec2_t xz_point, vec2_t centre, float range);
 
 uint32_t       G_Pos_Nearest(vec2_t xz_point);
 uint32_t       G_Pos_NearestWithPred(vec2_t xz_point, 
@@ -896,6 +898,8 @@ int         G_Resource_FreePlaces(const char *rname, int faction);
 bool        G_Resource_AnyInTerritory(const char *rname, int faction);
 /* Appends the resources that take only so many gatherers at once */
 void        G_Resource_GetAllLimited(vec_entity_t *out);
+/* Every resource of the good, in no order but the same for the same history */
+void        G_Resource_GetAllNamed(const char *rname, vec_entity_t *out);
 bool        G_Resource_SetReplenishAmount(uint32_t uid, const char *rname, int amount);
 int         G_Resource_GetReplenishAmount(uint32_t uid, const char *rname);
 int         G_Resource_GetRestoredAmount(uint32_t uid);

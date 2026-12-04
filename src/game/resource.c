@@ -407,6 +407,17 @@ void G_Resource_GetAllLimited(vec_entity_t *out)
     });
 }
 
+void G_Resource_GetAllNamed(const char *rname, vec_entity_t *out)
+{
+    uint32_t uid;
+    struct rstate rs;
+    kh_foreach(s_entity_state_table, uid, rs, {
+        if(!strcmp(rs.name, rname)) {
+            vec_entity_push(out, uid);
+        }
+    });
+}
+
 int G_Resource_FreePlaces(const char *rname, int faction)
 {
     int ret = 0;
