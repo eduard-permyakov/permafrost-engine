@@ -1275,6 +1275,44 @@ static const char *asked_member(int faction, size_t nmembers, const char **membe
     return ret;
 }
 
+/* The member asked for of each set of goods met while the requests are
+ * collected: it is the same for every store of a faction that eats the set */
+struct asked_memo{
+    int         faction;
+    size_t      nmembers;
+    const char *members[MAX_RESOURCES];
+    const char *asked;
+};
+
+static bool same_members(const struct asked_memo *memo, int faction, size_t nmembers, const char **members)
+{
+    if(memo->faction != faction || memo->nmembers != nmembers)
+        return false;
+    for(size_t i = 0; i < nmembers; i++) {
+        if(strcmp(memo->members[i], members[i]))
+            return false;
+    }
+    return true;
+}
+
+static const char *asked_member_once(struct asked_memo *memo, size_t *inout_n, size_t cap, int faction,
+                                     size_t nmembers, const char **members, const vec_entity_t *sites)
+{
+    for(size_t i = 0; i < *inout_n; i++) {
+        if(same_members(&memo[i], faction, nmembers, members))
+            return memo[i].asked;
+    }
+    const char *ret = asked_member(faction, nmembers, members, sites);
+    if(*inout_n < cap) {
+        struct asked_memo *slot = &memo[(*inout_n)++];
+        slot->faction = faction;
+        slot->nmembers = nmembers;
+        memcpy(slot->members, members, nmembers * sizeof(const char*));
+        slot->asked = ret;
+    }
+    return ret;
+}
+
 static void note_site_waits(const vec_entity_t *sites)
 {
     s_nsite_waits = 0;
@@ -1335,6 +1373,8 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
     }
     memset(s_nupkeep, 0, sizeof(s_nupkeep));
     note_site_waits(sites);
+    struct asked_memo asked[16];
+    size_t nasked = 0;
 
     for(int i = 0; i < vec_size(sites); i++) {
 
@@ -1366,7 +1406,7 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
                     }
                     en_route += pool_en_route(site, members[m]);
                 }
-                rname = asked_member(G_GetFactionID(site), nmembers, members, sites);
+                rname = asked_member_once(asked, &nasked, ARR_SIZE(asked), G_GetFactionID(site), nmembers, members, sites);
             }
 
             int want = G_StorageSite_Request(site, rname);
