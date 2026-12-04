@@ -126,6 +126,14 @@
  * the hub before any goes further afield, without all crowding the nearest
  * one, and a node takes no more than fit about its rim */
 #define CROWD_SLACK                  (40.0f)
+/* The first ring a gathering node is looked for in, doubled until the reach */
+#define NODE_RING_FIRST              (160.0f)
+/* Searches for a good's nodes about a point remembered, and the ticks one
+ * that found none is held to: nodes of a good there was none of come back
+ * by the season, not by the tick */
+#define NODE_MEMO_SLOTS              (512)
+#define NODE_MEMO_NODES              (512)
+#define NODE_NONE_TICKS              (40)
 /* How much further a worker goes for a food the less of it is in store, and how
  * much behind another his own must be for him to leave it */
 #define STOCK_MINUTE_SLACK           (60.0f)
@@ -170,6 +178,11 @@
  * shortfall does not draw a crowd that is let go all at once when it is met */
 #define ALLOWED_STEP_TICKS           (400)
 #define ALLOWED_STEP_UP              (2)
+/* One that found nothing to build or gather looks again after this long, the
+ * workers a pass apart, so that a crowd of idle ones does not search the map
+ * for nodes at every pass */
+#define IDLE_RETRY_TICKS             (60)
+#define IDLE_RETRY_SPREAD            (4)
 /* Gatherers leave off to build a site that has fewer builders than this */
 #define SITE_BUILDERS                (3)
 /* A road tile takes one builder beyond its founder */
@@ -227,6 +240,8 @@ struct automation_state{
     /* Called up, it takes no work of its own finding and waits to be made
      * into another unit */
     bool              mobilized;
+    /* The tick before which one that found no work does not look for it again */
+    uint32_t          work_retry_tick;
     /* When a cart was last wanted for a haul between districts; not saved */
     uint32_t          far_tick;
 };
@@ -545,6 +560,21 @@ static vec_entity_t    s_stopping;
 /* Keyed by site and resource */
 static khash_t(pending)*s_pending;
 static uint32_t        s_tick;
+
+/* What a search for a good's nodes about a point found: the points are the
+ * hubs, so that hundreds of workers' searches are a dozen; held for the rest
+ * of the tick, and one that found none for NODE_NONE_TICKS */
+struct node_memo{
+    char        rname[64];
+    vec2_t      origin;
+    float       radius;
+    uint32_t    tick;
+    bool        used;
+    uint32_t    nnodes;
+    uint32_t    nodes[NODE_MEMO_NODES];
+};
+
+static struct node_memo  s_node_memo[NODE_MEMO_SLOTS];
 static struct work_snapshot s_snapshot;
 static khash_t(trace)  *s_traces;
 static khash_t(events) *s_events;
@@ -2930,12 +2960,75 @@ static bool in_home_territory(int faction, int home, uint32_t node)
  * about it, the gatherers already bound for one weighing against it, for
  * one that roams, only in a district that wants the good, and for one with
  * a home, only within its home's territory */
-static uint32_t best_resource(uint32_t uid, vec2_t origin, const char *rname, float radius,
-                              bool roams, int home, struct work_snapshot *snap)
+static struct node_memo *node_memo_slot(const char *rname, vec2_t origin, float radius)
+{
+    uint32_t h = 2166136261u;
+    for(const char *c = rname; *c; c++) {
+        h = (h ^ (uint8_t)*c) * 16777619u;
+    }
+    uint32_t bits[3];
+    memcpy(&bits[0], &origin.x, sizeof(float));
+    memcpy(&bits[1], &origin.z, sizeof(float));
+    memcpy(&bits[2], &radius, sizeof(float));
+    for(int i = 0; i < 3; i++) {
+        h = (h ^ bits[i]) * 16777619u;
+    }
+    return &s_node_memo[h % NODE_MEMO_SLOTS];
+}
+
+static bool node_memo_holds(const struct node_memo *m, const char *rname, vec2_t origin, float radius)
+{
+    if(!m->used || m->radius != radius || m->origin.x != origin.x || m->origin.z != origin.z)
+        return false;
+    if(strcmp(m->rname, rname))
+        return false;
+    return (m->tick == s_tick) || (m->nnodes == 0 && s_tick - m->tick < NODE_NONE_TICKS);
+}
+
+/* The nodes of the good about the point, as G_Harvester_ResourcesNear finds
+ * them, which reads no more of the worker than its place, left out of it */
+static size_t nodes_near(uint32_t uid, vec2_t origin, const char *rname, float radius,
+                         size_t maxout, uint32_t out[])
+{
+    struct node_memo *m = node_memo_slot(rname, origin, radius);
+    if(!node_memo_holds(m, rname, origin, radius)) {
+        pf_strlcpy(m->rname, rname, sizeof(m->rname));
+        m->origin = origin;
+        m->radius = radius;
+        m->tick = s_tick;
+        m->used = true;
+        m->nnodes = G_Harvester_ResourcesNear(uid, origin, rname, radius, NODE_MEMO_NODES, m->nodes);
+    }
+    size_t ret = MIN(m->nnodes, maxout);
+    memcpy(out, m->nodes, ret * sizeof(uint32_t));
+    return ret;
+}
+
+/* Whether a search of the whole map from the point found no node of the
+ * good of late; otherwise the nearest, searched and remembered when none */
+static uint32_t nearest_node_anywhere(uint32_t uid, vec2_t origin, const char *rname)
+{
+    struct node_memo *m = node_memo_slot(rname, origin, -1.0f);
+    if(node_memo_holds(m, rname, origin, -1.0f) && m->nnodes == 0)
+        return NULL_UID;
+    uint32_t ret = G_Harvester_NearestResource(uid, origin, rname, 0.0f);
+    if(ret == NULL_UID) {
+        pf_strlcpy(m->rname, rname, sizeof(m->rname));
+        m->origin = origin;
+        m->radius = -1.0f;
+        m->tick = s_tick;
+        m->used = true;
+        m->nnodes = 0;
+    }
+    return ret;
+}
+
+static uint32_t best_resource_within(uint32_t uid, vec2_t origin, const char *rname, float radius,
+                                     bool roams, int home, struct work_snapshot *snap, float *out_score)
 {
     uint32_t nodes[512];
     float scores[512];
-    size_t nnodes = G_Harvester_ResourcesNear(uid, origin, rname, radius, ARR_SIZE(nodes), nodes);
+    size_t nnodes = nodes_near(uid, origin, rname, radius, ARR_SIZE(nodes), nodes);
     float worker_radius = G_GetSelectionRadius(uid);
     int faction = G_GetFactionID(uid);
     bool crowded = false, cut_off = false;
@@ -2972,6 +3065,7 @@ static uint32_t best_resource(uint32_t uid, vec2_t origin, const char *rname, fl
                 fprintf(stdout, "[auto-node] %u,%u,%.1f,%d,%d,%d\n", uid, nodes[best], scores[best],
                     aimed_at(snap, nodes[best]), node_capacity(nodes[best], worker_radius), (int)nnodes);
             }
+            *out_score = scores[best];
             return nodes[best];
         }
         scores[best] = INFINITY;
@@ -2979,6 +3073,27 @@ static uint32_t best_resource(uint32_t uid, vec2_t origin, const char *rname, fl
     }
     s_node_why = cut_off ? "cut_off" : crowded ? "crowded" : "no_node";
     return NULL_UID;
+}
+
+/* The best node within 'radius' of the origin, looked for in rings that grow
+ * out from it: a node's score is never under its distance, so one scoring
+ * within a ring is the best of the whole circle, and the farther rings,
+ * which hold most of the town about them, are searched only when the nearer
+ * have nothing for the worker
+ */
+static uint32_t best_resource(uint32_t uid, vec2_t origin, const char *rname, float radius,
+                              bool roams, int home, struct work_snapshot *snap)
+{
+    float ring = MIN(radius, NODE_RING_FIRST);
+    while(true) {
+        float score = INFINITY;
+        uint32_t ret = best_resource_within(uid, origin, rname, ring, roams, home, snap, &score);
+        if(ret != NULL_UID && (score <= ring || ring >= radius))
+            return ret;
+        if(ring >= radius)
+            return NULL_UID;
+        ring = MIN(radius, ring * 2.0f);
+    }
 }
 
 /* Whether one of the hub cluster's buildings takes the good into its stores */
@@ -3025,7 +3140,7 @@ static uint32_t gather_node(uint32_t uid, const struct automation_state *astate,
         astate->home_district, snap);
     if(ret == NULL_UID && astate->home_district == 0
     && (pinned || option(faction, OPT_ROAM_FAR) != 0.0f)) {
-        ret = G_Harvester_NearestResource(uid, origin, rname, 0.0f);
+        ret = nearest_node_anywhere(uid, origin, rname);
         if(ret == NULL_UID)
             s_node_why = "none_left";
     }
@@ -4013,7 +4128,8 @@ static void assign_work(void)
         /* A carrier handed a job in this pass is still counted idle until the next tick */
         if(!astate || astate->state != STATE_IDLE || !idle(uid))
             continue;
-        if(try_assign_work(uid, astate, false))
+        bool given = s_tick >= astate->work_retry_tick && try_assign_work(uid, astate, false);
+        if(given)
             continue;
         vec_entity_push(&unassigned, uid);
         if(waiting_carrier(uid, astate)) {
@@ -4032,8 +4148,12 @@ static void assign_work(void)
             trace_carry_taken(uid);
             continue;
         }
-        if(!try_assign_work(uid, astate, true)) {
+        if(s_tick < astate->work_retry_tick)
+            continue;
+        bool given = try_assign_work(uid, astate, true);
+        if(!given) {
             trace_note(uid, "idle", "taken", "no_work", NULL, NULL_UID);
+            astate->work_retry_tick = s_tick + IDLE_RETRY_TICKS + (uid % IDLE_RETRY_SPREAD) * JOB_PASS_TICKS;
         }
     }
     vec_entity_destroy(&unassigned);
@@ -4233,6 +4353,7 @@ void G_Automation_RemoveEntity(uint32_t uid)
 
 bool G_Automation_Init(void)
 {
+    memset(s_node_memo, 0, sizeof(s_node_memo));
     if((s_entity_state_table = kh_init(state)) == NULL)
         goto fail_entity_state_table;
     if((s_transport_count = kh_init(count)) == NULL)
