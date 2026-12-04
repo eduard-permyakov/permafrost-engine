@@ -892,6 +892,8 @@ void        G_Resource_SetMaxGatherers(uint32_t uid, int max);
 /* The places left for gatherers at the faction's and nobody's resources of
  * the good, or -1 if one of them takes any number */
 int         G_Resource_FreePlaces(const char *rname, int faction);
+/* Whether any node of the good with something left to gather lies in one of the faction's districts */
+bool        G_Resource_AnyInTerritory(const char *rname, int faction);
 /* Appends the resources that take only so many gatherers at once */
 void        G_Resource_GetAllLimited(vec_entity_t *out);
 bool        G_Resource_SetReplenishAmount(uint32_t uid, const char *rname, int amount);
@@ -1630,6 +1632,67 @@ bool  G_Automation_GetWorkersCarryOut(int district);
 void  G_Automation_SetCarryOutMode(int district, enum carry_out_mode mode);
 size_t G_Automation_CarryLanes(int faction, size_t maxout, struct carry_lane out[]);
 enum carry_out_mode G_Automation_GetCarryOutMode(int district);
+
+/* The supply chain as the scripts describe it, and what a walk of it from
+ * the goods that leave it back to those gathered finds: what is asked of each
+ * good and each process a minute, what each could give, and the hands for it.
+ * Read by nothing yet but those who ask
+ */
+#define CHAIN_NAME_LEN   (32)
+#define CHAIN_MAX_PARTS  (6)
+#define CHAIN_MAX_GOODS  (64)
+#define CHAIN_MAX_STEPS  (96)
+
+struct chain_amount{
+    char  good[CHAIN_NAME_LEN];
+    float amount;
+};
+
+struct chain_good{
+    char  name[CHAIN_NAME_LEN];
+    /* Asked of it a minute in all, and of that by what leaves the chain */
+    float demand;
+    float final;
+    /* The most links between it and a good that leaves the chain */
+    int   depth;
+    /* How many processes with a standing workshop make it; gathered with none */
+    int   makers;
+    bool  gathered;
+    /* What could be had of it a minute; under 0 for a gathered good with no bound */
+    float capacity;
+    /* For a gathered good: what a gatherer brings a minute, the places at its
+     * nodes (under 0 with no bound) and those taken, and the gatherers for the demand */
+    float pace;
+    int   places;
+    int   places_held;
+    int   hands;
+    int   stock_target;
+};
+
+struct chain_step{
+    char  process[CHAIN_NAME_LEN];
+    float cycle_s;
+    /* The cycles asked of it a minute and the most its posts could run */
+    float cycles;
+    float capacity;
+    int   workshops;
+    int   posts;
+    int   manned;
+    /* The posts that would run the cycles asked */
+    int   hands;
+    /* The posts asked of its busiest workshop by all the processes that one
+     * runs, over the posts it has: over 1 it cannot run them all */
+    float crowding;
+};
+
+bool G_Chain_SetProcess(const char *name, size_t nin, const struct chain_amount *in,
+                        size_t nout, const struct chain_amount *out, float cycle_s);
+bool G_Chain_Offer(uint32_t workshop, const char *process, int posts);
+void G_Chain_Withdraw(uint32_t workshop);
+/* A rate at which a good leaves the chain, under a name of the caller's; none at 0 */
+bool G_Chain_SetSink(int faction, const char *name, const char *good, float per_min);
+void G_Chain_Walk(int faction, size_t *inout_ngoods, struct chain_good *out_goods,
+                  size_t *inout_nsteps, struct chain_step *out_steps);
 
 /* How many of a faction's workers of no district build at once. A size 
  * under 0, which a faction starts with, leaves it to the automation: the 

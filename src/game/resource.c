@@ -430,6 +430,25 @@ int G_Resource_FreePlaces(const char *rname, int faction)
     return ret;
 }
 
+bool G_Resource_AnyInTerritory(const char *rname, int faction)
+{
+    uint32_t uid;
+    struct rstate rs;
+    kh_foreach(s_entity_state_table, uid, rs, {
+        if(strcmp(rs.name, rname) || rs.dormant || rs.amount <= 0)
+            continue;
+        if(G_FlagsGet(uid) & ENTITY_FLAG_ZOMBIE)
+            continue;
+        int owner = G_GetFactionID(uid);
+        if(owner != 0 && owner != faction)
+            continue;
+        float cost;
+        if(G_District_OfNode(faction, uid, &cost) != 0)
+            return true;
+    });
+    return false;
+}
+
 void G_Resource_SetMaxGatherers(uint32_t uid, int max)
 {
     struct rstate *rs = rstate_get(uid);

@@ -468,6 +468,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
         [MEM_SUB_GAME_AUTOMATION]   = "automation",
         [MEM_SUB_GAME_BUILDER]      = "builder",
         [MEM_SUB_GAME_BUILDING]     = "building",
+        [MEM_SUB_GAME_CHAIN]        = "chain",
         [MEM_SUB_GAME_CLUSTER]      = "cluster",
         [MEM_SUB_GAME_COMBAT]       = "combat",
         [MEM_SUB_GAME_COMMAND]      = "command",

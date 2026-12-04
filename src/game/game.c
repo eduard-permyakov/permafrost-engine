@@ -62,6 +62,7 @@
 #include "district.h"
 #include "provision.h"
 #include "posts.h"
+#include "chain.h"
 #include "duty.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
@@ -244,6 +245,7 @@ static void g_init_map(void)
     G_Automation_Init();
     G_Provision_Init(s_gs.map);
     G_Posts_Init(s_gs.map);
+    G_Chain_Reset();
     G_Duty_Init(s_gs.map);
     Move_Wander_Init(s_gs.map);
     G_Group_Init();
@@ -1195,6 +1197,7 @@ static void g_clear_map_state(void)
         G_Duty_Shutdown();
         Move_Wander_Shutdown();
         G_Posts_Shutdown();
+        G_Chain_Reset();
         G_Group_Shutdown();
         G_District_Shutdown();
         G_Cluster_Shutdown();
@@ -3396,6 +3399,7 @@ bool G_RemoveEntity(uint32_t uid)
     G_Automation_RemoveEntity(uid);
     G_Provision_RemoveEntity(uid);
     G_Posts_RemoveEntity(uid);
+    G_Chain_Withdraw(uid);
     G_Group_RemoveEntity(uid);
     G_Duty_RemoveEntity(uid);
     Move_Wander_RemoveEntity(uid);
@@ -4097,6 +4101,7 @@ void G_Zombiefy(uint32_t uid, bool invis)
     G_StorageSite_RemoveEntity(uid);
     /* Its post holders are let out while it can still let them out */
     G_Posts_RemoveEntity(uid);
+    G_Chain_Withdraw(uid);
     G_Garrison_RemoveGarrison(uid);
     G_Garrison_RemoveGarrisonable(uid);
     G_Population_RemoveContributor(uid);

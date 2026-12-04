@@ -397,6 +397,11 @@ static PyObject *PyPf_set_carry_out_mode(PyObject *self, PyObject *args);
 static PyObject *PyPf_crew_size(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_crew_size(PyObject *self, PyObject *args);
 static PyObject *PyPf_crew_follows_sites(PyObject *self, PyObject *args);
+static PyObject *PyPf_chain_set_process(PyObject *self, PyObject *args);
+static PyObject *PyPf_chain_offer(PyObject *self, PyObject *args);
+static PyObject *PyPf_chain_withdraw(PyObject *self, PyObject *args);
+static PyObject *PyPf_chain_set_sink(PyObject *self, PyObject *args);
+static PyObject *PyPf_chain_walk(PyObject *self, PyObject *args);
 static PyObject *PyPf_crew_busy(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_automation_option(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_good_class(PyObject *self, PyObject *args);
@@ -1568,6 +1573,33 @@ static PyMethodDef pf_module_methods[] = {
     {"crew_follows_sites",
     (PyCFunction)PyPf_crew_follows_sites, METH_VARARGS,
     "Takes a faction ID. Returns whether the size of its crew is left to the automation."},
+
+    {"chain_set_process",
+    (PyCFunction)PyPf_chain_set_process, METH_VARARGS,
+    "Takes a name, a dictionary of the goods a cycle uses and their amounts, one of those it makes, and "
+    "a cycle's seconds. Describes a step of the supply chain to the engine, replacing one of the name. "
+    "Returns whether it was taken."},
+
+    {"chain_offer",
+    (PyCFunction)PyPf_chain_offer, METH_VARARGS,
+    "Takes an entity UID, a process name and a number of posts: the entity runs the process, a cycle at "
+    "a time at each post. Returns whether the process is known."},
+
+    {"chain_withdraw",
+    (PyCFunction)PyPf_chain_withdraw, METH_VARARGS,
+    "Takes an entity UID. It runs no process any more."},
+
+    {"chain_set_sink",
+    (PyCFunction)PyPf_chain_set_sink, METH_VARARGS,
+    "Takes a faction ID, a name of the caller's, a good and a rate a minute at which the good leaves the "
+    "supply chain, replacing the faction's sink of that name; a rate of 0 removes it."},
+
+    {"chain_walk",
+    (PyCFunction)PyPf_chain_walk, METH_VARARGS,
+    "Takes a faction ID. Walks its supply chain from its sinks back to the goods gathered and returns a "
+    "tuple of two lists of dictionaries: the goods (name, demand, final, depth, makers, gathered, capacity, "
+    "pace, places, places_held, hands, stock_target) and the processes (process, cycle_s, cycles, capacity, "
+    "workshops, posts, manned, hands, crowding). A capacity or places under 0 has no bound."},
 
     {"set_automation_option",
     (PyCFunction)PyPf_set_automation_option, METH_VARARGS,
@@ -6937,6 +6969,128 @@ static PyObject *PyPf_crew_follows_sites(PyObject *self, PyObject *args)
     if(G_Automation_CrewFollowsSites(faction))
         Py_RETURN_TRUE;
     Py_RETURN_FALSE;
+}
+
+static bool chain_parts(PyObject *dict, struct chain_amount out[CHAIN_MAX_PARTS], size_t *out_n)
+{
+    PyObject *key, *value;
+    Py_ssize_t pos = 0;
+    *out_n = 0;
+    if(!PyDict_Check(dict) || PyDict_Size(dict) > CHAIN_MAX_PARTS)
+        return false;
+    while(PyDict_Next(dict, &pos, &key, &value)) {
+        if(!PyString_Check(key) || !PyNumber_Check(value))
+            return false;
+        pf_strlcpy(out[*out_n].good, PyString_AS_STRING(key), sizeof(out[*out_n].good));
+        out[*out_n].amount = PyFloat_AsDouble(value);
+        (*out_n)++;
+    }
+    return !PyErr_Occurred();
+}
+
+static PyObject *PyPf_chain_set_process(PyObject *self, PyObject *args)
+{
+    const char *name;
+    PyObject *in, *out;
+    float cycle_s;
+    struct chain_amount ins[CHAIN_MAX_PARTS], outs[CHAIN_MAX_PARTS];
+    size_t nin, nout;
+    if(!PyArg_ParseTuple(args, "sOOf", &name, &in, &out, &cycle_s)
+    || !chain_parts(in, ins, &nin) || !chain_parts(out, outs, &nout)) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be a name, two dictionaries of goods and "
+            "amounts, of no more than 6 goods each, and a cycle's seconds.");
+        return NULL;
+    }
+    if(G_Chain_SetProcess(name, nin, ins, nout, outs, cycle_s))
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+
+static PyObject *PyPf_chain_offer(PyObject *self, PyObject *args)
+{
+    uint32_t uid;
+    const char *name;
+    int posts;
+    if(!PyArg_ParseTuple(args, "Isi", &uid, &name, &posts)) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be an entity UID, a process name and a number of posts.");
+        return NULL;
+    }
+    if(G_Chain_Offer(uid, name, posts))
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+
+static PyObject *PyPf_chain_withdraw(PyObject *self, PyObject *args)
+{
+    uint32_t uid;
+    if(!PyArg_ParseTuple(args, "I", &uid)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be an entity UID.");
+        return NULL;
+    }
+    G_Chain_Withdraw(uid);
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_chain_set_sink(PyObject *self, PyObject *args)
+{
+    int faction;
+    const char *name, *good;
+    float per_min;
+    if(!PyArg_ParseTuple(args, "issf", &faction, &name, &good, &per_min)
+    || faction < 0 || faction >= MAX_FACTIONS) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be a faction ID, a name, a good and a rate a minute.");
+        return NULL;
+    }
+    if(G_Chain_SetSink(faction, name, good, per_min))
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+
+static PyObject *PyPf_chain_walk(PyObject *self, PyObject *args)
+{
+    int faction;
+    if(!PyArg_ParseTuple(args, "i", &faction) || faction < 0 || faction >= MAX_FACTIONS) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a faction ID.");
+        return NULL;
+    }
+    static struct chain_good goods[CHAIN_MAX_GOODS];
+    static struct chain_step steps[CHAIN_MAX_STEPS];
+    size_t ngoods = CHAIN_MAX_GOODS, nsteps = CHAIN_MAX_STEPS;
+    G_Chain_Walk(faction, &ngoods, goods, &nsteps, steps);
+
+    PyObject *pgoods = PyList_New(0), *psteps = PyList_New(0);
+    if(!pgoods || !psteps) {
+        Py_XDECREF(pgoods);
+        Py_XDECREF(psteps);
+        return NULL;
+    }
+    for(int i = 0; i < ngoods; i++) {
+        const struct chain_good *g = &goods[i];
+        PyObject *item = Py_BuildValue("{s:s,s:f,s:f,s:i,s:i,s:O,s:f,s:f,s:i,s:i,s:i,s:i}",
+            "name", g->name, "demand", g->demand, "final", g->final, "depth", g->depth, "makers", g->makers,
+            "gathered", g->gathered ? Py_True : Py_False, "capacity", g->capacity, "pace", g->pace,
+            "places", g->places, "places_held", g->places_held, "hands", g->hands,
+            "stock_target", g->stock_target);
+        if(item) {
+            PyList_Append(pgoods, item);
+            Py_DECREF(item);
+        }
+    }
+    for(int i = 0; i < nsteps; i++) {
+        const struct chain_step *s = &steps[i];
+        PyObject *item = Py_BuildValue("{s:s,s:f,s:f,s:f,s:i,s:i,s:i,s:i,s:f}",
+            "process", s->process, "cycle_s", s->cycle_s, "cycles", s->cycles, "capacity", s->capacity,
+            "workshops", s->workshops, "posts", s->posts, "manned", s->manned, "hands", s->hands,
+            "crowding", s->crowding);
+        if(item) {
+            PyList_Append(psteps, item);
+            Py_DECREF(item);
+        }
+    }
+    PyObject *ret = Py_BuildValue("(OO)", pgoods, psteps);
+    Py_DECREF(pgoods);
+    Py_DECREF(psteps);
+    return ret;
 }
 
 static PyObject *PyPf_set_overlay_span(PyObject *self, PyObject *args)
