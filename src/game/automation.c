@@ -574,6 +574,7 @@ static vec_entity_t    s_stopping;
 /* Keyed by site and resource */
 static khash_t(pending)*s_pending;
 static uint32_t        s_tick;
+static bool            s_tick_due;
 
 /* What a search for a good's nodes about a point found: the points are the
  * hubs, so that hundreds of workers' searches are a dozen; held for the rest
@@ -4471,8 +4472,18 @@ static uint64_t tick_us(uint64_t since)
     return (SDL_GetPerformanceCounter() - since) * 1000000 / SDL_GetPerformanceFrequency();
 }
 
+/* The automation's tick is due on the sixtieth after the twentieth's own, so that
+ * its work and the movement's do not fall to the same frame */
 static void on_20hz_tick(void *user, void *event)
 {
+    s_tick_due = true;
+}
+
+static void on_60hz_tick(void *user, void *event)
+{
+    if(!s_tick_due)
+        return;
+    s_tick_due = false;
     s_tick++;
     uint64_t t0 = SDL_GetPerformanceCounter();
     PERF_PUSH("automation::recompute_idle");
@@ -4691,6 +4702,7 @@ bool G_Automation_Init(void)
     s_snapshot.valid = false;
 
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
+    E_Global_Register(EVENT_60HZ_TICK, on_60hz_tick, NULL, G_RUNNING);
     E_Global_Register(EVENT_UPDATE_UI, on_update_ui, NULL, G_RUNNING);
     E_Global_Register(EVENT_ORDER_ISSUED, on_order_issued, NULL, G_RUNNING);
     E_Global_Register(EVENT_PLAYER_ORDER_ISSUED, on_player_order_issued, NULL, G_RUNNING);
@@ -4812,6 +4824,7 @@ void G_Automation_Shutdown(void)
     E_Global_Unregister(EVENT_PLAYER_ORDER_ISSUED, on_player_order_issued);
     E_Global_Unregister(EVENT_UPDATE_UI, on_update_ui);
     E_Global_Unregister(EVENT_20HZ_TICK, on_20hz_tick);
+    E_Global_Unregister(EVENT_60HZ_TICK, on_60hz_tick);
     memset(s_nupkeep, 0, sizeof(s_nupkeep));
     vec_request_destroy(&s_snapshot.requests);
     vec_priority_destroy(&s_priorities);
