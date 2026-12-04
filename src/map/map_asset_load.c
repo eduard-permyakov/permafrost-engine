@@ -95,6 +95,13 @@ static const struct map *s_dirty_map     = NULL;
 static bool              *s_tile_dirty    = NULL;  /* one flag per map tile    */
 static bool              *s_chunk_dirty   = NULL;  /* one flag per map chunk   */
 static bool              *s_copy_dirty    = NULL;  /* changed since the last frame copy */
+/* For each chunk, the count of tile writes when one of its tiles was last
+ * written; a snapshot copies the chunks written since the count it was made at
+ */
+static uint64_t          *s_chunk_written = NULL;
+static uint64_t           s_nwrites       = 0;
+/* Counts the maps the tile writes have been tracked for */
+static uint64_t           s_track_epoch   = 0;
 static struct tile_desc  *s_flush_scratch = NULL;  /* holds one chunk of descs */
 static bool               s_dirty_pending = false;
 
@@ -102,6 +109,13 @@ static bool               s_dirty_pending = false;
  * allocation of this size comes from new pages, each faulted in and zeroed. A
  * snapshot may be freed on any thread. */
 static struct map       *s_spare_snapshot = NULL;
+
+/* What a snapshot buffer holds, kept after its chunks */
+struct snapshot_stamp{
+    uint64_t          epoch;
+    uint64_t          nwrites;
+    const struct map *src;
+};
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -482,6 +496,7 @@ static void al_mark_tile_dirty(struct map_resolution res, struct tile_desc td)
     s_tile_dirty[tile_idx]   = true;
     s_chunk_dirty[chunk_idx] = true;
     s_copy_dirty[chunk_idx]  = true;
+    s_chunk_written[chunk_idx] = ++s_nwrites;
     s_dirty_pending          = true;
 }
 
@@ -596,6 +611,39 @@ static void m_refresh_near_water(struct map *map)
         return;
     bitgrid_clear(&map->near_water);
     m_stamp_near_water(map);
+}
+
+static struct snapshot_stamp *snapshot_stamp(struct map *snapshot)
+{
+    return (struct snapshot_stamp*)((char*)snapshot
+        + M_AL_ShallowCopySize(snapshot->width, snapshot->height));
+}
+
+/* The header always; of a buffer that held an earlier snapshot of the same
+ * map, only the chunks written since
+ */
+static void snapshot_copy(struct map *dst, const struct map *src)
+{
+    struct snapshot_stamp *stamp = snapshot_stamp(dst);
+    size_t nchunks = (size_t)src->width * src->height;
+
+    if(s_chunk_written && s_dirty_map == src
+    && stamp->epoch == s_track_epoch && stamp->src == src) {
+        memcpy(dst, src, sizeof(struct map));
+        memset(&dst->near_water, 0, sizeof(dst->near_water));
+        for(size_t i = 0; i < nchunks; i++) {
+            if(s_chunk_written[i] > stamp->nwrites) {
+                memcpy(&dst->chunks[i], &src->chunks[i], sizeof(struct pfchunk));
+            }
+        }
+    }else{
+        M_AL_ShallowCopy(dst, src);
+    }
+    *snapshot_stamp(dst) = (struct snapshot_stamp){
+        .epoch = s_chunk_written ? s_track_epoch : 0,
+        .nwrites = s_nwrites,
+        .src = src
+    };
 }
 
 /*****************************************************************************/
@@ -780,12 +828,15 @@ bool M_AL_InitTileUpdateBuffer(const struct map *map)
     s_tile_dirty    = PF_CALLOC(ntiles, sizeof(bool));
     s_chunk_dirty   = PF_CALLOC(nchunks, sizeof(bool));
     s_copy_dirty    = PF_CALLOC(nchunks, sizeof(bool));
+    s_chunk_written = PF_CALLOC(nchunks, sizeof(uint64_t));
     s_flush_scratch = PF_MALLOC(tiles_per_chunk * sizeof(struct tile_desc));
-    if(!s_tile_dirty || !s_chunk_dirty || !s_flush_scratch)
+    if(!s_tile_dirty || !s_chunk_dirty || !s_chunk_written || !s_flush_scratch)
         goto fail;
 
     s_dirty_map     = map;
     s_dirty_pending = false;
+    s_nwrites       = 0;
+    s_track_epoch++;
 
     /* Flush at EVENT_UPDATE_END - after this tick's tile edits but before the
      * per-frame fog buffer is pushed in G_Update. The minimap redraw pushes and
@@ -799,10 +850,12 @@ fail:
     PF_FREE(s_tile_dirty);
     PF_FREE(s_chunk_dirty);
     PF_FREE(s_copy_dirty);
+    PF_FREE(s_chunk_written);
     PF_FREE(s_flush_scratch);
     s_tile_dirty    = NULL;
     s_chunk_dirty   = NULL;
     s_copy_dirty    = NULL;
+    s_chunk_written = NULL;
     s_flush_scratch = NULL;
     return false;
 }
@@ -814,11 +867,13 @@ void M_AL_DestroyTileUpdateBuffer(void)
     PF_FREE(s_tile_dirty);
     PF_FREE(s_chunk_dirty);
     PF_FREE(s_copy_dirty);
+    PF_FREE(s_chunk_written);
     PF_FREE(s_flush_scratch);
 
     s_tile_dirty    = NULL;
     s_chunk_dirty   = NULL;
     s_copy_dirty    = NULL;
+    s_chunk_written = NULL;
     s_flush_scratch = NULL;
     s_dirty_map     = NULL;
     s_dirty_pending = false;
@@ -913,12 +968,16 @@ struct map *M_AL_SnapshotShared(const struct map *src)
         PF_FREE(ret);
         ret = NULL;
     }
-    if(!ret)
-        ret = PF_MALLOC(M_AL_ShallowCopySize(src->width, src->height));
-    if(!ret)
-        return NULL;
+    if(!ret) {
+        ret = PF_MALLOC(M_AL_ShallowCopySize(src->width, src->height) + sizeof(struct snapshot_stamp));
+        if(!ret)
+            return NULL;
+        ret->width = src->width;
+        ret->height = src->height;
+        snapshot_stamp(ret)->epoch = 0;
+    }
 
-    M_AL_ShallowCopy(ret, src);
+    snapshot_copy(ret, src);
     ret->nav_private = N_NewReaderCtx(src->nav_private);
     if(!ret->nav_private) {
         PF_FREE(ret);
