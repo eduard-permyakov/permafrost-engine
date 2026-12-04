@@ -726,6 +726,20 @@ KHASH_MAP_INIT_INT(auxstate, struct movestate_aux)
 KHASH_MAP_INIT_INT64(blockref, struct block_ref)
 KHASH_MAP_INIT_INT(findex, int)
 
+/* What a unit's newest queued commands say of it: whether it stands still
+ * after them, and where the newest of them sends it */
+struct queued_of{
+    enum{
+        QUEUED_NONE,
+        QUEUED_MOVING,
+        QUEUED_STOPPED,
+    }still;
+    bool   has_dest;
+    vec2_t dest_xz;
+    bool   attack;
+};
+KHASH_MAP_INIT_INT(queued, struct queued_of)
+
 QUEUE_TYPE(cmd, struct move_cmd)
 QUEUE_IMPL(static, cmd, struct move_cmd)
 
@@ -748,6 +762,7 @@ SHARED_PTR_ASSERT_LAYOUT(struct refcounted_map, sp);
 
 static void move_push_cmd(struct move_cmd cmd);
 static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack);
+static void ent_flock_clear(uint32_t uid);
 static float attack_move_reach(uint32_t uid, const struct flock *fl);
 static float attack_move_seed_reach(uint32_t uid, uint32_t flags);
 static bool using_surround_field(uint32_t uid, uint32_t target);
@@ -991,6 +1006,12 @@ static vec_entity_t            s_own_moves;
 static vec_flock_t             s_flocks;
 /* Per-tick uid -> flock index, rebuilt alongside the flock snapshots */
 static khash_t(findex)        *s_flock_index;
+/* Each unit's flock by its place in 's_flocks', kept as the flocks change */
+static khash_t(findex)        *s_ent_flock;
+/* The queued commands by unit, kept as they are queued, until they are taken
+ * up; while they are, the queue itself is looked over */
+static khash_t(queued)        *s_queued;
+static bool                    s_taking_cmds;
 static struct nav_unit_query_ctx s_unit_query_ctx_ring[2];
 static int                     s_gs_slot;
 static struct refcounted_map  *s_parked_snapshot;
@@ -1129,10 +1150,51 @@ static bool flock_try_remove(struct flock *flock, uint32_t uid)
     khiter_t k;
     if((k = kh_get(entity, flock->ents, uid)) != kh_end(flock->ents)) {
         kh_del(entity, flock->ents, k);
+        ent_flock_clear(uid);
         Move_Formation_RemoveUnit(uid);
         return true;
     }
     return false;
+}
+
+static void ent_flock_set(uint32_t uid, int idx)
+{
+    int status;
+    khiter_t k = kh_put(findex, s_ent_flock, uid, &status);
+    assert(status != -1);
+    kh_val(s_ent_flock, k) = idx;
+}
+
+static void ent_flock_clear(uint32_t uid)
+{
+    khiter_t k = kh_get(findex, s_ent_flock, uid);
+    if(k != kh_end(s_ent_flock)) {
+        kh_del(findex, s_ent_flock, k);
+    }
+}
+
+/* Notes the members of the flock at 'idx' of 's_flocks' as its own */
+static void ent_flock_set_all(int idx)
+{
+    uint32_t uid;
+    kh_foreach_key(vec_AT(&s_flocks, idx).ents, uid, {
+        ent_flock_set(uid, idx);
+    });
+}
+
+static void flocks_push(struct flock flock)
+{
+    vec_flock_push(&s_flocks, flock);
+    ent_flock_set_all(vec_size(&s_flocks) - 1);
+}
+
+/* Takes the flock at 'idx', with no members noted, out, the last one taking its place */
+static void flocks_del(int idx)
+{
+    vec_flock_del(&s_flocks, idx);
+    if(idx < vec_size(&s_flocks)) {
+        ent_flock_set_all(idx);
+    }
 }
 
 static void flock_add(struct flock *flock, uint32_t uid)
@@ -1140,6 +1202,22 @@ static void flock_add(struct flock *flock, uint32_t uid)
     int ret;
     khiter_t k = kh_put(entity, flock->ents, uid, &ret);
     assert(ret != -1 && ret != 0);
+    /* A flock still being made is noted once it is in the list. One found in
+     * the list before a removal moved it into a gap is a stale copy that
+     * shares the members' table: the members go to the flock it moved to.
+     */
+    uintptr_t first = (uintptr_t)s_flocks.array;
+    uintptr_t at = (uintptr_t)flock;
+    if(at >= first && at < first + vec_size(&s_flocks) * sizeof(struct flock)) {
+        ent_flock_set(uid, (int)((at - first) / sizeof(struct flock)));
+    }else if(at >= first && at < first + s_flocks.capacity * sizeof(struct flock)) {
+        for(int i = 0; i < vec_size(&s_flocks); i++) {
+            if(vec_AT(&s_flocks, i).ents == flock->ents) {
+                ent_flock_set(uid, i);
+                break;
+            }
+        }
+    }
 }
 
 static bool flock_contains(const struct flock *flock, uint32_t uid)
@@ -1152,14 +1230,14 @@ static bool flock_contains(const struct flock *flock, uint32_t uid)
 
 static struct flock *flock_for_ent(uint32_t uid)
 {
-    for(int i = 0; i < vec_size(&s_flocks); i++) {
-
-        struct flock *curr_flock = &vec_AT(&s_flocks, i);            
-        if(flock_contains(curr_flock, uid))
-            return curr_flock;
-    }
-    return NULL;
+    khiter_t k = kh_get(findex, s_ent_flock, uid);
+    if(k == kh_end(s_ent_flock))
+        return NULL;
+    struct flock *ret = &vec_AT(&s_flocks, kh_val(s_ent_flock, k));
+    assert(flock_contains(ret, uid));
+    return ret;
 }
+
 
 static struct flock *flock_for_dest(dest_id_t id)
 {
@@ -1434,26 +1512,25 @@ static void entity_finish_moving(uint32_t uid, enum move_state newstate, bool bl
     assert(ent_still(ms));
 }
 
+/* A flock is only ever left empty by the removal of its last member, which
+ * takes it out, so the unit's own flock is the only one to look at */
 static void remove_from_flocks(uint32_t uid)
 {
     ASSERT_IN_MAIN_THREAD();
 
-    /* Remove any flocks which may have become empty. Iterate vector in backwards order 
-     * so that we can delete while iterating, since the last element in the vector takes
-     * the place of the deleted one. 
-     */
-    for(int i = vec_size(&s_flocks)-1; i >= 0; i--) {
+    khiter_t k = kh_get(findex, s_ent_flock, uid);
+    if(k == kh_end(s_ent_flock))
+        return;
+    int i = kh_val(s_ent_flock, k);
+    struct flock *curr_flock = &vec_AT(&s_flocks, i);
+    flock_try_remove(curr_flock, uid);
 
-        struct flock *curr_flock = &vec_AT(&s_flocks, i);
-        bool removed = flock_try_remove(curr_flock, uid);
-
-        if(kh_size(curr_flock->ents) == 0) {
-            kh_destroy(entity, curr_flock->ents);
-            Move_ArrivalGroup_Destroy(&curr_flock->arrival);
-            vec_flock_del(&s_flocks, i);
-        }else if(removed) {
-            curr_flock->plan_pending = true;
-        }
+    if(kh_size(curr_flock->ents) == 0) {
+        kh_destroy(entity, curr_flock->ents);
+        Move_ArrivalGroup_Destroy(&curr_flock->arrival);
+        flocks_del(i);
+    }else{
+        curr_flock->plan_pending = true;
     }
     assert(NULL == flock_for_ent(uid));
 }
@@ -1586,7 +1663,7 @@ static bool make_flock(const vec_entity_t *units, vec2_t target_xz,
 
     }else{
         new_flock.plan_pending = true;
-        vec_flock_push(&s_flocks, new_flock);
+        flocks_push(new_flock);
     }
 
     s_last_cmd_dest_valid = true;
@@ -3352,6 +3429,15 @@ static bool snoop_still(uint32_t uid)
         return (ms->state == STATE_ARRIVED);
     }
 
+    if(!s_taking_cmds) {
+        khiter_t k = kh_get(queued, s_queued, uid);
+        if(k != kh_end(s_queued) && kh_val(s_queued, k).still != QUEUED_NONE)
+            return (kh_val(s_queued, k).still == QUEUED_STOPPED);
+        struct movestate *ms = movestate_get(uid);
+        assert(ms);
+        return (ms->state == STATE_ARRIVED);
+    }
+
     size_t left = queue_size(s_move_commands);
     for(int i = s_move_commands.itail; left > 0;) {
         struct move_cmd *curr = &s_move_commands.mem[i];
@@ -4430,11 +4516,12 @@ static void disband_empty_flocks(void)
             struct flock *flock = &vec_AT(&s_flocks, i);
             uint32_t uid;
             kh_foreach_key(flock->ents, uid, {
+                ent_flock_clear(uid);
                 Move_Formation_RemoveUnit(uid);
             });
             kh_destroy(entity, flock->ents);
             Move_ArrivalGroup_Destroy(&flock->arrival);
-            vec_flock_del(&s_flocks, i);
+            flocks_del(i);
         }
     }
     PERF_RETURN_VOID();
@@ -5060,14 +5147,45 @@ static void do_block(uint32_t uid, vec3_t newpos)
     entity_block(uid);
 }
 
+static void note_queued(const struct move_cmd *cmd)
+{
+    switch(cmd->type) {
+    case MOVE_CMD_SET_DEST:
+    case MOVE_CMD_CHANGE_DIRECTION:
+    case MOVE_CMD_SET_ENTER_RANGE:
+    case MOVE_CMD_SET_SEEK_ENEMIES:
+    case MOVE_CMD_SET_SURROUND_ENTITY:
+    case MOVE_CMD_SET_FLEE:
+    case MOVE_CMD_STOP:
+        break;
+    default:
+        return;
+    }
+    int status;
+    khiter_t k = kh_put(queued, s_queued, cmd->uid, &status);
+    assert(status != -1);
+    if(status != 0) {
+        kh_val(s_queued, k) = (struct queued_of){ .still = QUEUED_NONE };
+    }
+    struct queued_of *q = &kh_val(s_queued, k);
+    q->still = (cmd->type == MOVE_CMD_STOP) ? QUEUED_STOPPED : QUEUED_MOVING;
+    if(cmd->type == MOVE_CMD_SET_DEST) {
+        q->has_dest = true;
+        q->dest_xz = cmd->u.set_dest.dest_xz;
+        q->attack = cmd->u.set_dest.attack;
+    }
+}
+
 static void move_push_cmd(struct move_cmd cmd)
 {
     queue_cmd_push(&s_move_commands, &cmd);
+    note_queued(&cmd);
 }
 
 static void move_process_cmds(void)
 {
     struct move_cmd cmd;
+    s_taking_cmds = true;
     while(queue_cmd_pop(&s_move_commands, &cmd)) {
 
         if(cmd.deleted)
@@ -5190,6 +5308,8 @@ static void move_process_cmds(void)
             assert(0);
         }
     }
+    kh_clear(queued, s_queued);
+    s_taking_cmds = false;
 }
 
 /* The nearest movable neighbour regardless of the solver's query radius,
@@ -7726,8 +7846,26 @@ bool Move_Init(const struct map *map, const struct move_world *world)
         return false;
     }
 
+    if(NULL == (s_ent_flock = kh_init(findex))) {
+        kh_destroy(findex, s_flock_index);
+        kh_destroy(auxstate, s_entity_aux_table);
+        kh_destroy(state, s_entity_state_table);
+        return false;
+    }
+
+    if(NULL == (s_queued = kh_init(queued))) {
+        kh_destroy(findex, s_ent_flock);
+        kh_destroy(findex, s_flock_index);
+        kh_destroy(auxstate, s_entity_aux_table);
+        kh_destroy(state, s_entity_state_table);
+        return false;
+    }
+    s_taking_cmds = false;
+
     memset(&s_move_work, 0, sizeof(s_move_work));
     if(!stalloc_init(&s_move_work.mem)) {
+        kh_destroy(queued, s_queued);
+        kh_destroy(findex, s_ent_flock);
         kh_destroy(findex, s_flock_index);
         kh_destroy(auxstate, s_entity_aux_table);
         kh_destroy(state, s_entity_state_table);
@@ -7736,6 +7874,8 @@ bool Move_Init(const struct map *map, const struct move_world *world)
 
     if(!queue_cmd_init(&s_move_commands, 256)) {
         stalloc_destroy(&s_move_work.mem);
+        kh_destroy(queued, s_queued);
+        kh_destroy(findex, s_ent_flock);
         kh_destroy(findex, s_flock_index);
         kh_destroy(auxstate, s_entity_aux_table);
         kh_destroy(state, s_entity_state_table);
@@ -7744,6 +7884,8 @@ bool Move_Init(const struct map *map, const struct move_world *world)
 
     if(!stalloc_init(&s_eventargs)) {
         stalloc_destroy(&s_move_work.mem);
+        kh_destroy(queued, s_queued);
+        kh_destroy(findex, s_ent_flock);
         kh_destroy(findex, s_flock_index);
         kh_destroy(auxstate, s_entity_aux_table);
         kh_destroy(state, s_entity_state_table);
@@ -7754,6 +7896,8 @@ bool Move_Init(const struct map *map, const struct move_world *world)
     if(NULL == (s_block_refs = kh_init(blockref))) {
         stalloc_destroy(&s_eventargs);
         stalloc_destroy(&s_move_work.mem);
+        kh_destroy(queued, s_queued);
+        kh_destroy(findex, s_ent_flock);
         kh_destroy(findex, s_flock_index);
         kh_destroy(auxstate, s_entity_aux_table);
         kh_destroy(state, s_entity_state_table);
@@ -7814,6 +7958,8 @@ void Move_Shutdown(void)
     stalloc_destroy(&s_eventargs);
     queue_cmd_destroy(&s_move_commands);
     stalloc_destroy(&s_move_work.mem);
+    kh_destroy(queued, s_queued);
+    kh_destroy(findex, s_ent_flock);
     kh_destroy(findex, s_flock_index);
     kh_destroy(auxstate, s_entity_aux_table);
     kh_destroy(state, s_entity_state_table);
@@ -7894,13 +8040,21 @@ void Move_StopForCombat(uint32_t uid)
 
 bool Move_GetDest(uint32_t uid, vec2_t *out_xz, bool *out_attack)
 {
-    struct move_cmd *cmd = snoop_most_recent_command(MOVE_CMD_SET_DEST,
-        (void*)(uintptr_t)uid, uids_match, false);
-
-    if(cmd) {
-        *out_xz = cmd->u.set_dest.dest_xz;
-        *out_attack = cmd->u.set_dest.attack;
-        return true;
+    if(!s_taking_cmds) {
+        khiter_t k = kh_get(queued, s_queued, uid);
+        if(k != kh_end(s_queued) && kh_val(s_queued, k).has_dest) {
+            *out_xz = kh_val(s_queued, k).dest_xz;
+            *out_attack = kh_val(s_queued, k).attack;
+            return true;
+        }
+    }else{
+        struct move_cmd *cmd = snoop_most_recent_command(MOVE_CMD_SET_DEST,
+            (void*)(uintptr_t)uid, uids_match, false);
+        if(cmd) {
+            *out_xz = cmd->u.set_dest.dest_xz;
+            *out_attack = cmd->u.set_dest.attack;
+            return true;
+        }
     }
 
     struct flock *fl = flock_for_ent(uid);
@@ -8521,6 +8675,7 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
     Sched_TryYield();
 
     assert(vec_size(&s_flocks) == 0);
+    kh_clear(findex, s_ent_flock);
     for(int i = 0; i < num_flocks; i++) {
 
         struct flock new_flock = {0};
@@ -8551,7 +8706,7 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
 
         CHK_TRUE_JMP(Move_Arrival_LoadState(stream, &new_flock.arrival, s_map), fail_flock);
 
-        vec_flock_push(&s_flocks, new_flock);
+        flocks_push(new_flock);
         Sched_TryYield();
         continue;
 
