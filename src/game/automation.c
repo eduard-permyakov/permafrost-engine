@@ -1196,8 +1196,55 @@ static bool worth_asking(uint32_t site, const char *rname, int want, int shortfa
     return curr == 0;
 }
 
+/* What a faction's stores could give of a good, as reckoned since the stores were last drawn on */
+struct spare_memo{
+    int         faction;
+    const char *rname;
+    int         spare;
+};
+
+static struct spare_memo s_spare_memo[MAX_RESOURCES];
+static size_t            s_nspare;
+static int               s_spare_holds;
+
+/* Between a hold and its release nothing but a load given out changes what the stores can spare */
+static void spare_hold(void)
+{
+    s_spare_holds++;
+}
+
+static void spare_forget(void)
+{
+    s_nspare = 0;
+}
+
+static void spare_release(void)
+{
+    assert(s_spare_holds > 0);
+    if(--s_spare_holds == 0) {
+        spare_forget();
+    }
+}
+
+static int faction_spare_now(const vec_entity_t *sites, int faction, const char *rname);
+
 /* What the faction's stores could give of the good between them */
 static int faction_spare(const vec_entity_t *sites, int faction, const char *rname)
+{
+    if(s_spare_holds == 0)
+        return faction_spare_now(sites, faction, rname);
+    for(size_t i = 0; i < s_nspare; i++) {
+        if(s_spare_memo[i].faction == faction && !strcmp(s_spare_memo[i].rname, rname))
+            return s_spare_memo[i].spare;
+    }
+    int ret = faction_spare_now(sites, faction, rname);
+    if(s_nspare < ARR_SIZE(s_spare_memo)) {
+        s_spare_memo[s_nspare++] = (struct spare_memo){faction, rname, ret};
+    }
+    return ret;
+}
+
+static int faction_spare_now(const vec_entity_t *sites, int faction, const char *rname)
 {
     int ret = 0;
     for(int i = 0; i < vec_size(sites); i++) {
@@ -2237,6 +2284,7 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
         return;
     PERF_ENTER();
 
+    spare_hold();
     fleets_build();
 
     vec_entity_t sites;
@@ -2405,7 +2453,9 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
             if(cstate) {
                 G_Duty_TagNext(carrier, by_of(cstate));
             }
-            if(!G_Harvester_TransportJob(carrier, srcm, dstm, req->rname, amount))
+            bool sent = G_Harvester_TransportJob(carrier, srcm, dstm, req->rname, amount);
+            spare_forget();
+            if(!sent)
                 continue;
             wake_for_work(carrier);
 
@@ -2487,6 +2537,7 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
     vec_source_destroy(&sources);
     vec_request_destroy(&requests);
     vec_entity_destroy(&sites);
+    spare_release();
     PERF_RETURN_VOID();
 }
 
@@ -3493,7 +3544,9 @@ static int gatherers_for_draw_now(int faction, const char *rname, const struct w
     vec_entity_t sites;
     vec_entity_init(&sites);
     G_StorageSite_GetAll(&sites);
+    spare_hold();
     float draw = realm_draw(faction, rname, &sites);
+    spare_release();
     if(draw <= 0.0f) {
         vec_entity_destroy(&sites);
         return 0;
@@ -4425,6 +4478,7 @@ static void on_20hz_tick(void *user, void *event)
     PERF_PUSH("automation::recompute_idle");
     recompute_idle();
     PERF_POP();
+    uint64_t t0b = SDL_GetPerformanceCounter();
     PERF_PUSH("automation::settle_stopping");
     settle_stopping();
     PERF_POP();
@@ -4432,11 +4486,12 @@ static void on_20hz_tick(void *user, void *event)
     if(s_tick % RATE_SAMPLE_TICKS == 0) {
         sample_gather_rates(RATE_SAMPLE_TICKS / 20.0f);
     }
-    uint64_t t2 = SDL_GetPerformanceCounter(), t3 = t2;
+    uint64_t t2 = SDL_GetPerformanceCounter(), t2b = t2, t3 = t2;
     if(s_tick % JOB_PASS_TICKS == 0) {
         PERF_PUSH("automation::assign_posts");
         assign_posts();
         PERF_POP();
+        t2b = SDL_GetPerformanceCounter();
         PERF_PUSH("automation::assign_transport_jobs");
         assign_transport_jobs();
         PERF_POP();
@@ -4448,10 +4503,13 @@ static void on_20hz_tick(void *user, void *event)
     struct sval setting;
     if(Settings_Get("pf.debug.log_perf_csv", &setting) == SS_OKAY && setting.as_bool
     && tick_us(t0) > 5000) {
-        fprintf(stdout, "[auto-prof] %u,%lu,%lu,%lu,%lu\n", s_tick,
-            (unsigned long)((t1 - t0) * 1000000 / SDL_GetPerformanceFrequency()),
-            (unsigned long)((t2 - t1) * 1000000 / SDL_GetPerformanceFrequency()),
-            (unsigned long)((t3 - t2) * 1000000 / SDL_GetPerformanceFrequency()),
+        uint64_t freq = SDL_GetPerformanceFrequency();
+        fprintf(stdout, "[auto-prof] %u,%lu,%lu,%lu,%lu,%lu,%lu\n", s_tick,
+            (unsigned long)((t0b - t0) * 1000000 / freq),
+            (unsigned long)((t1 - t0b) * 1000000 / freq),
+            (unsigned long)((t2 - t1) * 1000000 / freq),
+            (unsigned long)((t2b - t2) * 1000000 / freq),
+            (unsigned long)((t3 - t2b) * 1000000 / freq),
             (unsigned long)tick_us(t3));
     }
 }
