@@ -83,6 +83,14 @@
 /* How often the waiting carriers are matched to the requests */
 #define JOB_PASS_TICKS               (10)
 #define MAX_JOBS_PER_PASS            (32)
+/* Past this many waiting carriers, a request weighs only those about its
+ * sources: the nearest first, in the cells of a grid, and at most so many of
+ * each faction and district about each source */
+#define CARRIERS_WEIGHED_ALL         (64)
+#define CARRIER_CELL                 (64.0f)
+#define CARRIERS_NEAR_SOURCE         (32)
+#define MAX_CARRIER_GROUPS           (64)
+#define MAX_GRID_GOODS               (32)
 /* The most units at the end of their work looked for a job for in one tick,
  * and the ticks within which a crowd of them waiting is worked off
  */
@@ -137,10 +145,15 @@
 #define NODE_RING_FIRST              (160.0f)
 /* Searches for a good's nodes about a point remembered, and the ticks one
  * that found none is held to: nodes of a good there was none of come back
- * by the season, not by the tick */
+ * by the season, not by the tick. One that found some holds while no node
+ * of the good comes to be gathered from, those gone since passed over, for
+ * at most a second, as a hunted beast walks */
 #define NODE_MEMO_SLOTS              (512)
+#define NODE_MEMO_WAYS               (4)
 #define NODE_MEMO_NODES              (512)
 #define NODE_NONE_TICKS              (40)
+#define NODE_HOLD_TICKS              (20)
+#define MAX_LISTINGS                 (32)
 #define DRAW_MEMO_SLOTS              (128)
 #define NEAR_MEMO_SLOTS              (1024)
 #define NEAR_MEMO_TICKS              (40)
@@ -190,11 +203,12 @@
  * shortfall does not draw a crowd that is let go all at once when it is met */
 #define ALLOWED_STEP_TICKS           (400)
 #define ALLOWED_STEP_UP              (2)
-/* One that found nothing to build or gather looks again after this long, the
- * workers a pass apart, so that a crowd of idle ones does not search the map
- * for nodes at every pass */
-#define IDLE_RETRY_TICKS             (60)
-#define IDLE_RETRY_SPREAD            (4)
+/* The idle workers are looked over a tenth at a tick, each once a pass. A
+ * search that found nothing for a worker of one kind in one place stands for
+ * every worker of the kind about it for the rest of the pass, and a tick
+ * makes so many searches at most, those past it looking first the next time */
+#define WORK_AREA                    (64.0f)
+#define MAX_WORK_SEARCHES            (64)
 /* Gatherers leave off to build a site that has fewer builders than this */
 #define SITE_BUILDERS                (3)
 /* A road tile takes one builder beyond its founder */
@@ -255,8 +269,6 @@ struct automation_state{
     /* Called up, it takes no work of its own finding and waits to be made
      * into another unit */
     bool              mobilized;
-    /* The tick before which one that found no work does not look for it again */
-    uint32_t          work_retry_tick;
     /* When a cart was last wanted for a haul between districts; not saved */
     uint32_t          far_tick;
 };
@@ -516,6 +528,55 @@ struct post_worker{
     bool     taken;
 };
 
+/* What a store could give of a good to a drawer, in need or not, and the
+ * pickups of it pending there, as a pass over the requests reads them once */
+struct source_memo{
+    int  surplus;
+    int  in_need;
+    int  pickups;
+    bool surplus_known;
+    bool in_need_known;
+};
+
+/* A waiting carrier as a pass over the requests reads it */
+struct carrier_rec{
+    uint32_t uid;
+    vec2_t   pos;
+    float    speed;
+    uint32_t flags;
+    bool     taken;
+};
+
+/* How much of a good each carrier takes, 0 for none, as read the first time
+ * it is weighed for the good, and -1 until then */
+struct grid_good{
+    const char *rname;
+    int        *max_carry;
+};
+
+/* The waiting carriers of one faction and home district, by the grid cells
+ * they stand in: those of a cell are 'order[starts[cell]]' up to the next
+ * cell's start */
+struct carrier_group{
+    int  faction;
+    int  home;
+    int  cx0, cz0;
+    int  w, h;
+    int  count;
+    int *starts;
+};
+
+struct carrier_grid{
+    size_t               nrecs;
+    struct carrier_rec  *recs;
+    int                 *order;
+    size_t               ngroups;
+    struct carrier_group groups[MAX_CARRIER_GROUPS];
+    float                max_speed;
+    size_t               ngoods;
+    struct grid_good     goods[MAX_GRID_GOODS];
+};
+
 /* The realm's, or one district's, own say over the gathering of one good */
 struct good_priority{
     int   faction;
@@ -547,6 +608,8 @@ KHASH_MAP_INIT_INT(state, struct automation_state)
 KHASH_MAP_INIT_INT(count, uint32_t);
 KHASH_MAP_INIT_INT64(pending, struct pending)
 KHASH_MAP_INIT_INT(trace, struct work_trace)
+KHASH_MAP_INIT_INT64(source, struct source_memo)
+KHASH_SET_INIT_INT64(kind)
 KHASH_MAP_INIT_INT(events, struct work_events)
 
 static void on_order_issued(void *user, void *event);
@@ -554,7 +617,8 @@ static bool waiting_carrier(uint32_t uid, struct automation_state *astate);
 static float option(int faction, enum sched_option opt);
 static bool node_of_good(uint32_t uid, void *arg);
 static void on_player_order_issued(void *user, void *event);
-static bool try_assign_transport_job(uint32_t uid, struct automation_state *astate, bool spare);
+static void assign_transport_batch(vec_entity_t *uids, bool spare, vec_entity_t *found_none);
+static int carrier_index(const vec_entity_t *carriers, uint32_t carrier);
 static bool try_take_post(uint32_t uid, struct automation_state *astate);
 static enum duty_by by_of(const struct automation_state *astate);
 static bool leaves_gathering(uint32_t uid, const char *rname, uint32_t node);
@@ -597,7 +661,8 @@ static uint32_t node_for(uint32_t uid, const struct automation_state *astate, co
 static void trace_note(uint32_t uid, const char *kind, const char *verdict, const char *why, 
                        const char *rname, uint32_t target);
 static float distance(vec2_t a, vec2_t b);
-static void favour_near_requests(vec_request_t *requests, const vec_entity_t *carriers);
+static void favour_near_requests(vec_request_t *requests, const vec_entity_t *carriers,
+                                 const struct carrier_grid *grid);
 static bool districts_equal(const int *a, const int *b);
 static bool pool_may_reassign(uint32_t uid, const struct automation_state *astate);
 static void note_reassigned(uint32_t uid, const struct automation_state *astate);
@@ -611,6 +676,12 @@ static khash_t(state) *s_entity_state_table;
 static khash_t(count) *s_transport_count;
 /* Units whose work ended this tick, to be given a job or let go idle */
 static vec_entity_t    s_stopping;
+/* The kinds of idle worker, about a place, that found no work this pass */
+static khash_t(kind)   *s_no_work;
+/* The worker each tick's share's next searches begin from */
+static uint32_t        s_work_cursor[JOB_PASS_TICKS];
+/* Whether a pass over the requests this tick gave out all the loads it may */
+static bool            s_jobs_capped;
 /* Keyed by site and resource */
 static khash_t(pending)*s_pending;
 static uint32_t        s_tick;
@@ -618,19 +689,41 @@ static bool            s_tick_due;
 static bool            s_judging_due;
 
 /* What a search for a good's nodes about a point found: the points are the
- * hubs, so that hundreds of workers' searches are a dozen; held for the rest
- * of the tick, and one that found none for NODE_NONE_TICKS */
+ * hubs, so that hundreds of workers' searches are a dozen */
 struct node_memo{
     char        rname[64];
     vec2_t      origin;
     float       radius;
     uint32_t    tick;
+    /* The good's resources' changes as they stood, and the tick its nodes were last looked over */
+    uint32_t    changes;
+    uint32_t    checked;
+    /* The tick it was last asked for, so that the one asked for longest ago gives way */
+    uint32_t    asked;
     bool        used;
     uint32_t    nnodes;
     uint32_t    nodes[NODE_MEMO_NODES];
 };
 
 static struct node_memo  s_node_memo[NODE_MEMO_SLOTS];
+
+/* The resources of a good, where there are no more than NODE_MEMO_NODES of
+ * them, and where each stood, as they were when one of the good last came to
+ * be gathered from: a search for them about a point looks them over rather
+ * than everything about the point */
+struct good_listing{
+    char        rname[PINNED_LEN];
+    uint32_t    changes;
+    bool        listed;
+    size_t      nnodes;
+    uint32_t    nodes[NODE_MEMO_NODES];
+    vec2_t      pos[NODE_MEMO_NODES];
+    /* A hunted beast walks: where it stands is read at each search */
+    bool        moves[NODE_MEMO_NODES];
+};
+
+static struct good_listing s_listings[MAX_LISTINGS];
+static size_t            s_nlistings;
 
 struct draw_memo{
     char        rname[64];
@@ -986,16 +1079,39 @@ static void wake_for_work(uint32_t uid)
     }
 }
 
-/* A post first; then carrying and building take their share of the workers,
- * and any with nothing else to do after */
-static bool try_find_job(uint32_t uid)
+/* Gives each of the units a post, or else work of its own finding, keeping
+ * in 'uids' those given none */
+static void find_work(vec_entity_t *uids, bool posts, bool spare)
 {
-    struct automation_state *astate;
-    return ((astate = astate_get(uid)) && try_take_post(uid, astate))
-        || ((astate = astate_get(uid)) && try_assign_transport_job(uid, astate, false))
-        || ((astate = astate_get(uid)) && try_assign_work(uid, astate, false))
-        || ((astate = astate_get(uid)) && try_assign_transport_job(uid, astate, true))
-        || ((astate = astate_get(uid)) && try_assign_work(uid, astate, true));
+    size_t kept = 0;
+    for(int i = 0; i < vec_size(uids); i++) {
+        uint32_t uid = vec_AT(uids, i);
+        struct automation_state *astate = astate_get(uid);
+        bool given = astate && (posts ? try_take_post(uid, astate) : try_assign_work(uid, astate, spare));
+        if(given) {
+            settled_as(uid, STATE_ACTIVE);
+        }else{
+            uids->array[kept++] = uid;
+        }
+    }
+    uids->size = kept;
+}
+
+/* A post first; then carrying and building take their share of the workers,
+ * and any with nothing else to do after. Each step is taken for all the units
+ * before the next, so that the carrying is weighed once for all of them, and
+ * those given nothing are kept in 'uids'.
+ */
+static void find_jobs(vec_entity_t *uids)
+{
+    vec_entity_t found_none;
+    vec_entity_init(&found_none);
+    find_work(uids, true, false);
+    assign_transport_batch(uids, false, &found_none);
+    find_work(uids, false, false);
+    assign_transport_batch(uids, true, &found_none);
+    find_work(uids, false, true);
+    vec_entity_destroy(&found_none);
 }
 
 /* A unit at the end of its work is given its next job before it is let go
@@ -1008,6 +1124,8 @@ static void settle_stopping(void)
 {
     int searches = 0;
     int most = MAX(MAX_SEARCHES_PER_TICK, (int)vec_size(&s_stopping) / STOPPING_CLEAR_TICKS);
+    vec_entity_t searching;
+    vec_entity_init(&searching);
     int i = 0;
     for(; i < vec_size(&s_stopping) && searches < most; i++) {
 
@@ -1043,13 +1161,15 @@ static void settle_stopping(void)
         }
 
         searches++;
-        if(try_find_job(uid)) {
-            settled_as(uid, STATE_ACTIVE);
-            continue;
-        }
+        vec_entity_push(&searching, uid);
+    }
 
+    find_jobs(&searching);
+    for(int j = 0; j < vec_size(&searching); j++) {
+
+        uint32_t uid = vec_AT(&searching, j);
         E_Global_NotifyImmediate(EVENT_UNIT_IDLE_PENDING, (void*)((uintptr_t)uid), ES_ENGINE);
-        astate = astate_get(uid);
+        struct automation_state *astate = astate_get(uid);
         if(!astate || astate->state != STATE_STOPPING)
             continue;
 
@@ -1062,6 +1182,7 @@ static void settle_stopping(void)
         trace_note(uid, "idle", "taken", "no_work", NULL, NULL_UID);
         E_Global_Notify(EVENT_UNIT_BECAME_IDLE, (void*)((uintptr_t)uid), ES_ENGINE);
     }
+    vec_entity_destroy(&searching);
     size_t left = vec_size(&s_stopping) - i;
     memmove(s_stopping.array, s_stopping.array + i, left * sizeof(uint32_t));
     s_stopping.size = left;
@@ -1606,18 +1727,186 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
     }
 }
 
+static int carrier_cell(float coord)
+{
+    return (int)floorf(coord / CARRIER_CELL);
+}
+
+static struct carrier_group *carrier_group_get(struct carrier_grid *grid, int faction, int home)
+{
+    for(int i = 0; i < grid->ngroups; i++) {
+        if(grid->groups[i].faction == faction && grid->groups[i].home == home)
+            return &grid->groups[i];
+    }
+    if(grid->ngroups == MAX_CARRIER_GROUPS)
+        return NULL;
+    struct carrier_group *ret = &grid->groups[grid->ngroups++];
+    *ret = (struct carrier_group){
+        .faction = faction,
+        .home = home,
+        .cx0 = INT_MAX,
+        .cz0 = INT_MAX,
+        .w = INT_MIN,
+        .h = INT_MIN
+    };
+    return ret;
+}
+
+static void carrier_grid_destroy(struct carrier_grid *grid)
+{
+    for(int i = 0; i < grid->ngroups; i++) {
+        PF_FREE(grid->groups[i].starts);
+    }
+    for(int i = 0; i < grid->ngoods; i++) {
+        PF_FREE(grid->goods[i].max_carry);
+    }
+    PF_FREE(grid->order);
+    PF_FREE(grid->recs);
+}
+
+/* Lays the carriers out by faction, home district and cell; false where
+ * there are too many districts to, when every carrier is weighed instead */
+static bool carrier_grid_build(struct carrier_grid *grid, const vec_entity_t *carriers)
+{
+    size_t n = vec_size(carriers);
+    *grid = (struct carrier_grid){
+        .nrecs = n,
+        .recs = PF_MALLOC(n * sizeof(struct carrier_rec)),
+        .order = PF_MALLOC(n * sizeof(int))
+    };
+    int *group_of = PF_MALLOC(n * sizeof(int));
+    if(!grid->recs || !grid->order || !group_of)
+        goto fail;
+
+    /* The cells each group spans, kept as its corners until all are seen */
+    for(int i = 0; i < n; i++) {
+        uint32_t uid = vec_AT((vec_entity_t*)carriers, i);
+        struct automation_state *astate = astate_get(uid);
+        struct carrier_group *group = carrier_group_get(grid, G_GetFactionID(uid),
+            astate ? astate->home_district : 0);
+        if(!group)
+            goto fail;
+        float speed = 0.0f;
+        Move_GetEffectiveSpeed(uid, &speed);
+        grid->recs[i] = (struct carrier_rec){
+            .uid = uid,
+            .pos = G_Pos_GetXZ(uid),
+            .speed = speed,
+            .flags = G_FlagsGet(uid)
+        };
+        grid->max_speed = MAX(grid->max_speed, speed);
+        group_of[i] = group - grid->groups;
+        int cx = carrier_cell(grid->recs[i].pos.x), cz = carrier_cell(grid->recs[i].pos.z);
+        group->cx0 = MIN(group->cx0, cx);
+        group->cz0 = MIN(group->cz0, cz);
+        group->w = MAX(group->w, cx);
+        group->h = MAX(group->h, cz);
+        group->count++;
+    }
+
+    int base = 0;
+    for(int i = 0; i < grid->ngroups; i++) {
+        struct carrier_group *group = &grid->groups[i];
+        group->w = group->w - group->cx0 + 1;
+        group->h = group->h - group->cz0 + 1;
+        if(!(group->starts = PF_CALLOC(group->w * group->h + 1, sizeof(int))))
+            goto fail;
+        /* Each cell's start is its end, less one for each of its carriers laid in */
+        for(int j = 0; j < n; j++) {
+            if(group_of[j] != i)
+                continue;
+            group->starts[(carrier_cell(grid->recs[j].pos.z) - group->cz0) * group->w
+                        + carrier_cell(grid->recs[j].pos.x) - group->cx0]++;
+        }
+        for(int c = 0; c < group->w * group->h; c++) {
+            base += group->starts[c];
+            group->starts[c] = base;
+        }
+        group->starts[group->w * group->h] = base;
+        for(int j = 0; j < n; j++) {
+            if(group_of[j] != i)
+                continue;
+            int cell = (carrier_cell(grid->recs[j].pos.z) - group->cz0) * group->w
+                     + carrier_cell(grid->recs[j].pos.x) - group->cx0;
+            grid->order[--group->starts[cell]] = j;
+        }
+    }
+    PF_FREE(group_of);
+    return true;
+
+fail:
+    PF_FREE(group_of);
+    carrier_grid_destroy(grid);
+    return false;
+}
+
+/* Calls 'visit' with the group's carriers not yet taken a ring of cells at a
+ * time out from the point, until it returns false at the end of a ring; it is
+ * given, with each ring, the least distance from the point of any carrier on
+ * it */
+static void carriers_about(struct carrier_grid *grid, const struct carrier_group *group, vec2_t at,
+                           bool (*visit)(struct carrier_grid *grid, int rec, float nearest, void *arg), void *arg)
+{
+    int px = carrier_cell(at.x) - group->cx0, pz = carrier_cell(at.z) - group->cz0;
+    int rmax = MAX(MAX(abs(px), abs(group->w - 1 - px)), MAX(abs(pz), abs(group->h - 1 - pz)));
+    for(int r = 0; r <= rmax; r++) {
+        float nearest = MAX(r - 1, 0) * CARRIER_CELL;
+        if(!visit(grid, -1, nearest, arg))
+            return;
+        for(int z = MAX(pz - r, 0); z <= MIN(pz + r, group->h - 1); z++) {
+            int step = (z == pz - r || z == pz + r) ? 1 : MAX(2 * r, 1);
+            for(int x = px - r; x <= px + r; x += step) {
+                if(x < 0 || x >= group->w)
+                    continue;
+                int cell = z * group->w + x;
+                for(int i = group->starts[cell]; i < group->starts[cell + 1]; i++) {
+                    int rec = grid->order[i];
+                    if(!grid->recs[rec].taken) {
+                        visit(grid, rec, nearest, arg);
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct nearest_arg{
+    vec2_t at;
+    float  best_s;
+};
+
+static bool visit_nearest(struct carrier_grid *grid, int rec, float nearest, void *arg)
+{
+    struct nearest_arg *na = arg;
+    if(rec == -1)
+        return (nearest / grid->max_speed < na->best_s);
+    const struct carrier_rec *curr = &grid->recs[rec];
+    if(curr->speed > 0.0f) {
+        na->best_s = MIN(na->best_s, distance(curr->pos, na->at) / curr->speed);
+    }
+    return true;
+}
+
 /* A request far from every waiting carrier ranks as one that has waited less:
  * a carrier freed beside a store in want serves it before crossing the realm
  * to one that has waited only a little longer.
  */
-static void favour_near_requests(vec_request_t *requests, const vec_entity_t *carriers)
+static void favour_near_requests(vec_request_t *requests, const vec_entity_t *carriers,
+                                 const struct carrier_grid *grid)
 {
     for(int i = 0; i < vec_size(requests); i++) {
         struct job_request *req = &vec_AT(requests, i);
         int faction = G_GetFactionID(req->site);
         vec2_t dest = G_Pos_GetXZ(req->site);
         float nearest_s = INFINITY;
-        for(int c = 0; c < vec_size(carriers); c++) {
+        for(int g = 0; grid && g < grid->ngroups && grid->max_speed > 0.0f; g++) {
+            if(grid->groups[g].faction != faction)
+                continue;
+            struct nearest_arg arg = (struct nearest_arg){ .at = dest, .best_s = nearest_s };
+            carriers_about((struct carrier_grid*)grid, &grid->groups[g], dest, visit_nearest, &arg);
+            nearest_s = arg.best_s;
+        }
+        for(int c = 0; !grid && c < vec_size(carriers); c++) {
             uint32_t carrier = vec_AT(carriers, c);
             if(G_GetFactionID(carrier) != faction)
                 continue;
@@ -1652,6 +1941,52 @@ static bool takes_as_site(uint32_t site)
     return (G_FlagsGet(site) & ENTITY_FLAG_RESOURCE) && G_Resource_IsReplenishing(site);
 }
 
+static struct source_memo *source_memo_get(khash_t(source) *memo, uint32_t site, const char *rname)
+{
+    if(!memo)
+        return NULL;
+    int status;
+    khiter_t k = kh_put(source, memo, pending_key(site, rname), &status);
+    if(status == -1)
+        return NULL;
+    if(status != 0) {
+        kh_value(memo, k) = (struct source_memo){ .pickups = -1 };
+    }
+    return &kh_value(memo, k);
+}
+
+/* What the store could give a drawer of the good, which is the same for every
+ * drawer other than a building site's or a hub's laying it up for one */
+static int drawer_surplus(khash_t(source) *memo, uint32_t site, const char *rname, bool in_need)
+{
+    struct source_memo *m = source_memo_get(memo, site, rname);
+    if(m && in_need && m->in_need_known)
+        return m->in_need;
+    if(m && !in_need && m->surplus_known)
+        return m->surplus;
+    int ret = in_need ? G_StorageSite_SurplusInNeed(site, rname) : G_StorageSite_Surplus(site, rname);
+    if(m && in_need) {
+        m->in_need = ret;
+        m->in_need_known = true;
+    }else if(m) {
+        m->surplus = ret;
+        m->surplus_known = true;
+    }
+    return ret;
+}
+
+static int pickups_pending(khash_t(source) *memo, uint32_t site, const char *rname)
+{
+    struct source_memo *m = source_memo_get(memo, site, rname);
+    if(m && m->pickups >= 0)
+        return m->pickups;
+    int ret = pool_pickups_pending(site, rname);
+    if(m) {
+        m->pickups = ret;
+    }
+    return ret;
+}
+
 static int source_surplus(uint32_t site, const char *rname, uint32_t dest)
 {
     if(hub_stock_wait(dest, rname) != SITE_WAIT_NONE)
@@ -1668,8 +2003,11 @@ static int source_surplus(uint32_t site, const char *rname, uint32_t dest)
 }
 
 static void collect_sources(vec_source_t *out, const vec_entity_t *sites, const char *rname, 
-                            int faction, uint32_t exclude)
+                            int faction, uint32_t exclude, khash_t(source) *memo)
 {
+    /* A drawer's own want of the good, the same for every source */
+    bool drawer = (hub_stock_wait(exclude, rname) == SITE_WAIT_NONE && !takes_as_site(exclude));
+    bool in_need = drawer && G_StorageSite_RunningDry(exclude, rname);
     /* Relays pass goods on to the sites that want them, never to each other;
      * an exporter passes them on to relays too, but takes from none */
     enum ss_chip want_chip = G_StorageSite_GetChip(exclude, rname);
@@ -1690,10 +2028,10 @@ static void collect_sources(vec_source_t *out, const vec_entity_t *sites, const 
             continue;
         /* Counting the pickups pending walks every carrier, so it is left for
          * the sites with something to spare */
-        int surplus = source_surplus(site, rname, exclude);
+        int surplus = drawer ? drawer_surplus(memo, site, rname, in_need) : source_surplus(site, rname, exclude);
         if(surplus <= 0)
             continue;
-        surplus -= pool_pickups_pending(site, rname);
+        surplus -= pickups_pending(memo, site, rname);
         if(surplus <= 0)
             continue;
         vec_source_push(out, (struct job_source){ .site = site, .surplus = surplus });
@@ -2422,11 +2760,15 @@ static enum request_status send_feeder(const struct job_request *req, const char
  */
 struct carry_pass{
     vec_request_t      *requests;
+    /* The waiting carriers by where they stand, where there are many */
+    struct carrier_grid *grid;
     vec_entity_t        sites;
     vec_source_t        sources;
     struct good_holders holders[MAX_RESOURCES];
     size_t              nholders;
     struct cart_fleet  *fleets;
+    /* What the stores could give and the pickups pending, until a load is given out */
+    khash_t(source)    *memo;
     int                 njobs;
     struct feeder_misses misses;
 };
@@ -2434,6 +2776,8 @@ struct carry_pass{
 static void pass_init(struct carry_pass *pass, vec_request_t *requests, struct cart_fleet *fleets)
 {
     pass->requests = requests;
+    pass->grid = NULL;
+    pass->memo = kh_init(source);
     vec_entity_init(&pass->sites);
     G_StorageSite_GetAll(&pass->sites);
     vec_source_init(&pass->sources);
@@ -2445,11 +2789,265 @@ static void pass_init(struct carry_pass *pass, vec_request_t *requests, struct c
 
 static void pass_destroy(struct carry_pass *pass)
 {
+    if(pass->memo) {
+        kh_destroy(source, pass->memo);
+    }
     for(size_t i = 0; i < pass->nholders; i++) {
         vec_entity_destroy(&pass->holders[i].sites);
     }
     vec_source_destroy(&pass->sources);
     vec_entity_destroy(&pass->sites);
+}
+
+/* A request's next load as each carrier is weighed for it: the request
+ * and what holds for every carrier */
+struct carry_ask{
+    struct job_request *req;
+    int                 faction;
+    vec2_t              dest_pos;
+    int                 dest_district;
+    float               waited_s;
+    float               posted_s;
+    float               grace_s;
+    struct cart_fleet  *fleet;
+    struct carry_plan  *plan;
+};
+
+/* The carrier and source that get the next load to the request soonest of
+ * those weighed so far */
+struct carry_pick{
+    uint32_t carrier;
+    int      index;
+    int      rec;
+    int      source;
+    float    travel;
+    bool     planned;
+    float    eta;
+};
+
+/* What the weighing of the carriers for a request came on */
+struct carry_seen{
+    bool idle;
+    bool carrier;
+    bool district_bar;
+    bool small;
+};
+
+/* Weighs the carrier, of the home district and with the load given, with
+ * each of the sources from 'first' up to 'end' */
+static void weigh_sources(const struct carry_pass *pass, const struct carry_ask *ask, uint32_t carrier,
+                          int home, vec2_t cpos, uint32_t flags, int max_carry,
+                          int first, int end, struct carry_pick *pick, struct carry_seen *seen)
+{
+    const struct job_request *req = ask->req;
+    for(int s = first; s < end; s++) {
+        const struct job_source *src = &vec_AT(&pass->sources, s);
+        vec2_t spos = G_Pos_GetXZ(src->site);
+        float travel = distance(cpos, spos) + distance(spos, ask->dest_pos);
+        /* A top-up is a full load's walk, and no long one for a small carrier */
+        bool topping = (req->tier >= TIER_TOPPING);
+        if(topping && travel > TOP_UP_WALK * max_carry / MIN_LOAD) {
+            seen->small = true;
+            continue;
+        }
+        if(src->surplus < min_load_for(travel, max_carry, req->shortfall, topping ? 0.0f : ask->waited_s)) {
+            seen->small = seen->small || src->surplus > 0;
+            continue;
+        }
+        int src_district = G_District_Of(src->site);
+        /* A cart on District duty keeps to its district; a worker of one
+         * brings in from the others what the carts do not */
+        if(home && src_district != home && !(flags & ENTITY_FLAG_BUILDER)) {
+            seen->district_bar = true;
+            continue;
+        }
+        if(!home && !(flags & ENTITY_FLAG_BUILDER) && src_district == ask->dest_district
+        && !cart_spared_for_local(astate_get(carrier), ask->faction, travel, MIN(req->shortfall, src->surplus),
+                                  max_carry)) {
+            seen->small = true;
+            continue;
+        }
+        bool planned = false;
+        float worker_eta = INFINITY;
+        if((flags & ENTITY_FLAG_BUILDER) && src_district != ask->dest_district) {
+            enum carry_out_mode mode = G_Automation_GetCarryOutMode(src_district);
+            if(mode == CARRY_OUT_OFF) {
+                seen->district_bar = true;
+                continue;
+            }
+            if(mode == CARRY_OUT_AUTO && ask->fleet->ncarts > 0 && ask->posted_s < ask->grace_s) {
+                seen->small = true;
+                continue;
+            }
+            float speed = 0.0f;
+            Move_GetEffectiveSpeed(carrier, &speed);
+            worker_eta = (speed > 0.0f) ? travel / speed : INFINITY;
+            if(mode == CARRY_OUT_AUTO && !plan_leaves_load(ask->fleet, ask->plan, worker_eta)) {
+                seen->small = true;
+                continue;
+            }
+            planned = (mode == CARRY_OUT_AUTO);
+        }
+        if(G_StorageSite_GetDoNotTake(flags, src->site))
+            continue;
+        if(pick->carrier == NULL_UID || travel < pick->travel) {
+            uint32_t srcm = nearest_member(src->site, cpos);
+            uint32_t dstm = nearest_member(req->site, spos);
+            if(!G_Harvester_CanReachSite(carrier, srcm)
+            || !G_Harvester_CanReachSite(carrier, dstm))
+                continue;
+            pick->carrier = carrier;
+            pick->source = s;
+            pick->travel = travel;
+            pick->planned = planned;
+            pick->eta = worker_eta;
+        }
+    }
+}
+
+/* Weighs the carrier with each of the sources from 'first' up to 'end' */
+static void weigh_carrier(const struct carry_pass *pass, const struct carry_ask *ask, uint32_t carrier,
+                          int first, int end, struct carry_pick *pick, struct carry_seen *seen)
+{
+    if(G_GetFactionID(carrier) != ask->faction)
+        return;
+    seen->idle = true;
+    if(!carrier_can_take(carrier, ask->req->rname))
+        return;
+    struct automation_state *cstate = astate_get(carrier);
+    int home = cstate ? cstate->home_district : 0;
+    if(home && ask->dest_district != home) {
+        seen->district_bar = true;
+        return;
+    }
+    seen->carrier = true;
+    weigh_sources(pass, ask, carrier, home, G_Pos_GetXZ(carrier), G_FlagsGet(carrier),
+        G_Harvester_GetMaxCarry(carrier, ask->req->rname), first, end, pick, seen);
+}
+
+/* How much of the good the grid's carrier takes, 0 where it carries none of it */
+static int grid_max_carry(struct carrier_grid *grid, int rec, const char *rname)
+{
+    struct grid_good *good = NULL;
+    for(int i = 0; i < grid->ngoods; i++) {
+        if(grid->goods[i].rname == rname || !strcmp(grid->goods[i].rname, rname)) {
+            good = &grid->goods[i];
+            break;
+        }
+    }
+    if(!good && grid->ngoods < MAX_GRID_GOODS) {
+        int *max_carry = PF_MALLOC(grid->nrecs * sizeof(int));
+        if(max_carry) {
+            good = &grid->goods[grid->ngoods++];
+            good->rname = rname;
+            good->max_carry = max_carry;
+            for(int i = 0; i < grid->nrecs; i++) {
+                good->max_carry[i] = -1;
+            }
+        }
+    }
+    uint32_t uid = grid->recs[rec].uid;
+    if(!good)
+        return carrier_can_take(uid, rname) ? G_Harvester_GetMaxCarry(uid, rname) : 0;
+    if(good->max_carry[rec] == -1) {
+        good->max_carry[rec] = carrier_can_take(uid, rname) ? G_Harvester_GetMaxCarry(uid, rname) : 0;
+    }
+    return good->max_carry[rec];
+}
+
+/* Whether the group's first carrier not yet taken can carry the good */
+static bool group_takes(struct carrier_grid *grid, const struct carrier_group *group, const char *rname)
+{
+    for(int i = group->starts[0]; i < group->starts[group->w * group->h]; i++) {
+        int rec = grid->order[i];
+        if(!grid->recs[rec].taken)
+            return grid_max_carry(grid, rec, rname) > 0;
+    }
+    return false;
+}
+
+struct about_source_arg{
+    const struct carry_pass *pass;
+    const struct carry_ask  *ask;
+    int                      home;
+    int                      source;
+    float                    to_dest;
+    int                      weighed;
+    struct carry_pick       *pick;
+    struct carry_seen       *seen;
+};
+
+static bool visit_about_source(struct carrier_grid *grid, int rec, float nearest, void *arg)
+{
+    struct about_source_arg *asa = arg;
+    if(rec == -1) {
+        if(asa->weighed >= CARRIERS_NEAR_SOURCE)
+            return false;
+        return (asa->pick->carrier == NULL_UID || nearest + asa->to_dest < asa->pick->travel);
+    }
+    asa->weighed++;
+    const struct carrier_rec *curr = &grid->recs[rec];
+    int max_carry = grid_max_carry(grid, rec, asa->ask->req->rname);
+    if(max_carry == 0)
+        return true;
+    asa->seen->carrier = true;
+    uint32_t prev = asa->pick->carrier;
+    weigh_sources(asa->pass, asa->ask, curr->uid, asa->home, curr->pos, curr->flags, max_carry,
+        asa->source, asa->source + 1, asa->pick, asa->seen);
+    if(asa->pick->carrier != prev) {
+        asa->pick->rec = rec;
+    }
+    return true;
+}
+
+/* Weighs, for each source, the carriers about it that could serve the
+ * request, the nearest first, until none further could get the load to it
+ * sooner or CARRIERS_NEAR_SOURCE of a group have been weighed */
+static void weigh_near_sources(const struct carry_pass *pass, const struct carry_ask *ask,
+                               struct carry_pick *pick, struct carry_seen *seen)
+{
+    struct carrier_grid *grid = pass->grid;
+    for(int g = 0; g < grid->ngroups; g++) {
+        const struct carrier_group *group = &grid->groups[g];
+        if(group->faction != ask->faction || group->count == 0)
+            continue;
+        seen->idle = true;
+        if(group->home && group->home != ask->dest_district) {
+            seen->district_bar = seen->district_bar || group_takes(grid, group, ask->req->rname);
+            continue;
+        }
+        for(int s = 0; s < vec_size(&pass->sources); s++) {
+            const struct job_source *src = &vec_AT(&pass->sources, s);
+            vec2_t spos = G_Pos_GetXZ(src->site);
+            float to_dest = distance(spos, ask->dest_pos);
+            /* A load no carrier would go for from here: no way there is shorter than the source's own */
+            bool topping = (ask->req->tier >= TIER_TOPPING);
+            if(src->surplus < min_load_for(to_dest, 0, ask->req->shortfall, topping ? 0.0f : ask->waited_s)) {
+                seen->small = seen->small || src->surplus > 0;
+                continue;
+            }
+            struct about_source_arg arg = (struct about_source_arg){
+                .pass = pass,
+                .ask = ask,
+                .home = group->home,
+                .source = s,
+                .to_dest = to_dest,
+                .pick = pick,
+                .seen = seen
+            };
+            carriers_about(grid, group, spos, visit_about_source, &arg);
+        }
+    }
+}
+
+/* Where the carrier stands among the waiting ones, or -1 */
+static int carrier_index(const vec_entity_t *carriers, uint32_t carrier)
+{
+    for(int i = 0; i < vec_size(carriers); i++) {
+        if(vec_AT((vec_entity_t*)carriers, i) == carrier)
+            return i;
+    }
+    return -1;
 }
 
 /* Gives the request the carriers and sources that get its goods to it
@@ -2463,7 +3061,7 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
 
     vec_source_reset(&pass->sources);
     collect_sources(&pass->sources, holders_of(pass->holders, &pass->nholders, ARR_SIZE(pass->holders),
-        &pass->sites, req->rname), req->rname, faction, req->site);
+        &pass->sites, req->rname), req->rname, faction, req->site, pass->memo);
 
     int dest_district = G_District_Of(req->site);
     struct pending *req_pend = pending_get(req->site, req->rname, false);
@@ -2480,108 +3078,49 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
         plan_carts(fleet, req, &pass->sources, dest_district, waited_s, &plan);
     }
 
-    bool any_idle = false;
-    bool any_carrier = false;
+    struct carry_ask ask = (struct carry_ask){
+        .req = req,
+        .faction = faction,
+        .dest_pos = dest_pos,
+        .dest_district = dest_district,
+        .waited_s = waited_s,
+        .posted_s = posted_s,
+        .grace_s = grace_s,
+        .fleet = fleet,
+        .plan = &plan
+    };
+    struct carry_seen seen = {0};
     bool any_reachable = false;
-    bool any_district_bar = false;
-    bool any_small = false;
 
     while(req->shortfall > 0 && vec_size(carriers) > 0 && pass->njobs < MAX_JOBS_PER_PASS) {
 
-        int best_carrier = -1, best_source = -1;
-        float best_travel = 0.0f;
-        bool best_planned = false;
-        float best_eta = INFINITY;
-
-        for(int c = 0; c < vec_size(carriers); c++) {
-
-            uint32_t carrier = vec_AT(carriers, c);
-            if(G_GetFactionID(carrier) != faction)
-                continue;
-            any_idle = true;
-            if(!carrier_can_take(carrier, req->rname))
-                continue;
-            struct automation_state *cstate = astate_get(carrier);
-            int home = cstate ? cstate->home_district : 0;
-            if(home && dest_district != home) {
-                any_district_bar = true;
-                continue;
-            }
-            any_carrier = true;
-            vec2_t cpos = G_Pos_GetXZ(carrier);
-            uint32_t flags = G_FlagsGet(carrier);
-            int max_carry = G_Harvester_GetMaxCarry(carrier, req->rname);
-
-            for(int s = 0; s < vec_size(&pass->sources); s++) {
-                struct job_source *src = &vec_AT(&pass->sources, s);
-                vec2_t spos = G_Pos_GetXZ(src->site);
-                float travel = distance(cpos, spos) + distance(spos, dest_pos);
-                /* A top-up is a full load's walk, and no long one for a small carrier */
-                bool topping = (req->tier >= TIER_TOPPING);
-                if(topping && travel > TOP_UP_WALK * max_carry / MIN_LOAD) {
-                    any_small = true;
-                    continue;
-                }
-                if(src->surplus < min_load_for(travel, max_carry, req->shortfall, topping ? 0.0f : waited_s)) {
-                    any_small = any_small || src->surplus > 0;
-                    continue;
-                }
-                int src_district = G_District_Of(src->site);
-                /* A cart on District duty keeps to its district; a worker of one
-                 * brings in from the others what the carts do not */
-                if(home && src_district != home && !(flags & ENTITY_FLAG_BUILDER)) {
-                    any_district_bar = true;
-                    continue;
-                }
-                if(!home && !(flags & ENTITY_FLAG_BUILDER) && src_district == dest_district
-                && !cart_spared_for_local(cstate, faction, travel, MIN(req->shortfall, src->surplus), max_carry)) {
-                    any_small = true;
-                    continue;
-                }
-                bool planned = false;
-                float worker_eta = INFINITY;
-                if((flags & ENTITY_FLAG_BUILDER) && src_district != dest_district) {
-                    enum carry_out_mode mode = G_Automation_GetCarryOutMode(src_district);
-                    if(mode == CARRY_OUT_OFF) {
-                        any_district_bar = true;
-                        continue;
-                    }
-                    if(mode == CARRY_OUT_AUTO && fleet->ncarts > 0 && posted_s < grace_s) {
-                        any_small = true;
-                        continue;
-                    }
-                    float speed = 0.0f;
-                    Move_GetEffectiveSpeed(carrier, &speed);
-                    worker_eta = (speed > 0.0f) ? travel / speed : INFINITY;
-                    if(mode == CARRY_OUT_AUTO && !plan_leaves_load(fleet, &plan, worker_eta)) {
-                        any_small = true;
-                        continue;
-                    }
-                    planned = (mode == CARRY_OUT_AUTO);
-                }
-                if(G_StorageSite_GetDoNotTake(flags, src->site))
-                    continue;
-                if(best_carrier == -1 || travel < best_travel) {
-                    uint32_t srcm = nearest_member(src->site, cpos);
-                    uint32_t dstm = nearest_member(req->site, spos);
-                    if(!G_Harvester_CanReachSite(carrier, srcm)
-                    || !G_Harvester_CanReachSite(carrier, dstm))
-                        continue;
-                    best_carrier = c;
-                    best_source = s;
-                    best_travel = travel;
-                    best_planned = planned;
-                    best_eta = worker_eta;
+        struct carry_pick pick = (struct carry_pick){ .carrier = NULL_UID, .index = -1, .rec = -1 };
+        if(pass->grid) {
+            weigh_near_sources(pass, &ask, &pick, &seen);
+            pick.index = carrier_index(carriers, pick.carrier);
+        }else{
+            for(int c = 0; c < vec_size(carriers); c++) {
+                uint32_t prev = pick.carrier;
+                weigh_carrier(pass, &ask, vec_AT(carriers, c), 0, vec_size(&pass->sources), &pick, &seen);
+                if(pick.carrier != prev) {
+                    pick.index = c;
                 }
             }
         }
 
-        if(best_carrier == -1)
+        if(pick.carrier == NULL_UID || pick.index == -1)
             break;
         any_reachable = true;
 
+        int best_carrier = pick.index;
+        float best_travel = pick.travel;
+        bool best_planned = pick.planned;
+        float best_eta = pick.eta;
+        if(pick.rec != -1) {
+            pass->grid->recs[pick.rec].taken = true;
+        }
         uint32_t carrier = vec_AT(carriers, best_carrier);
-        struct job_source *src = &vec_AT(&pass->sources, best_source);
+        struct job_source *src = &vec_AT(&pass->sources, pick.source);
         vec2_t cpos = G_Pos_GetXZ(carrier);
         uint32_t srcm = nearest_member(src->site, cpos);
         uint32_t dstm = nearest_member(req->site, G_Pos_GetXZ(srcm));
@@ -2600,6 +3139,9 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
         }
         bool sent = G_Harvester_TransportJob(carrier, srcm, dstm, req->rname, amount);
         spare_forget();
+        if(pass->memo) {
+            kh_clear(source, pass->memo);
+        }
         if(!sent)
             continue;
         wake_for_work(carrier);
@@ -2635,13 +3177,13 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
 
     /* Waiting for a load worth the trip, or for one on its way, is not being blocked */
     const char *feed = fed_as(req, &pass->sites);
-    if(req->shortfall > 0 && !any_reachable && !any_small 
+    if(req->shortfall > 0 && !any_reachable && !seen.small 
     && !pool_bound_for(req->site, req->rname) && !pool_bound_for(req->site, feed)) {
         bool none = (vec_size(&pass->sources) == 0);
         /* A good gathered on the site's own island comes from its nodes,
          * by a worker sent to gather for it once it has waited
          */
-        if((none || any_district_bar) && gatherable_near(req->site, feed)) {
+        if((none || seen.district_bar) && gatherable_near(req->site, feed)) {
             struct pending *pend = pending_get(req->site, req->rname, false);
             enum request_status why = REQUEST_OK;
             if(waited_s * 1000.0f >= BLOCKED_AFTER_MS) {
@@ -2655,11 +3197,11 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
             }
         }else if(none) {
             note_blocked(req, no_source_reason(&pass->sites, req));
-        }else if(any_district_bar) {
+        }else if(seen.district_bar) {
             note_blocked(req, REQUEST_NOT_CONNECTED);
-        }else if(any_idle) {
+        }else if(seen.idle) {
             /* With every carrier busy it only waits its turn */
-            note_blocked(req, any_carrier ? REQUEST_UNREACHABLE : REQUEST_NO_CARRIER);
+            note_blocked(req, seen.carrier ? REQUEST_UNREACHABLE : REQUEST_NO_CARRIER);
         }
     }else{
         struct pending *pend = pending_get(req->site, req->rname, false);
@@ -2757,10 +3299,14 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
     vec_request_init(&requests);
     struct carry_pass pass;
     pass_init(&pass, &requests, s_fleets);
+    struct carrier_grid grid;
+    if(vec_size(carriers) > CARRIERS_WEIGHED_ALL && carrier_grid_build(&grid, carriers)) {
+        pass.grid = &grid;
+    }
     PERF_PUSH("automation::collect_requests");
     collect_requests(&requests, &pass.sites);
     PERF_POP();
-    favour_near_requests(&requests, carriers);
+    favour_near_requests(&requests, carriers, pass.grid);
     qsort(requests.array, vec_size(&requests), sizeof(struct job_request), compare_requests);
 
     int i = 0;
@@ -2773,7 +3319,11 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
     if(judge) {
         judging_begin(&requests, (pass.njobs < MAX_JOBS_PER_PASS) ? i : vec_size(&requests));
     }
+    s_jobs_capped = s_jobs_capped || (pass.njobs == MAX_JOBS_PER_PASS);
 
+    if(pass.grid) {
+        carrier_grid_destroy(&grid);
+    }
     pass_destroy(&pass);
     vec_request_destroy(&requests);
     spare_release();
@@ -2952,6 +3502,19 @@ static void share_taken(struct work_snapshot *snap, uint32_t uid, const struct a
         pool->carriers++;
     }else{
         pool->builders++;
+    }
+}
+
+static void share_given_back(struct work_snapshot *snap, uint32_t uid, const struct automation_state *astate,
+                             enum work_share share)
+{
+    struct pool_census *pool = pool_get(snap, uid, astate);
+    if(!pool)
+        return;
+    if(share == SHARE_CARRY) {
+        pool->carriers--;
+    }else{
+        pool->builders--;
     }
 }
 
@@ -3572,14 +4135,30 @@ static struct node_memo *node_memo_slot(const char *rname, vec2_t origin, float 
     for(const char *c = rname; *c; c++) {
         h = (h ^ (uint8_t)*c) * 16777619u;
     }
-    uint32_t bits[3];
-    memcpy(&bits[0], &origin.x, sizeof(float));
-    memcpy(&bits[1], &origin.z, sizeof(float));
-    memcpy(&bits[2], &radius, sizeof(float));
-    for(int i = 0; i < 3; i++) {
-        h = (h ^ bits[i]) * 16777619u;
+    float key[3] = {origin.x, origin.z, radius};
+    /* A byte at a time: the low bits of a product follow only the low bits of
+     * its factors, which a round coordinate's are all clear */
+    const uint8_t *bytes = (const uint8_t*)key;
+    for(int i = 0; i < sizeof(key); i++) {
+        h = (h ^ bytes[i]) * 16777619u;
     }
-    return &s_node_memo[h % NODE_MEMO_SLOTS];
+    /* Any of a set of slots holds it, so that one asked for at every tick
+     * keeps its slot through a crowd of others asked for once */
+    struct node_memo *set = &s_node_memo[(h % (NODE_MEMO_SLOTS / NODE_MEMO_WAYS)) * NODE_MEMO_WAYS];
+    struct node_memo *ret = &set[0];
+    for(int i = 0; i < NODE_MEMO_WAYS; i++) {
+        struct node_memo *curr = &set[i];
+        if(curr->used && curr->radius == radius && curr->origin.x == origin.x && curr->origin.z == origin.z
+        && !strcmp(curr->rname, rname)) {
+            ret = curr;
+            break;
+        }
+        if(!curr->used || (ret->used && curr->asked < ret->asked)) {
+            ret = curr;
+        }
+    }
+    ret->asked = s_tick;
+    return ret;
 }
 
 static bool node_memo_holds(const struct node_memo *m, const char *rname, vec2_t origin, float radius)
@@ -3588,7 +4167,71 @@ static bool node_memo_holds(const struct node_memo *m, const char *rname, vec2_t
         return false;
     if(strcmp(m->rname, rname))
         return false;
-    return (m->tick == s_tick) || (m->nnodes == 0 && s_tick - m->tick < NODE_NONE_TICKS);
+    return (m->tick == s_tick) || (m->nnodes == 0 && s_tick - m->tick < NODE_NONE_TICKS)
+        || (s_tick - m->tick < NODE_HOLD_TICKS && m->changes == G_Resource_Changes(rname));
+}
+
+/* Keeps of the nodes those that can still be gathered from, as G_Harvester_ResourcesNear would find them */
+static size_t still_nodes_of(const char *rname, size_t nnodes, uint32_t nodes[])
+{
+    size_t ret = 0;
+    for(int i = 0; i < nnodes; i++) {
+        uint32_t node = nodes[i];
+        if(!G_EntityExists(node))
+            continue;
+        uint32_t flags = G_FlagsGet(node);
+        if(!(flags & ENTITY_FLAG_RESOURCE) || (flags & (ENTITY_FLAG_ZOMBIE | ENTITY_FLAG_GARRISONED)))
+            continue;
+        if((flags & ENTITY_FLAG_BUILDING) && !G_Building_IsCompleted(node))
+            continue;
+        if(G_Resource_IsReplenishing(node) || G_Resource_GetDormant(node) || strcmp(G_Resource_GetName(node), rname))
+            continue;
+        nodes[ret++] = node;
+    }
+    return ret;
+}
+
+static const struct good_listing *good_listing(const char *rname)
+{
+    struct good_listing *ret = NULL;
+    for(int i = 0; i < s_nlistings; i++) {
+        if(!strcmp(s_listings[i].rname, rname)) {
+            ret = &s_listings[i];
+            break;
+        }
+    }
+    uint32_t changes = G_Resource_Changes(rname);
+    if(ret && ret->changes == changes)
+        return ret;
+    if(!ret && s_nlistings == MAX_LISTINGS)
+        return NULL;
+    if(!ret) {
+        ret = &s_listings[s_nlistings++];
+        pf_strlcpy(ret->rname, rname, sizeof(ret->rname));
+    }
+    ret->changes = changes;
+    ret->listed = true;
+    ret->nnodes = 0;
+
+    vec_entity_t all;
+    vec_entity_init(&all);
+    G_Resource_GetAllNamed(rname, &all);
+    for(int i = 0; i < vec_size(&all); i++) {
+        uint32_t uid = vec_AT(&all, i);
+        uint32_t flags = G_FlagsGet(uid);
+        if(!(flags & ENTITY_FLAG_RESOURCE) || (flags & ENTITY_FLAG_ZOMBIE))
+            continue;
+        if(ret->nnodes == NODE_MEMO_NODES) {
+            ret->listed = false;
+            break;
+        }
+        ret->nodes[ret->nnodes] = uid;
+        ret->pos[ret->nnodes] = G_Pos_GetXZ(uid);
+        ret->moves[ret->nnodes] = !!(flags & ENTITY_FLAG_MOVABLE);
+        ret->nnodes++;
+    }
+    vec_entity_destroy(&all);
+    return ret;
 }
 
 /* The nodes of the good about the point, as G_Harvester_ResourcesNear finds
@@ -3596,14 +4239,35 @@ static bool node_memo_holds(const struct node_memo *m, const char *rname, vec2_t
 static size_t nodes_near(uint32_t uid, vec2_t origin, const char *rname, float radius,
                          size_t maxout, uint32_t out[])
 {
+    const struct good_listing *listing = good_listing(rname);
+    if(listing && listing->listed) {
+        size_t ret = 0;
+        for(int i = 0; i < listing->nnodes && ret < maxout; i++) {
+            uint32_t node = listing->nodes[i];
+            if(listing->moves[i] && !G_EntityExists(node))
+                continue;
+            vec2_t pos = listing->moves[i] ? G_Pos_GetXZ(node) : listing->pos[i];
+            if(G_Pos_InCircle(pos, origin, radius)) {
+                out[ret++] = node;
+            }
+        }
+        return still_nodes_of(rname, ret, out);
+    }
+
     struct node_memo *m = node_memo_slot(rname, origin, radius);
     if(!node_memo_holds(m, rname, origin, radius)) {
         pf_strlcpy(m->rname, rname, sizeof(m->rname));
         m->origin = origin;
         m->radius = radius;
         m->tick = s_tick;
+        m->changes = G_Resource_Changes(rname);
+        m->checked = s_tick;
         m->used = true;
         m->nnodes = G_Harvester_ResourcesNear(uid, origin, rname, radius, NODE_MEMO_NODES, m->nodes);
+    }
+    if(m->checked != s_tick) {
+        m->checked = s_tick;
+        m->nnodes = still_nodes_of(rname, m->nnodes, m->nodes);
     }
     size_t ret = MIN(m->nnodes, maxout);
     memcpy(out, m->nodes, ret * sizeof(uint32_t));
@@ -4518,34 +5182,76 @@ static const char *not_waiting_why(uint32_t uid, struct automation_state *astate
     return "hungry";
 }
 
-/* Gives the worker a carrying job; a spare one, with no other work, carries
- * past its pool's share */
-static bool try_assign_transport_job(uint32_t uid, struct automation_state *astate, bool spare)
+/* Whether every one of the carriers is among those weighed before */
+static bool all_weighed(const vec_entity_t *carriers, const vec_entity_t *weighed)
 {
-    if(!waiting_carrier(uid, astate)) {
-        trace_note(uid, "carry", "skipped", not_waiting_why(uid, astate), NULL, NULL_UID);
-        return false;
+    for(int i = 0; i < vec_size(carriers); i++) {
+        if(carrier_index(weighed, vec_AT((vec_entity_t*)carriers, i)) == -1)
+            return false;
     }
+    return true;
+}
+
+/* Gives the units that wait to carry a carrying job each, weighed against
+ * each other for the requests; a spare one, with no other work, carries past
+ * its pool's share. Keeps in 'uids' those given none. A search within the
+ * shares that gives out nothing leaves its carriers in 'found_none', and the
+ * search past the shares, with nothing given out since, weighs only those
+ * not among them again */
+static void assign_transport_batch(vec_entity_t *uids, bool spare, vec_entity_t *found_none)
+{
     struct work_snapshot *snap = snapshot_get();
-    if(!spare && share_full(snap, uid, astate, SHARE_CARRY)) {
-        trace_note(uid, "carry", "skipped", "share", NULL, NULL_UID);
-        return false;
-    }
-
-    vec_entity_t carriers;
+    vec_entity_t carriers, asked;
     vec_entity_init(&carriers);
-    vec_entity_push(&carriers, uid);
-    assign_jobs(&carriers, false);
-    bool assigned = (vec_size(&carriers) == 0);
-    vec_entity_destroy(&carriers);
-
-    if(assigned) {
+    vec_entity_init(&asked);
+    for(int i = 0; i < vec_size(uids); i++) {
+        uint32_t uid = vec_AT(uids, i);
+        struct automation_state *astate = astate_get(uid);
+        if(!astate)
+            continue;
+        if(!waiting_carrier(uid, astate)) {
+            trace_note(uid, "carry", "skipped", not_waiting_why(uid, astate), NULL, NULL_UID);
+            continue;
+        }
+        if(!spare && share_full(snap, uid, astate, SHARE_CARRY)) {
+            trace_note(uid, "carry", "skipped", "share", NULL, NULL_UID);
+            continue;
+        }
+        /* Its place in the share is held while it is weighed, and given back if it is not taken */
         share_taken(snap, uid, astate, SHARE_CARRY);
-        trace_carry_taken(uid);
-    }else{
-        trace_note(uid, "carry", "skipped", "nothing", NULL, NULL_UID);
+        vec_entity_push(&carriers, uid);
+        vec_entity_push(&asked, uid);
     }
-    return assigned;
+
+    if(!spare || !all_weighed(&carriers, found_none)) {
+        assign_jobs(&carriers, false);
+    }
+    vec_entity_reset(found_none);
+    if(!spare && vec_size(&carriers) == vec_size(&asked)) {
+        vec_entity_copy(found_none, &asked);
+    }
+
+    size_t kept = 0;
+    for(int i = 0; i < vec_size(uids); i++) {
+        uint32_t uid = vec_AT(uids, i);
+        bool weighed = (carrier_index(&asked, uid) != -1);
+        if(weighed && carrier_index(&carriers, uid) == -1) {
+            trace_carry_taken(uid);
+            settled_as(uid, STATE_ACTIVE);
+            continue;
+        }
+        struct automation_state *astate = astate_get(uid);
+        if(weighed && astate) {
+            share_given_back(snap, uid, astate, SHARE_CARRY);
+        }
+        if(weighed) {
+            trace_note(uid, "carry", "skipped", "nothing", NULL, NULL_UID);
+        }
+        uids->array[kept++] = uid;
+    }
+    uids->size = kept;
+    vec_entity_destroy(&asked);
+    vec_entity_destroy(&carriers);
 }
 
 static void assign_transport_jobs(void)
@@ -4748,6 +5454,92 @@ static void assign_posts(void)
     PF_FREE(workers);
 }
 
+static uint64_t mix_kind(uint64_t h, uint64_t v)
+{
+    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return h;
+}
+
+/* What a worker's own search for work turns on, but for where it stands to
+ * within WORK_AREA: its realm, district, pin, the goods it gathers and what
+ * it is; 0 for one whose search is its own, as one holding a place */
+static uint64_t work_kind(uint32_t uid, const struct automation_state *astate, bool spare)
+{
+    if(G_Harvester_Place(uid) != NULL_UID)
+        return 0;
+    vec2_t pos = G_Pos_GetXZ(uid);
+    uint32_t flags = G_FlagsGet(uid);
+    uint64_t h = 1469598103934665603ull;
+    h = mix_kind(h, (uint64_t)(uint32_t)G_GetFactionID(uid));
+    h = mix_kind(h, (uint64_t)(uint32_t)astate->home_district);
+    h = mix_kind(h, (uint64_t)(uint32_t)G_District_Of(uid));
+    h = mix_kind(h, flags & (ENTITY_FLAG_BUILDER | ENTITY_FLAG_HARVESTER | ENTITY_FLAG_WATER));
+    h = mix_kind(h, spare);
+    h = mix_kind(h, (uint64_t)(uint32_t)(int)floorf(pos.x / WORK_AREA));
+    h = mix_kind(h, (uint64_t)(uint32_t)(int)floorf(pos.z / WORK_AREA));
+    for(const char *c = astate->pinned; *c; c++) {
+        h = mix_kind(h, (uint8_t)*c);
+    }
+    const char *goods[MAX_RESOURCES];
+    size_t ngoods = G_Harvester_GetGatherable(uid, ARR_SIZE(goods), goods);
+    uint64_t set = 0;
+    for(int i = 0; i < ngoods; i++) {
+        set += mix_kind(0, (uint64_t)(uintptr_t)goods[i]);
+    }
+    h = mix_kind(h, set);
+    return h ? h : 1;
+}
+
+/* Gives the idle worker building or gathering, unless one of its kind about
+ * it found none this pass, or the pass has made the searches it may */
+static bool search_work(uint32_t uid, struct automation_state *astate, bool spare, int *searches, int most,
+                        bool *out_capped)
+{
+    uint64_t kind = work_kind(uid, astate, spare);
+    if(kind && kh_get(kind, s_no_work, kind) != kh_end(s_no_work))
+        return false;
+    if(*searches >= most) {
+        *out_capped = true;
+        return false;
+    }
+    (*searches)++;
+    bool ret = try_assign_work(uid, astate, spare);
+    if(!ret && kind) {
+        int status;
+        kh_put(kind, s_no_work, kind, &status);
+    }
+    if(!ret && spare) {
+        trace_note(uid, "idle", "taken", "no_work", NULL, NULL_UID);
+    }
+    return ret;
+}
+
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
+/* The idle workers in the order of their ids, from the first at the cursor on, wrapping round */
+static void order_from_cursor(vec_entity_t *workers, uint32_t cursor)
+{
+    size_t n = vec_size(workers);
+    qsort(workers->array, n, sizeof(uint32_t), compare_uids);
+    size_t first = 0;
+    while(first < n && vec_AT(workers, first) < cursor) {
+        first++;
+    }
+    if(first == 0 || first == n)
+        return;
+    uint32_t *rotated = PF_MALLOC(n * sizeof(uint32_t));
+    if(!rotated)
+        return;
+    memcpy(rotated, workers->array + first, (n - first) * sizeof(uint32_t));
+    memcpy(rotated + (n - first), workers->array, first * sizeof(uint32_t));
+    memcpy(workers->array, rotated, n * sizeof(uint32_t));
+    PF_FREE(rotated);
+}
+
 static void assign_work(void)
 {
     vec_entity_t workers;
@@ -4757,8 +5549,9 @@ static void assign_work(void)
     struct automation_state *astate;
     vec_entity_t held;
     vec_entity_init(&held);
+    int share = s_tick % JOB_PASS_TICKS;
     kh_foreach_val_ptr(s_entity_state_table, uid, astate, {
-        if(astate->state != STATE_IDLE)
+        if(astate->state != STATE_IDLE || uid % JOB_PASS_TICKS != share)
             continue;
         if(G_Duty_Kind(uid) != DUTY_NONE) {
             vec_entity_push(&held, uid);
@@ -4782,6 +5575,16 @@ static void assign_work(void)
     }
     vec_entity_destroy(&held);
 
+    order_from_cursor(&workers, s_work_cursor[share]);
+    if(share == 0) {
+        kh_clear(kind, s_no_work);
+    }
+    int searches = 0;
+    bool capped = false;
+    /* Where in the turn the tick's searches ran out */
+    size_t capped_from = SIZE_MAX;
+    uint32_t cursor = NULL_UID;
+
     vec_entity_t spare, unassigned;
     vec_entity_init(&spare);
     vec_entity_init(&unassigned);
@@ -4791,18 +5594,28 @@ static void assign_work(void)
         /* A carrier handed a job in this pass is still counted idle until the next tick */
         if(!astate || astate->state != STATE_IDLE || !idle(uid))
             continue;
-        bool given = s_tick >= astate->work_retry_tick && try_assign_work(uid, astate, false);
+        /* Half the tick's searches are left for those who find nothing to look again past their shares */
+        bool given = search_work(uid, astate, false, &searches, MAX_WORK_SEARCHES / 2, &capped);
         if(given)
             continue;
+        if(capped && capped_from == SIZE_MAX) {
+            capped_from = vec_size(&unassigned);
+            cursor = uid;
+        }
         vec_entity_push(&unassigned, uid);
         if(waiting_carrier(uid, astate)) {
             vec_entity_push(&spare, uid);
         }
     }
 
-    /* Those with nothing else to do carry and build past their pools' shares */
-    assign_jobs(&spare, false);
-    for(int i = 0; i < vec_size(&unassigned); i++) {
+    /* Those with nothing else to do carry and build past their pools' shares;
+     * the carrying pass has weighed every waiting carrier for every request
+     * already, and one idle since was weighed at the end of its work, unless
+     * a pass gave out all the loads it may */
+    if(s_jobs_capped) {
+        assign_jobs(&spare, false);
+    }
+    for(int i = 0; i < MIN(vec_size(&unassigned), capped_from); i++) {
         uint32_t uid = vec_AT(&unassigned, i);
         struct automation_state *astate = astate_get(uid);
         if(!astate)
@@ -4811,13 +5624,16 @@ static void assign_work(void)
             trace_carry_taken(uid);
             continue;
         }
-        if(s_tick < astate->work_retry_tick)
-            continue;
-        bool given = try_assign_work(uid, astate, true);
-        if(!given) {
-            trace_note(uid, "idle", "taken", "no_work", NULL, NULL_UID);
-            astate->work_retry_tick = s_tick + IDLE_RETRY_TICKS + (uid % IDLE_RETRY_SPREAD) * JOB_PASS_TICKS;
+        capped = false;
+        search_work(uid, astate, true, &searches, MAX_WORK_SEARCHES, &capped);
+        /* Past the tick's searches, it and those after it look first the next time */
+        if(capped) {
+            cursor = uid;
+            break;
         }
+    }
+    if(cursor != NULL_UID) {
+        s_work_cursor[share] = cursor;
     }
     vec_entity_destroy(&unassigned);
     vec_entity_destroy(&spare);
@@ -4884,6 +5700,7 @@ static void on_60hz_tick(void *user, void *event)
     }
     uint64_t t2 = SDL_GetPerformanceCounter(), t2b = t2, t3 = t2;
     if(s_tick % JOB_PASS_TICKS == 0) {
+        s_jobs_capped = false;
         PERF_PUSH("automation::assign_posts");
         assign_posts();
         PERF_POP();
@@ -4892,11 +5709,11 @@ static void on_60hz_tick(void *user, void *event)
         assign_transport_jobs();
         PERF_POP();
         t3 = SDL_GetPerformanceCounter();
-        PERF_PUSH("automation::assign_work");
-        assign_work();
-        PERF_POP();
         s_judging_due = s_judging.active;
     }
+    PERF_PUSH("automation::assign_work");
+    assign_work();
+    PERF_POP();
     log_tick_prof(t0, t0b, t1, t2, t2b, t3);
 }
 
@@ -5052,6 +5869,7 @@ bool G_Automation_Init(void)
     memset(s_node_memo, 0, sizeof(s_node_memo));
     memset(s_draw_memo, 0, sizeof(s_draw_memo));
     memset(s_near_memo, 0, sizeof(s_near_memo));
+    s_nlistings = 0;
     if((s_entity_state_table = kh_init(state)) == NULL)
         goto fail_entity_state_table;
     if((s_transport_count = kh_init(count)) == NULL)
@@ -5059,6 +5877,9 @@ bool G_Automation_Init(void)
     vec_entity_init(&s_stopping);
     if((s_pending = kh_init(pending)) == NULL)
         goto fail_pending;
+    if((s_no_work = kh_init(kind)) == NULL)
+        goto fail_no_work;
+    memset(s_work_cursor, 0, sizeof(s_work_cursor));
     if((s_traces = kh_init(trace)) == NULL)
         goto fail_traces;
     if((s_events = kh_init(events)) == NULL)
@@ -5094,6 +5915,8 @@ fail_reassigned:
 fail_events:
     kh_destroy(trace, s_traces);
 fail_traces:
+    kh_destroy(kind, s_no_work);
+fail_no_work:
     kh_destroy(pending, s_pending);
 fail_pending:
     vec_entity_destroy(&s_stopping);
@@ -5217,6 +6040,7 @@ void G_Automation_Shutdown(void)
     kh_destroy(count, s_reassigned);
     kh_destroy(events, s_events);
     kh_destroy(trace, s_traces);
+    kh_destroy(kind, s_no_work);
     kh_destroy(pending, s_pending);
     kh_destroy(count, s_transport_count);
     kh_destroy(state, s_entity_state_table);
@@ -5683,7 +6507,7 @@ static bool carry_wanted(uint32_t uid, struct automation_state *astate, struct w
         if(astate->home_district && G_District_Of(req->site) != astate->home_district)
             continue;
         vec_source_reset(&sources);
-        collect_sources(&sources, &sites, req->rname, faction, req->site);
+        collect_sources(&sources, &sites, req->rname, faction, req->site, NULL);
         ret = (vec_size(&sources) > 0);
     }
     vec_source_destroy(&sources);

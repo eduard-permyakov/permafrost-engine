@@ -63,6 +63,7 @@
 /* A node's way to its drop-off store holds this long before it is reckoned again */
 #define DROP_CACHE_S        (60)
 #define DROP_DETOUR         (1.2f)
+#define MAX_NAME_CHANGES    (64)
 #ifndef MIN
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
 #endif
@@ -129,10 +130,35 @@ static const struct map *s_map;
 /* The set of all resources that exist (or have existed) in the current session */
 static khash_t(name)    *s_all_names;
 static khash_t(icon)    *s_icon_table;
+/* Counts, for each good, the resources of it come to be gathered from */
+static struct{
+    const char *name;
+    uint32_t    changes;
+}                        s_name_changes[MAX_NAME_CHANGES];
+static size_t            s_nname_changes;
+/* Counted for the goods past the table's end together */
+static uint32_t          s_other_changes;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
+
+static void note_change(const char *name)
+{
+    for(int i = 0; i < s_nname_changes; i++) {
+        if(s_name_changes[i].name == name) {
+            s_name_changes[i].changes++;
+            return;
+        }
+    }
+    if(s_nname_changes < MAX_NAME_CHANGES) {
+        s_name_changes[s_nname_changes].name = name;
+        s_name_changes[s_nname_changes].changes = 1;
+        s_nname_changes++;
+        return;
+    }
+    s_other_changes++;
+}
 
 static struct rstate *rstate_get(uint32_t uid)
 {
@@ -214,6 +240,8 @@ bool G_Resource_Init(const struct map *map)
         goto fail_icon_table;
 
     s_map = map;
+    s_nname_changes = 0;
+    s_other_changes = 0;
     return true;
 
 fail_icon_table:
@@ -373,6 +401,9 @@ void G_Resource_SetDormant(uint32_t uid, bool set)
 {
     struct rstate *rs = rstate_get(uid);
     assert(rs);
+    if(rs->dormant && !set) {
+        note_change(rs->name);
+    }
     rs->dormant = set;
 }
 
@@ -416,6 +447,15 @@ void G_Resource_GetAllNamed(const char *rname, vec_entity_t *out)
             vec_entity_push(out, uid);
         }
     });
+}
+
+uint32_t G_Resource_Changes(const char *rname)
+{
+    for(int i = 0; i < s_nname_changes; i++) {
+        if(!strcmp(s_name_changes[i].name, rname))
+            return s_name_changes[i].changes;
+    }
+    return s_other_changes;
 }
 
 int G_Resource_FreePlaces(const char *rname, int faction)
@@ -547,6 +587,7 @@ void G_Resource_SetReplenished(uint32_t uid)
     struct rstate *rs = rstate_get(uid);
     assert(rs);
     rs->state = STATE_NORMAL;
+    note_change(rs->name);
 
     uint32_t flags = G_FlagsGet(uid);
 
@@ -648,6 +689,9 @@ bool G_Resource_SetName(uint32_t uid, const char *name)
     if(!key)
         return false;
 
+    if(rs->name != key) {
+        note_change(key);
+    }
     rs->name = key;
     kh_put(name, s_all_names, key, &(int){0});
     return true;
