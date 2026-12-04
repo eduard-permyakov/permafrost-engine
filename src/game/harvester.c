@@ -243,6 +243,13 @@ enum en_route_rule{
     EN_ROUTE_BUILDERS
 };
 
+/* Which of a harvester's targets a list of those bound for a target is kept by */
+enum bound_by{
+    BOUND_DEST,
+    BOUND_SRC,
+    BOUND_FEED
+};
+
 struct valid_resource_arg{
     vec2_t         ent_pos;
     enum nav_layer ent_layer;
@@ -345,12 +352,14 @@ static mp_strbuff_t      s_stringpool;
 static khash_t(state)   *s_entity_state_table;
 /* Whether movers get beside a store's building now, as last worked out */
 static khash_t(reach)   *s_reach_memo;
-/* The harvesters sent to each destination, and fetching from each source, some
- * of them since sent elsewhere, which those reading the list drop: the loads
- * under way to or from a store are summed over these alone, not over every
- * harvester of the realm */
+/* The harvesters sent to each destination, fetching from each source, and
+ * gathering for each site, some of them since sent elsewhere, which those
+ * reading the list drop: the loads under way to or from a store are summed
+ * over these alone, not over every harvester of the realm
+ */
 static khash_t(enroute) *s_enroute;
 static khash_t(enroute) *s_pickups;
+static khash_t(enroute) *s_feeders;
 static const struct map *s_map;
 /* The 20 Hz ticks so far, to spread the reach checks over */
 static uint32_t          s_tick;
@@ -2621,9 +2630,19 @@ static void set_transport_src(uint32_t uid, struct hstate *hs, uint32_t src)
     bound_note(s_pickups, uid, src);
 }
 
-/* Those whose destination, or source, is still the target: one since sent
- * elsewhere is dropped, and the target's list with the last of them */
-static vec_entity_t *bound_for(khash_t(enroute) *table, uint32_t target, bool by_src)
+static uint32_t bound_target(const struct hstate *hs, enum bound_by by)
+{
+    switch(by) {
+    case BOUND_SRC:  return hs->transport_src_uid;
+    case BOUND_FEED: return hs->gather_for;
+    default:         return hs->transport_dest_uid;
+    }
+}
+
+/* Those whose destination, source, or site gathered for is still the target:
+ * one since sent elsewhere is dropped, and the target's list with the last of them
+ */
+static vec_entity_t *bound_for(khash_t(enroute) *table, uint32_t target, enum bound_by by)
 {
     khiter_t k = kh_get(enroute, table, target);
     if(k == kh_end(table))
@@ -2631,7 +2650,7 @@ static vec_entity_t *bound_for(khash_t(enroute) *table, uint32_t target, bool by
     vec_entity_t *bound = &kh_value(table, k);
     for(int i = vec_size(bound) - 1; i >= 0; i--) {
         struct hstate *hs = hstate_get(vec_AT(bound, i));
-        if(hs && (by_src ? hs->transport_src_uid : hs->transport_dest_uid) == target)
+        if(hs && bound_target(hs, by) == target)
             continue;
         vec_AT(bound, i) = vec_AT(bound, vec_size(bound) - 1);
         bound->size--;
@@ -2662,7 +2681,7 @@ static void bound_clear(khash_t(enroute) *table)
 static int amount_en_route(uint32_t target, const char *rname, uint32_t exclude, float within)
 {
     int ret = 0;
-    vec_entity_t *bound = bound_for(s_enroute, target, false);
+    vec_entity_t *bound = bound_for(s_enroute, target, BOUND_DEST);
     for(int i = 0; bound && i < vec_size(bound); i++) {
 
         uint32_t uid = vec_AT(bound, i);
@@ -2692,7 +2711,7 @@ static int amount_en_route(uint32_t target, const char *rname, uint32_t exclude,
 static int amount_arriving_within(uint32_t target, const char *rname, uint32_t exclude, float within)
 {
     int ret = 0;
-    vec_entity_t *bound = bound_for(s_enroute, target, false);
+    vec_entity_t *bound = bound_for(s_enroute, target, BOUND_DEST);
     for(int i = 0; bound && i < vec_size(bound); i++) {
         uint32_t uid = vec_AT(bound, i);
         struct hstate *hs = hstate_get(uid);
@@ -3301,6 +3320,8 @@ bool G_Harvester_Init(const struct map *map)
         goto fail_enroute;
     if(!(s_pickups = kh_init(enroute)))
         goto fail_pickups;
+    if(!(s_feeders = kh_init(enroute)))
+        goto fail_feeders;
     if(!si_init(&s_stringpool, &s_stridx, 512))
         goto fail_strintern;
 
@@ -3311,6 +3332,8 @@ bool G_Harvester_Init(const struct map *map)
     return true;
 
 fail_strintern:
+    kh_destroy(enroute, s_feeders);
+fail_feeders:
     kh_destroy(enroute, s_pickups);
 fail_pickups:
     kh_destroy(enroute, s_enroute);
@@ -3334,8 +3357,10 @@ void G_Harvester_Shutdown(void)
     si_shutdown(&s_stringpool, s_stridx);
     bound_clear(s_enroute);
     bound_clear(s_pickups);
+    bound_clear(s_feeders);
     kh_destroy(enroute, s_enroute);
     kh_destroy(enroute, s_pickups);
+    kh_destroy(enroute, s_feeders);
     kh_destroy(reach, s_reach_memo);
     kh_destroy(state, s_entity_state_table);
     if(s_places) {
@@ -4128,15 +4153,28 @@ uint32_t G_Harvester_Place(uint32_t harvester)
     return (hs && place_holds(harvester, hs)) ? hs->place : NULL_UID;
 }
 
+static bool feeding(const struct hstate *hs, uint32_t dest)
+{
+    return hs->gather_for == dest && hs->state != STATE_NOT_HARVESTING;
+}
+
 int G_Harvester_BoundFor(uint32_t dest, const char *rname)
 {
     int ret = 0;
-    for(khiter_t k = kh_begin(s_entity_state_table); k != kh_end(s_entity_state_table); k++) {
-        if(!kh_exist(s_entity_state_table, k))
+    vec_entity_t *carrying = bound_for(s_enroute, dest, BOUND_DEST);
+    for(int i = 0; carrying && i < vec_size(carrying); i++) {
+        const struct hstate *hs = hstate_get(vec_AT(carrying, i));
+        /* Those also gathering for it are counted with the gatherers */
+        if(feeding(hs, dest) || hs->state < STATE_TRANSPORT_GETTING)
             continue;
-        const struct hstate *hs = &kh_value(s_entity_state_table, k);
-        bool feeding = (hs->gather_for == dest && hs->state != STATE_NOT_HARVESTING);
-        if(!feeding && (hs->transport_dest_uid != dest || hs->state < STATE_TRANSPORT_GETTING))
+        if(!hs->res_name || strcmp(hs->res_name, rname))
+            continue;
+        ret++;
+    }
+    vec_entity_t *gathering = bound_for(s_feeders, dest, BOUND_FEED);
+    for(int i = 0; gathering && i < vec_size(gathering); i++) {
+        const struct hstate *hs = hstate_get(vec_AT(gathering, i));
+        if(!feeding(hs, dest))
             continue;
         if(!hs->res_name || strcmp(hs->res_name, rname))
             continue;
@@ -4148,7 +4186,7 @@ int G_Harvester_BoundFor(uint32_t dest, const char *rname)
 int G_Harvester_PickupsPending(uint32_t src, const char *rname)
 {
     int ret = 0;
-    vec_entity_t *bound = bound_for(s_pickups, src, true);
+    vec_entity_t *bound = bound_for(s_pickups, src, BOUND_SRC);
     for(int i = 0; bound && i < vec_size(bound); i++) {
         uint32_t uid = vec_AT(bound, i);
         struct hstate *hs = hstate_get(uid);
@@ -4266,6 +4304,7 @@ bool G_Harvester_GatherGoodFor(uint32_t harvester, uint32_t site, const char *rn
     if(!ret)
         return false;
     hs->gather_for = site;
+    bound_note(s_feeders, harvester, site);
     return true;
 }
 
@@ -4730,6 +4769,7 @@ bool G_Harvester_LoadState(struct SDL_RWops *stream)
     struct attr attr;
     bound_clear(s_enroute);
     bound_clear(s_pickups);
+    bound_clear(s_feeders);
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
