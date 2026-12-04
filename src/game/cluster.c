@@ -110,7 +110,8 @@ KHASH_MAP_INIT_INT(footprint, struct cluster_footprint)
 static void on_building_marked(void *user, void *event);
 static void on_building_constructed(void *user, void *event);
 static void on_update_ui(void *user, void *event);
-static void draw_badge(struct nk_context *ctx, uint32_t uid, int colour, bool linked);
+static void draw_badge(struct nk_context *ctx, uint32_t uid, int colour, bool linked,
+                       mat4x4_t *view, mat4x4_t *proj);
 static void draw_diamond(struct nk_context *ctx, int colour, int scale);
 static void draw_preview(struct nk_context *ctx);
 
@@ -475,6 +476,8 @@ static void on_update_ui(void *user, void *event)
 
     uint16_t pfacs = G_GetPlayerControlledFactions();
     struct cluster *cl;
+    mat4x4_t view, proj;
+    Entity_ScreenMats(&view, &proj);
 
     kh_foreach_val_ptr(s_clusters, (int){0}, cl, {
 
@@ -485,10 +488,10 @@ static void on_update_ui(void *user, void *event)
         const bool linked = (vec_size(&cl->members) + vec_size(&cl->pending) > 1);
 
         for(int i = 0; i < vec_size(&cl->members); i++) {
-            draw_badge(ctx, vec_AT(&cl->members, i), cl->colour, linked);
+            draw_badge(ctx, vec_AT(&cl->members, i), cl->colour, linked, &view, &proj);
         }
         for(int i = 0; i < vec_size(&cl->pending); i++) {
-            draw_badge(ctx, vec_AT(&cl->pending, i), cl->colour, linked);
+            draw_badge(ctx, vec_AT(&cl->pending, i), cl->colour, linked, &view, &proj);
         }
     });
     draw_preview(ctx);
@@ -499,20 +502,12 @@ static void on_update_ui(void *user, void *event)
 }
 
 /* The cluster's colour over the building, beside its chain if it has company */
-static void draw_badge(struct nk_context *ctx, uint32_t uid, int colour, bool linked)
+static void draw_badge(struct nk_context *ctx, uint32_t uid, int colour, bool linked,
+                       mat4x4_t *view, mat4x4_t *proj)
 {
-    uint16_t pfacs = G_GetPlayerControlledFactions();
-    struct obb obb;
-    Entity_CurrentOBB(uid, &obb, true);
-    if(!G_Fog_ObjExplored(pfacs, uid, &obb))
-        return;
-
-    char name[64];
-    pf_snprintf(name, sizeof(name), "__cluster__.%x", uid);
-
     const vec2_t vres = (vec2_t){1920, 1080};
     const vec2_t adj_vres = UI_ArAdjustedVRes(vres);
-    vec2_t ss_pos = Entity_TopScreenPos(uid, adj_vres.x, adj_vres.y);
+    vec2_t ss_pos = Entity_TopScreenPosWith(uid, view, proj, adj_vres.x, adj_vres.y);
     if(!G_OverlayShownAt(ss_pos.x))
         return;
     const int width = (linked ? ICON_SIZE : 0) + DIAMOND_GAP + DIAMOND_SIZE;
@@ -525,6 +520,15 @@ static void draw_badge(struct nk_context *ctx, uint32_t uid, int colour, bool li
     );
     if(!UI_RectInVres(adj_bounds, adj_vres))
         return;
+
+    uint16_t pfacs = G_GetPlayerControlledFactions();
+    struct obb obb;
+    Entity_CurrentOBB(uid, &obb, true);
+    if(!G_Fog_ObjExplored(pfacs, uid, &obb))
+        return;
+
+    char name[64];
+    pf_snprintf(name, sizeof(name), "__cluster__.%x", uid);
 
     if(nk_begin_with_vres(ctx, name,
         (struct nk_rect){adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h},

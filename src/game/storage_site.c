@@ -280,6 +280,12 @@ struct strip_hint{
     float       text_w;
 };
 
+/* A store whose strip is drawn this frame, and where on the screen */
+struct strip_at{
+    uint32_t key;
+    vec2_t   anchor;
+};
+
 
 #define STRIP_TEXT_CLR      (struct nk_color){235, 228, 210, 255}
 #define STRIP_OUTLINE_CLR   (struct nk_color){20, 16, 12, 230}
@@ -289,7 +295,6 @@ struct strip_hint{
 #define TREND_FLAT_CLR      (struct nk_color){185, 180, 170, 255}
 #define WARN_CLR            (struct nk_color){250, 200, 40, 255}
 
-#define STRIP_MAX_SITES     (64)
 #define STRIP_MAX_GOODS     (32)
 #define STRIP_ROW_GOODS     (3)
 #define STRIP_SHOWN_GOODS   (9)
@@ -306,6 +311,8 @@ struct strip_hint{
 #define STRIP_DROP          (20.0f)
 #define STRIP_GAP_Y         (2.0f)
 #define STRIP_GAP           (8.0f)
+/* No strip reaches farther than this from its anchor */
+#define STRIP_MAX_EXTENT    (640.0f)
 #define TREND_W             (7.0f)
 #define PENNANT_W           (11.0f)
 /* Weight of each one-second sample in the moving average of a stock's change */
@@ -355,6 +362,9 @@ static int              s_made_slot;
 /* Keyed by strip_key */
 static khash_t(strip)  *s_strips;
 static uint32_t         s_strip_stamp;
+/* The strips of the frame's UI pass */
+static struct strip_at *s_strips_at;
+static size_t           s_strips_at_cap;
 /* Per site: who is bringing it goods, tallied once per UI pass, and the
  * gatherers bringing it their next load, tallied once a second */
 
@@ -1400,7 +1410,13 @@ static void draw_strip(struct nk_command_buffer *canvas, const struct nk_user_fo
     }
 }
 
-static void draw_strips(struct nk_context *ctx, const uint32_t *keys, size_t nkeys)
+static bool strip_maybe_shown(vec2_t anchor, vec2_t vres)
+{
+    return anchor.x > -STRIP_MAX_EXTENT && anchor.x < vres.x + STRIP_MAX_EXTENT
+        && anchor.y > -STRIP_MAX_EXTENT && anchor.y + STRIP_DROP < vres.y;
+}
+
+static void draw_strips(struct nk_context *ctx, const struct strip_at *strips, size_t nstrips)
 {
     const vec2_t vres = (vec2_t){1920, 1080};
     const vec2_t adj_vres = UI_ArAdjustedVRes(vres);
@@ -1429,16 +1445,8 @@ static void draw_strips(struct nk_context *ctx, const uint32_t *keys, size_t nke
         UI_SetActiveFont(face);
 
         struct nk_command_buffer *canvas = nk_window_get_canvas(ctx);
-        for(int i = 0; i < nkeys; i++) {
-            vec2_t anchor = Entity_TopScreenPos(keys[i], adj_vres.x, adj_vres.y);
-            if(!G_OverlayShownAt(anchor.x))
-                continue;
-            /* Under the building's garrison count, if it shows one */
-            float garrison = G_Garrison_UIBottom(keys[i]);
-            if(garrison > 0.0f) {
-                anchor.y += garrison - STRIP_DROP + STRIP_GAP_Y;
-            }
-            draw_strip(canvas, ctx->style.font, keys[i], anchor);
+        for(int i = 0; i < nstrips; i++) {
+            draw_strip(canvas, ctx->style.font, strips[i].key, strips[i].anchor);
         }
         UI_SetActiveFont(prev);
     }
@@ -1446,6 +1454,32 @@ static void draw_strips(struct nk_context *ctx, const uint32_t *keys, size_t nke
 
     nk_style_pop_color(ctx);
     nk_style_pop_style_item(ctx);
+}
+
+static bool strips_at_reserve(size_t n)
+{
+    if(n <= s_strips_at_cap)
+        return true;
+    size_t cap = (n > s_strips_at_cap * 2) ? n : s_strips_at_cap * 2;
+    struct strip_at *strips = PF_REALLOC(s_strips_at, cap * sizeof(struct strip_at));
+    if(!strips)
+        return false;
+    s_strips_at = strips;
+    s_strips_at_cap = cap;
+    return true;
+}
+
+/* Where the store's strip is anchored on the screen: under its garrison
+ * count, if it shows one
+ */
+static vec2_t strip_anchor(uint32_t key, mat4x4_t *view, mat4x4_t *proj, vec2_t vres)
+{
+    vec2_t anchor = Entity_TopScreenPosWith(key, view, proj, vres.x, vres.y);
+    float garrison = G_Garrison_UIBottom(key);
+    if(garrison > 0.0f) {
+        anchor.y += garrison - STRIP_DROP + STRIP_GAP_Y;
+    }
+    return anchor;
 }
 
 static void on_update_ui(void *user, void *event)
@@ -1460,28 +1494,34 @@ static void on_update_ui(void *user, void *event)
 
     if(ui_setting.as_int == SS_UI_SHOW_NEVER)
         return;
+    if(!strips_at_reserve(kh_size(s_entity_state_table)))
+        return;
 
-    uint32_t strips[STRIP_MAX_SITES];
     size_t nstrips = 0;
     const uint16_t player_factions = G_GetPlayerControlledFactions();
+    const vec2_t adj_vres = UI_ArAdjustedVRes((vec2_t){1920, 1080});
+    mat4x4_t view, proj;
+    Entity_ScreenMats(&view, &proj);
 
     uint32_t key;
-    struct ss_state curr;
+    struct ss_state *curr;
 
-    kh_foreach(s_entity_state_table, key, curr, {
+    kh_foreach_val_ptr(s_entity_state_table, key, curr, {
 
-        if(nstrips == ARR_SIZE(strips))
-            break;
         if(!(player_factions & (1 << G_GetFactionID(key))))
             continue;
 
         /* A pool is shown once, over its anchor */
-        if(curr.pool) {
-            struct ss_state *pool = pool_get(curr.pool);
+        if(curr->pool) {
+            struct ss_state *pool = pool_get(curr->pool);
             if(pool && pool->anchor != key)
                 continue;
         }
-        if(ui_setting.as_int == SS_UI_SHOW_SELECTED && !pool_selected(key, curr.pool))
+        if(ui_setting.as_int == SS_UI_SHOW_SELECTED && !pool_selected(key, curr->pool))
+            continue;
+
+        vec2_t anchor = strip_anchor(key, &view, &proj, adj_vres);
+        if(!G_OverlayShownAt(anchor.x) || !strip_maybe_shown(anchor, adj_vres))
             continue;
 
         struct obb obb;
@@ -1489,11 +1529,11 @@ static void on_update_ui(void *user, void *event)
         if(!G_Fog_ObjExplored(player_factions, key, &obb))
             continue;
 
-        strips[nstrips++] = key;
+        s_strips_at[nstrips++] = (struct strip_at){key, anchor};
     });
 
     if(nstrips > 0) {
-        draw_strips(UI_GetContext(), strips, nstrips);
+        draw_strips(UI_GetContext(), s_strips_at, nstrips);
     }
 }
 
@@ -2145,6 +2185,9 @@ void G_StorageSite_Shutdown(void)
     kh_destroy(gathered, s_gathered);
     kh_destroy(made, s_made);
     kh_destroy(strip, s_strips);
+    PF_FREE(s_strips_at);
+    s_strips_at = NULL;
+    s_strips_at_cap = 0;
     kh_destroy(flow, s_flows);
     stalloc_destroy(&s_eventargs);
     si_shutdown(&s_stringpool, s_stridx);

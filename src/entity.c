@@ -537,24 +537,34 @@ void Entity_Ping(uint32_t uid)
     Sched_RunSync(tid);
 }
 
-vec2_t Entity_TopScreenPos(uint32_t uid, int screenw, int screenh)
+void Entity_ScreenMats(mat4x4_t *out_view, mat4x4_t *out_proj)
+{
+    const struct camera *cam = G_GetActiveCamera();
+    Camera_MakeViewMat(cam, out_view);
+    Camera_MakeProjMat(cam, out_proj);
+}
+
+vec2_t Entity_TopScreenPosWith(uint32_t uid, mat4x4_t *view, mat4x4_t *proj,
+                               int screenw, int screenh)
 {
     vec3_t pos = Entity_TopCenterPointWS(uid);
     vec4_t pos_homo = (vec4_t) { pos.x, pos.y, pos.z, 1.0f };
 
-    const struct camera *cam = G_GetActiveCamera();
-    mat4x4_t view, proj;
-    Camera_MakeViewMat(cam, &view);
-    Camera_MakeProjMat(cam, &proj);
-
     vec4_t clip, tmp;
-    PFM_Mat4x4_Mult4x1(&view, &pos_homo, &tmp);
-    PFM_Mat4x4_Mult4x1(&proj, &tmp, &clip);
+    PFM_Mat4x4_Mult4x1(view, &pos_homo, &tmp);
+    PFM_Mat4x4_Mult4x1(proj, &tmp, &clip);
     vec3_t ndc = (vec3_t){ clip.x / clip.w, clip.y / clip.w, clip.z / clip.w };
 
     float screen_x = (ndc.x + 1.0f) * screenw/2.0f;
     float screen_y = screenh - ((ndc.y + 1.0f) * screenh/2.0f);
     return (vec2_t){screen_x, screen_y};
+}
+
+vec2_t Entity_TopScreenPos(uint32_t uid, int screenw, int screenh)
+{
+    mat4x4_t view, proj;
+    Entity_ScreenMats(&view, &proj);
+    return Entity_TopScreenPosWith(uid, &view, &proj, screenw, screenh);
 }
 
 bool Entity_MaybeAdjacentFast(uint32_t a, uint32_t b, float buffer)
@@ -1022,9 +1032,7 @@ size_t Entity_GetIcons(uint32_t uid, size_t maxout, const char *out[])
     if(k == kh_end(s_ent_icons_map))
         return 0;
 
-    struct iconlist *il = entity_iconlist(uid);
-    if(!il)
-        return 0;
+    const struct iconlist *il = &kh_value(s_ent_icons_map, k);
     size_t ret = MIN(il->nicons, maxout);
     memcpy(out, il->icons, ret * sizeof(char*));
     return ret;

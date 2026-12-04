@@ -165,6 +165,12 @@ vec3_t   Entity_TopCenterPointWS(uint32_t uid);
 void     Entity_FaceTowards(uint32_t uid, vec2_t point);
 void     Entity_Ping(uint32_t uid);
 vec2_t   Entity_TopScreenPos(uint32_t uid, int screenw, int screenh);
+/* The active camera's view and projection, made once for the screen positions
+ * of many entities
+ */
+void     Entity_ScreenMats(mat4x4_t *out_view, mat4x4_t *out_proj);
+vec2_t   Entity_TopScreenPosWith(uint32_t uid, mat4x4_t *view, mat4x4_t *proj,
+                                 int screenw, int screenh);
 /* Coarse-grained test that can give false positives. Use the check to get
  * positives, but confirm positive results with a more precise check 
  */
