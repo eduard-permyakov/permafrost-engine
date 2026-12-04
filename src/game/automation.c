@@ -189,6 +189,9 @@
 #define ROAD_SITE_BUILDERS           (2)
 /* How many workers of no district build at once, unless the realm sets it */
 #define CREW_SIZE                    (4)
+/* A crew size that follows the sites, and the builders it allows each site that can be worked on */
+#define CREW_AUTO                    (-1)
+#define CREW_PER_SITE                (2)
 /* How far off a node lies, in these units, that halves a good's draw */
 #define BREADTH_SCALE                (100.0f)
 #define MAX_TRACE_STEPS              (24)
@@ -395,6 +398,8 @@ struct work_snapshot{
     struct work_site   sites[MAX_WORK_SITES];
     /* Each faction's workers of no district building or bound for a site */
     int                crew[MAX_FACTIONS];
+    /* The most of them that may, which follows the sites where the faction leaves it to the automation */
+    int                crew_size[MAX_FACTIONS];
     struct kh_pool_s  *pools;
 };
 VEC_TYPE(source, struct job_source)
@@ -2415,7 +2420,31 @@ static bool crew_full(const struct work_snapshot *snap, int faction)
 {
     if(faction < 0 || faction >= MAX_FACTIONS)
         return true;
-    return snap->crew[faction] >= s_crew_size[faction];
+    return snap->crew[faction] >= snap->crew_size[faction];
+}
+
+/* The crew a faction's sites call for: the least a realm keeps, and builders
+ * for each building site that has, or can be brought, what it is built of */
+static void size_crews(const struct work_snapshot *snap, int out[MAX_FACTIONS])
+{
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        out[i] = (s_crew_size[i] == CREW_AUTO) ? 0 : s_crew_size[i];
+    }
+    for(int i = 0; i < snap->nsites; i++) {
+        const struct work_site *curr = &snap->sites[i];
+        if(curr->faction < 0 || curr->faction >= MAX_FACTIONS)
+            continue;
+        if(s_crew_size[curr->faction] != CREW_AUTO || curr->starved || curr->road)
+            continue;
+        /* One to fetch for a site still waiting on what it is built of */
+        bool waiting = G_Building_IsFounded(curr->uid) && !G_Building_IsSupplied(curr->uid);
+        out[curr->faction] += waiting ? 1 : CREW_PER_SITE;
+    }
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        if(s_crew_size[i] == CREW_AUTO) {
+            out[i] = MAX(out[i], CREW_SIZE);
+        }
+    }
 }
 
 static float option(int faction, enum sched_option opt)
@@ -2944,6 +2973,7 @@ static struct work_snapshot *snapshot_get(void)
     vec_entity_destroy(&sites);
 
     count_crews(s_snapshot.crew);
+    size_crews(&s_snapshot, s_snapshot.crew_size);
     if(!s_snapshot.pools) {
         s_snapshot.pools = kh_init(pool);
     }
@@ -4450,7 +4480,7 @@ bool G_Automation_Init(void)
     vec_district_init(&s_kept_home);
     vec_district_init(&s_carried_out);
     for(int i = 0; i < MAX_FACTIONS; i++) {
-        s_crew_size[i] = CREW_SIZE;
+        s_crew_size[i] = CREW_AUTO;
     }
     reset_options();
     s_snapshot.valid = false;
@@ -5375,7 +5405,7 @@ void G_Automation_SetCrewSize(int faction, int size)
 {
     if(faction < 0 || faction >= MAX_FACTIONS)
         return;
-    s_crew_size[faction] = MAX(size, 0);
+    s_crew_size[faction] = MAX(size, CREW_AUTO);
     s_snapshot.valid = false;
 }
 
@@ -5383,7 +5413,18 @@ int G_Automation_GetCrewSize(int faction)
 {
     if(faction < 0 || faction >= MAX_FACTIONS)
         return 0;
-    return s_crew_size[faction];
+    if(s_crew_size[faction] != CREW_AUTO)
+        return s_crew_size[faction];
+    if(!s_snapshot.valid)
+        return CREW_SIZE;
+    return s_snapshot.crew_size[faction];
+}
+
+bool G_Automation_CrewFollowsSites(int faction)
+{
+    if(faction < 0 || faction >= MAX_FACTIONS)
+        return false;
+    return s_crew_size[faction] == CREW_AUTO;
 }
 
 int G_Automation_CrewBusy(int faction)
@@ -5523,7 +5564,7 @@ bool G_Automation_LoadPriorities(struct SDL_RWops *stream)
     }
 
     for(int i = 0; i < MAX_FACTIONS; i++) {
-        s_crew_size[i] = CREW_SIZE;
+        s_crew_size[i] = CREW_AUTO;
     }
     if(Attr_NextKeyIs(stream, "num_crew_sizes")) {
         CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
@@ -5534,7 +5575,7 @@ bool G_Automation_LoadPriorities(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
             CHK_TRUE_RET(attr.type == TYPE_INT);
             if(i < MAX_FACTIONS) {
-                s_crew_size[i] = MAX(attr.val.as_int, 0);
+                s_crew_size[i] = MAX(attr.val.as_int, CREW_AUTO);
             }
         }
     }

@@ -396,6 +396,7 @@ static PyObject *PyPf_carry_lanes(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_carry_out_mode(PyObject *self, PyObject *args);
 static PyObject *PyPf_crew_size(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_crew_size(PyObject *self, PyObject *args);
+static PyObject *PyPf_crew_follows_sites(PyObject *self, PyObject *args);
 static PyObject *PyPf_crew_busy(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_automation_option(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_good_class(PyObject *self, PyObject *args);
@@ -1560,7 +1561,13 @@ static PyMethodDef pf_module_methods[] = {
 
     {"set_crew_size",
     (PyCFunction)PyPf_set_crew_size, METH_VARARGS,
-    "Takes a faction ID and how many of its workers of no district build at once."},
+    "Takes a faction ID and how many of its workers of no district build at once. A size of -1, "
+    "which a faction starts with, leaves it to the automation: the crew follows the sites that can "
+    "be worked on."},
+
+    {"crew_follows_sites",
+    (PyCFunction)PyPf_crew_follows_sites, METH_VARARGS,
+    "Takes a faction ID. Returns whether the size of its crew is left to the automation."},
 
     {"set_automation_option",
     (PyCFunction)PyPf_set_automation_option, METH_VARARGS,
@@ -6912,12 +6919,24 @@ static PyObject *PyPf_set_crew_size(PyObject *self, PyObject *args)
 {
     int faction, size;
     if(!PyArg_ParseTuple(args, "ii", &faction, &size) 
-    || faction < 0 || faction >= MAX_FACTIONS || size < 0) {
-        PyErr_SetString(PyExc_TypeError, "Arguments must be a faction ID and a crew size of 0 or more.");
+    || faction < 0 || faction >= MAX_FACTIONS || size < -1) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be a faction ID and a crew size of -1 or more.");
         return NULL;
     }
     G_Automation_SetCrewSize(faction, size);
     Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_crew_follows_sites(PyObject *self, PyObject *args)
+{
+    int faction;
+    if(!PyArg_ParseTuple(args, "i", &faction) || faction < 0 || faction >= MAX_FACTIONS) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a faction ID.");
+        return NULL;
+    }
+    if(G_Automation_CrewFollowsSites(faction))
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
 }
 
 static PyObject *PyPf_set_overlay_span(PyObject *self, PyObject *args)

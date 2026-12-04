@@ -1631,10 +1631,13 @@ void  G_Automation_SetCarryOutMode(int district, enum carry_out_mode mode);
 size_t G_Automation_CarryLanes(int faction, size_t maxout, struct carry_lane out[]);
 enum carry_out_mode G_Automation_GetCarryOutMode(int district);
 
-/* How many of a faction's workers of no district build at once 
+/* How many of a faction's workers of no district build at once. A size 
+ * under 0, which a faction starts with, leaves it to the automation: the 
+ * crew then follows the sites that can be worked on 
  */
 void G_Automation_SetCrewSize(int faction, int size);
 int  G_Automation_GetCrewSize(int faction);
+bool G_Automation_CrewFollowsSites(int faction);
 
 /* How many of the faction's workers of no district are building or bound for a site 
  */
