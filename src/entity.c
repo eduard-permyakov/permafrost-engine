@@ -65,6 +65,8 @@
 
 
 #define EPSILON     (1.0/1024)
+/* Uids up to this many have their transforms kept by uid as well */
+#define MAX_TRANS_BY_UID (1u << 24)
 #define MIN(a, b)   ((a) < (b) ? (a) : (b))
 #define MAX(a, b)   ((a) > (b) ? (a) : (b))
 
@@ -105,6 +107,7 @@ KHASH_MAP_INIT_UID(matrix, struct matrix_memo)
 KHASH_MAP_INIT_UID(obb, struct obb)
 KHASH_MAP_INIT_UID(radius, float)
 __KHASH_IMPL(trans, extern, khint32_t, struct transform, 1, kh_int_hash_func, kh_int_hash_equal)
+KHASH_COPY_DIRTY(trans, static, khint32_t, struct transform)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -119,6 +122,14 @@ static kh_tags_t        *s_ent_tag_map;
 static kh_trans_t       *s_ent_trans_map;
 /* Change counter of the transforms, moved by every write to them */
 static uint64_t          s_trans_gen;
+/* The transform table's buckets written, for its copies kept up to date */
+static struct kh_dirty   s_trans_dirty;
+/* The transforms again, by uid, for the many that read them: one look in
+ * place of a probe. Set when there was no room for them, from when the table
+ * is read for every uid */
+static struct transform *s_trans_by_uid;
+static size_t            s_trans_by_uid_cap;
+static bool              s_trans_by_uid_off;
 static kh_icons_t       *s_ent_icons_map;
 /* Lazily-built model matrices, invalidated by removing the entry whenever the
  * position, rotation or scale changes; culling and both draw lists rebuilt
@@ -138,6 +149,35 @@ static khash_t(radius)  *s_ent_pose_radius;
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
+
+static void trans_by_uid_free(void)
+{
+    PF_FREE(s_trans_by_uid);
+    s_trans_by_uid = NULL;
+    s_trans_by_uid_cap = 0;
+}
+
+/* Keeps by uid the transform of the table's bucket k */
+static void trans_by_uid_set(uint32_t uid, khiter_t k)
+{
+    if(uid >= s_trans_by_uid_cap) {
+        if(uid >= MAX_TRANS_BY_UID || s_trans_by_uid_off)
+            return;
+        size_t cap = MAX(MAX((size_t)uid + 1, s_trans_by_uid_cap * 2), (size_t)4096);
+        cap = MIN(cap, (size_t)MAX_TRANS_BY_UID);
+        struct transform *arr = PF_REALLOC(s_trans_by_uid, cap * sizeof(struct transform));
+        /* An entry left out could not be told from one never set */
+        if(!arr) {
+            trans_by_uid_free();
+            s_trans_by_uid_off = true;
+            return;
+        }
+        memset(arr + s_trans_by_uid_cap, 0, (cap - s_trans_by_uid_cap) * sizeof(struct transform));
+        s_trans_by_uid = arr;
+        s_trans_by_uid_cap = cap;
+    }
+    s_trans_by_uid[uid] = kh_value(s_ent_trans_map, k);
+}
 
 static struct taglist *entity_taglist(uint32_t uid)
 {
@@ -733,6 +773,7 @@ bool Entity_Init(void)
     s_ent_trans_map = kh_init(trans);
     if(!s_ent_trans_map)
         goto fail_ent_trans_map;
+    kh_dirty_moved(&s_trans_dirty);
 
     s_ent_icons_map = kh_init(icons);
     if(!s_ent_icons_map)
@@ -778,6 +819,9 @@ void Entity_Shutdown(void)
     kh_destroy(matrix, s_ent_matrix_cache);
     kh_destroy(icons, s_ent_icons_map);
     kh_destroy(trans, s_ent_trans_map);
+    kh_dirty_free(&s_trans_dirty);
+    trans_by_uid_free();
+    s_trans_by_uid_off = false;
     kh_destroy(tags, s_ent_tag_map);
     kh_destroy(ents, s_tag_ent_map);
     si_shutdown(&s_stringpool, s_stridx);
@@ -790,6 +834,10 @@ void Entity_ClearState(void)
     kh_clear(matrix, s_ent_matrix_cache);
     kh_clear(icons, s_ent_icons_map);
     kh_clear(trans, s_ent_trans_map);
+    kh_dirty_moved(&s_trans_dirty);
+    if(s_trans_by_uid) {
+        memset(s_trans_by_uid, 0, s_trans_by_uid_cap * sizeof(struct transform));
+    }
     s_trans_gen++;
     kh_clear(tags, s_ent_tag_map);
     kh_clear(ents, s_tag_ent_map);
@@ -798,6 +846,11 @@ void Entity_ClearState(void)
 
 quat_t Entity_GetRot(uint32_t uid)
 {
+    /* Every uid below the room kept has had its transform set, or is not asked after */
+    if(uid < s_trans_by_uid_cap) {
+        assert(kh_get(trans, s_ent_trans_map, uid) != kh_end(s_ent_trans_map));
+        return s_trans_by_uid[uid].rotation;
+    }
     khiter_t k = kh_get(trans, s_ent_trans_map, uid);
     assert(k != kh_end(s_ent_trans_map));
     return kh_value(s_ent_trans_map, k).rotation;
@@ -812,6 +865,8 @@ void Entity_SetRotInterpolated(uint32_t uid, quat_t rot)
     if(k == kh_end(s_ent_trans_map))
         return;
     kh_value(s_ent_trans_map, k).rotation = rot;
+    kh_dirty_note(&s_trans_dirty, s_ent_trans_map->n_buckets, k);
+    trans_by_uid_set(uid, k);
     s_trans_gen++;
 
     khiter_t m = kh_get(matrix, s_ent_matrix_cache, uid);
@@ -823,12 +878,16 @@ void Entity_SetRotInterpolated(uint32_t uid, quat_t rot)
 void Entity_SetRot(uint32_t uid, quat_t rot)
 {
     khiter_t k = kh_get(trans, s_ent_trans_map, uid);
+    int rehash = 0;
     if(k == kh_end(s_ent_trans_map)) {
         int status;
+        rehash = kh_dirty_rehashes(s_ent_trans_map);
         k = kh_put(trans, s_ent_trans_map, uid, &status);
         assert(status != -1);
     }
     kh_value(s_ent_trans_map, k).rotation = rot;
+    kh_dirty_put(&s_trans_dirty, s_ent_trans_map->n_buckets, k, rehash);
+    trans_by_uid_set(uid, k);
     s_trans_gen++;
     Entity_DirtyModelMatrix(uid);
     G_UpdateBounds(uid);
@@ -836,6 +895,10 @@ void Entity_SetRot(uint32_t uid, quat_t rot)
 
 vec3_t Entity_GetScale(uint32_t uid)
 {
+    if(uid < s_trans_by_uid_cap) {
+        assert(kh_get(trans, s_ent_trans_map, uid) != kh_end(s_ent_trans_map));
+        return s_trans_by_uid[uid].scale;
+    }
     khiter_t k = kh_get(trans, s_ent_trans_map, uid);
     assert(k != kh_end(s_ent_trans_map));
     return kh_value(s_ent_trans_map, k).scale;
@@ -844,12 +907,16 @@ vec3_t Entity_GetScale(uint32_t uid)
 void Entity_SetScale(uint32_t uid, vec3_t scale)
 {
     khiter_t k = kh_get(trans, s_ent_trans_map, uid);
+    int rehash = 0;
     if(k == kh_end(s_ent_trans_map)) {
         int status;
+        rehash = kh_dirty_rehashes(s_ent_trans_map);
         k = kh_put(trans, s_ent_trans_map, uid, &status);
         assert(status != -1);
     }
     kh_value(s_ent_trans_map, k).scale = scale;
+    kh_dirty_put(&s_trans_dirty, s_ent_trans_map->n_buckets, k, rehash);
+    trans_by_uid_set(uid, k);
     s_trans_gen++;
     Entity_DirtyModelMatrix(uid);
     G_UpdateBounds(uid);
@@ -913,6 +980,7 @@ void Entity_Remove(uint32_t uid)
     khiter_t k = kh_get(trans, s_ent_trans_map, uid);
     if(k != kh_end(s_ent_trans_map)) {
         kh_del(trans, s_ent_trans_map, k);
+        kh_dirty_note(&s_trans_dirty, s_ent_trans_map->n_buckets, k);
         s_trans_gen++;
     }
 
@@ -931,6 +999,11 @@ khash_t(trans) *Entity_CopyTransforms(void)
 khash_t(trans) *Entity_CopyTransformsInto(khash_t(trans) *dst)
 {
     return kh_copy_into_trans(s_ent_trans_map, dst);
+}
+
+khash_t(trans) *Entity_CopyTransformsSince(khash_t(trans) *dst, struct kh_dirty_mark *mark)
+{
+    return kh_copy_dirty_trans(s_ent_trans_map, &s_trans_dirty, dst, mark);
 }
 
 uint64_t Entity_TransformsGen(void)

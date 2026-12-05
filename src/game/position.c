@@ -66,6 +66,7 @@
 
 BITMAP_GRID_IMPL(extern, ent, uint32_t)
 __KHASH_IMPL(pos,  extern, khint32_t, vec3_t, 1, kh_int_hash_func, kh_int_hash_equal)
+KHASH_COPY_DIRTY(pos, static, khint32_t, vec3_t)
 struct reach_entry{
     float reach;
     int   band;
@@ -126,6 +127,8 @@ static size_t          s_query_all_cap;
 static bool            s_query_all_busy;
 /* Change counter of the position table and grid */
 static uint64_t        s_pos_gen;
+/* The position table's buckets written, for its copies kept up to date */
+static struct kh_dirty s_pos_dirty;
 /* The positions again, by uid, for the many that read them: one look in place of a probe */
 static vec3_t         *s_pos_by_uid;
 static size_t          s_pos_by_uid_cap;
@@ -279,6 +282,7 @@ static bool pos_set(uint32_t uid, vec3_t pos)
         if(!bg_ent_update(&s_postree, old_pos.x, old_pos.z, pos.x, pos.z, uid))
             return false;
         kh_val(s_postable, k) = pos;
+        kh_dirty_note(&s_pos_dirty, s_postable->n_buckets, k);
         pos_by_uid_set(uid, pos);
         Entity_DirtyModelMatrix(uid);
 
@@ -296,6 +300,7 @@ static bool pos_set(uint32_t uid, vec3_t pos)
             return false;
 
         int ret;
+        int rehash = kh_dirty_rehashes(s_postable);
         kh_put(pos, s_postable, uid, &ret);
         if(ret == -1) {
             bg_ent_delete(&s_postree, pos.x, pos.z, uid);
@@ -303,6 +308,7 @@ static bool pos_set(uint32_t uid, vec3_t pos)
         }
         k = kh_get(pos, s_postable, uid);
         kh_val(s_postable, k) = pos;
+        kh_dirty_put(&s_pos_dirty, s_postable->n_buckets, k, rehash);
         pos_by_uid_set(uid, pos);
         Entity_DirtyModelMatrix(uid);
 
@@ -362,6 +368,7 @@ bool G_Pos_SetInterpolated(uint32_t uid, vec3_t pos, quat_t rot, bool drawn)
     if(!bg_ent_update(&s_postree, old_pos.x, old_pos.z, pos.x, pos.z, uid))
         return false;
     kh_val(s_postable, k) = pos;
+    kh_dirty_note(&s_pos_dirty, s_postable->n_buckets, k);
     pos_by_uid_set(uid, pos);
 
     float fdx = pos.x - old_pos.x, fdz = pos.z - old_pos.z;
@@ -487,6 +494,11 @@ khash_t(pos) *G_Pos_CopyTableInto(khash_t(pos) *dst)
     return kh_copy_into_pos(s_postable, dst);
 }
 
+khash_t(pos) *G_Pos_CopyTableSince(khash_t(pos) *dst, struct kh_dirty_mark *mark)
+{
+    return kh_copy_dirty_pos(s_postable, &s_pos_dirty, dst, mark);
+}
+
 uint64_t G_Pos_Gen(void)
 {
     return s_pos_gen;
@@ -531,6 +543,7 @@ void G_Pos_Delete(uint32_t uid)
 
     vec3_t pos = kh_val(s_postable, k);
     kh_del(pos, s_postable, k);
+    kh_dirty_note(&s_pos_dirty, s_postable->n_buckets, k);
     s_pos_gen++;
     Entity_DirtyModelMatrix(uid);
 
@@ -627,6 +640,7 @@ void G_Pos_Ungarrison(uint32_t uid, vec3_t pos)
         bg_ent_update(&s_widetree[kh_val(s_wide, w).band], old_pos.x, old_pos.z, pos.x, pos.z, uid);
 
     kh_val(s_postable, k) = pos;
+    kh_dirty_note(&s_pos_dirty, s_postable->n_buckets, k);
     pos_by_uid_set(uid, pos);
     float vrange = G_GetVisionRange(uid);
 
@@ -658,6 +672,7 @@ bool G_Pos_Init(const struct map *map)
         return false;
     if(kh_resize(pos, s_postable, POSBUF_INIT_SIZE) < 0)
         return false;
+    kh_dirty_moved(&s_pos_dirty);
 
     struct map_resolution res;
     M_GetResolution(map, &res);
@@ -711,6 +726,7 @@ void G_Pos_Shutdown(void)
     s_pos_by_uid_cap = 0;
     s_pos_by_uid_off = false;
     kh_destroy(pos, s_postable);
+    kh_dirty_free(&s_pos_dirty);
     bg_ent_destroy(&s_postree);
     s_pos_gen++;
     kh_destroy(reach, s_wide);

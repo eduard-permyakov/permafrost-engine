@@ -919,6 +919,112 @@ static kh_inline khint_t __ac_Wang_hash(khint_t key)
     __KHASH_UID_TYPE(name, khval_t)                                                             \
     __KHASH_UID_IMPL(name, static kh_inline klib_unused, khval_t)
 
+/* Which buckets of a table were written since a copy was taken of it, so that
+ * the copy is brought up to date a chunk of buckets at a time. The table's
+ * owner tells of every write: kh_dirty_note of a bucket written in place, put
+ * or deleted, kh_dirty_moved of a table whose buckets may all have moved (a
+ * resize, a clear, a table made anew).
+ */
+#define KH_DIRTY_CHUNK_LOG2 (6)
+#define KH_DIRTY_CHUNK      (1u << KH_DIRTY_CHUNK_LOG2)
+
+struct kh_dirty{
+    uint64_t  ver;
+    uint64_t  layout;
+    /* By chunk of buckets: the version of its last write */
+    uint64_t *chunk_ver;
+    khint_t   nchunks;
+};
+
+/* What a copy holds of its source */
+struct kh_dirty_mark{
+    const void *src;
+    uint64_t    ver;
+    uint64_t    layout;
+};
+
+/* Whether a put to the table rehashes it first */
+#define kh_dirty_rehashes(h) ((h)->n_occupied >= (h)->upper_bound)
+
+static kh_inline klib_unused void kh_dirty_moved(struct kh_dirty *d)
+{
+    d->layout++;
+}
+
+static kh_inline klib_unused void kh_dirty_free(struct kh_dirty *d)
+{
+    PF_FREE(d->chunk_ver);
+    d->chunk_ver = NULL;
+    d->nchunks = 0;
+    d->layout++;
+}
+
+static kh_inline klib_unused void kh_dirty_note(struct kh_dirty *d, khint_t n_buckets, khint_t x)
+{
+    khint_t nchunks = n_buckets >> KH_DIRTY_CHUNK_LOG2;
+    if (nchunks != d->nchunks) {
+        uint64_t *chunk_ver = (uint64_t*)PF_REALLOC(d->chunk_ver, nchunks * sizeof(uint64_t));
+        d->layout++;
+        if (!chunk_ver || nchunks == 0) {
+            kh_dirty_free(d);
+            return;
+        }
+        memset(chunk_ver, 0, nchunks * sizeof(uint64_t));
+        d->chunk_ver = chunk_ver;
+        d->nchunks = nchunks;
+    }
+    /* A table too small to keep chunks of is copied whole */
+    if (d->nchunks > 0 && x < n_buckets)
+        d->chunk_ver[x >> KH_DIRTY_CHUNK_LOG2] = ++d->ver;
+}
+
+/* After a put that returned the bucket x, given whether it rehashed the table */
+static kh_inline klib_unused void kh_dirty_put(struct kh_dirty *d, khint_t n_buckets, khint_t x,
+                                               int rehashed)
+{
+    if (rehashed)
+        kh_dirty_moved(d);
+    kh_dirty_note(d, n_buckets, x);
+}
+
+/* kh_copy_dirty_<name> copies the table into dst, which holds what its mark
+ * says of it, copying only the chunks written since where it can */
+#define KHASH_COPY_DIRTY(name, SCOPE, khkey_t, khval_t)                                         \
+    SCOPE kh_##name##_t *kh_copy_dirty_##name(kh_##name##_t *h, const struct kh_dirty *d,       \
+                                              kh_##name##_t *dst, struct kh_dirty_mark *mark)   \
+    {                                                                                           \
+        int whole = !dst || mark->src != h || mark->layout != d->layout                         \
+                 || dst->n_buckets != h->n_buckets || d->nchunks == 0                           \
+                 || (h->n_buckets >> KH_DIRTY_CHUNK_LOG2) != d->nchunks                         \
+                 || !h->vals != !dst->vals;                                                     \
+        if (whole) {                                                                            \
+            dst = kh_copy_into_##name(h, dst);                                                  \
+        } else {                                                                                \
+            khint_t c = 0;                                                                      \
+            while (c < d->nchunks) {                                                            \
+                if (d->chunk_ver[c] <= mark->ver) {                                             \
+                    c++;                                                                        \
+                    continue;                                                                   \
+                }                                                                               \
+                khint_t end = c + 1;                                                            \
+                while (end < d->nchunks && d->chunk_ver[end] > mark->ver)                       \
+                    end++;                                                                      \
+                khint_t b = c << KH_DIRTY_CHUNK_LOG2;                                           \
+                khint_t nb = (end - c) << KH_DIRTY_CHUNK_LOG2;                                  \
+                kmemcpy(&dst->flags[b >> 4], &h->flags[b >> 4], (nb >> 4) * sizeof(khint32_t)); \
+                kmemcpy(&dst->keys[b], &h->keys[b], nb * sizeof(khkey_t));                      \
+                if (h->vals)                                                                    \
+                    kmemcpy(&dst->vals[b], &h->vals[b], nb * sizeof(khval_t));                  \
+                c = end;                                                                        \
+            }                                                                                   \
+            dst->size = h->size;                                                                \
+            dst->n_occupied = h->n_occupied;                                                    \
+            dst->upper_bound = h->upper_bound;                                                  \
+        }                                                                                       \
+        *mark = dst ? (struct kh_dirty_mark){h, d->ver, d->layout} : (struct kh_dirty_mark){0}; \
+        return dst;                                                                             \
+    }
+
 /*! @function
   @abstract     Instantiate a hash map containing 64-bit integer keys
   @param  name  Name of the hash table [symbol]

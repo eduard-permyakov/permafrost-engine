@@ -76,6 +76,8 @@ struct section{
     /* The source's change counter as of the copy */
     uint64_t              src_gen;
     void                 *table;
+    /* What the table holds of its source, for the tables copied as they change */
+    struct kh_dirty_mark  mark;
     size_t                fog_ntiles;
     bool                  fog_enabled;
     struct section       *next_free;
@@ -130,22 +132,22 @@ static void section_copy(struct section *sect)
 {
     switch(sect->kind) {
     case SNAP_FLAGS:
-        sect->table = G_FlagsCopyTableInto(sect->table);
+        sect->table = G_FlagsCopyTableSince(sect->table, &sect->mark);
         break;
     case SNAP_FACTION_IDS:
-        sect->table = G_FactionIDCopyTableInto(sect->table);
+        sect->table = G_FactionIDCopyTableSince(sect->table, &sect->mark);
         break;
     case SNAP_POSITIONS:
-        sect->table = G_Pos_CopyTableInto(sect->table);
+        sect->table = G_Pos_CopyTableSince(sect->table, &sect->mark);
         break;
     case SNAP_POS_GRID:
         sect->table = G_Pos_CopyBitmapGridInto(sect->table);
         break;
     case SNAP_SEL_RADIUSES:
-        sect->table = G_SelectionRadiusCopyTableInto(sect->table);
+        sect->table = G_SelectionRadiusCopyTableSince(sect->table, &sect->mark);
         break;
     case SNAP_TRANSFORMS:
-        sect->table = Entity_CopyTransformsInto(sect->table);
+        sect->table = Entity_CopyTransformsSince(sect->table, &sect->mark);
         break;
     case SNAP_DIPLOMACY: {
         if(!sect->table) {
@@ -199,6 +201,7 @@ static void section_free_table(struct section *sect)
     default: assert(0);
     }
     sect->table = NULL;
+    sect->mark = (struct kh_dirty_mark){0};
     sect->fog_ntiles = 0;
 }
 

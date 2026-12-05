@@ -132,6 +132,8 @@ VEC_IMPL(extern, drawcand, struct draw_cand)
 __KHASH_IMPL(entity,  extern, khint32_t, uint32_t, 0, kh_int_hash_func, kh_int_hash_equal)
 __KHASH_IMPL(id,      extern, khint32_t, int,      1, kh_int_hash_func, kh_int_hash_equal)
 __KHASH_IMPL(range,   extern, khint32_t, float,    1, kh_int_hash_func, kh_int_hash_equal)
+KHASH_COPY_DIRTY(id,    static, khint32_t, int)
+KHASH_COPY_DIRTY(range, static, khint32_t, float)
 
 struct cull_result{
     struct obb obb;
@@ -158,12 +160,18 @@ static uint32_t         s_stage_us[7];
 static uint64_t         s_flags_gen;
 static uint64_t         s_faction_gen;
 static uint64_t         s_radius_gen;
+/* The same tables' buckets written, for their copies kept up to date */
+static struct kh_dirty  s_flags_dirty;
+static struct kh_dirty  s_faction_dirty;
+static struct kh_dirty  s_radius_dirty;
 /* The flags and factions again, by uid, for the many that read them: one look
  * in place of a probe */
 static uint32_t        *s_flags_by_uid;
 static size_t           s_flags_by_uid_cap;
 static int             *s_faction_by_uid;
 static size_t           s_faction_by_uid_cap;
+static float           *s_radius_by_uid;
+static size_t           s_radius_by_uid_cap;
 /* Whether each uid is of an entity in the game now, kept as the set of them is */
 static uint8_t         *s_active_by_uid;
 static size_t           s_active_by_uid_cap;
@@ -221,6 +229,9 @@ static void by_uid_free(void)
     PF_FREE(s_faction_by_uid);
     s_faction_by_uid = NULL;
     s_faction_by_uid_cap = 0;
+    PF_FREE(s_radius_by_uid);
+    s_radius_by_uid = NULL;
+    s_radius_by_uid_cap = 0;
     PF_FREE(s_active_by_uid);
     s_active_by_uid = NULL;
     s_active_by_uid_cap = 0;
@@ -252,6 +263,13 @@ static void faction_by_uid_set(uint32_t uid, int faction_id)
 {
     if(by_uid_reserve((void**)&s_faction_by_uid, &s_faction_by_uid_cap, sizeof(int), uid)) {
         s_faction_by_uid[uid] = faction_id;
+    }
+}
+
+static void radius_by_uid_set(uint32_t uid, float radius)
+{
+    if(by_uid_reserve((void**)&s_radius_by_uid, &s_radius_by_uid_cap, sizeof(float), uid)) {
+        s_radius_by_uid[uid] = radius;
     }
 }
 
@@ -2434,6 +2452,9 @@ bool G_Init(void)
     s_gs.ent_flag_map = kh_init(id);
     if(!s_gs.ent_flag_map)
         goto fail_ent_flag_map;
+    kh_dirty_moved(&s_flags_dirty);
+    kh_dirty_moved(&s_faction_dirty);
+    kh_dirty_moved(&s_radius_dirty);
 
     if(!g_init_camera())
         goto fail_cam; 
@@ -2553,8 +2574,14 @@ void G_ClearState(void)
     if(s_faction_by_uid) {
         memset(s_faction_by_uid, 0, s_faction_by_uid_cap * sizeof(int));
     }
+    if(s_radius_by_uid) {
+        memset(s_radius_by_uid, 0, s_radius_by_uid_cap * sizeof(float));
+    }
     kh_clear(range, s_gs.ent_visrange_map);
     kh_clear(range, s_gs.selection_radiuses);
+    kh_dirty_moved(&s_flags_dirty);
+    kh_dirty_moved(&s_faction_dirty);
+    kh_dirty_moved(&s_radius_dirty);
     s_faction_gen++;
     s_flags_gen++;
     s_radius_gen++;
@@ -2899,6 +2926,9 @@ void G_Shutdown(void)
     kh_destroy(id, s_gs.gpu_id_ent_map);
     kh_destroy(id, s_gs.ent_faction_map);
     kh_destroy(id, s_gs.ent_flag_map);
+    kh_dirty_free(&s_flags_dirty);
+    kh_dirty_free(&s_faction_dirty);
+    kh_dirty_free(&s_radius_dirty);
     by_uid_free();
     s_by_uid_off = false;
     kh_destroy(range, s_gs.ent_visrange_map);
@@ -3361,12 +3391,15 @@ void G_FlagsSet(uint32_t uid, uint32_t flags)
     ASSERT_IN_MAIN_THREAD();
 
     khiter_t k = kh_get(id, s_gs.ent_flag_map, uid);
+    int rehash = 0;
     if(k == kh_end(s_gs.ent_flag_map)) {
         int status;
+        rehash = kh_dirty_rehashes(s_gs.ent_flag_map);
         k = kh_put(id, s_gs.ent_flag_map, uid, &status);
         assert(status != -1);
     }
     kh_value(s_gs.ent_flag_map, k) = flags;
+    kh_dirty_put(&s_flags_dirty, s_gs.ent_flag_map->n_buckets, k, rehash);
     if(by_uid_reserve((void**)&s_flags_by_uid, &s_flags_by_uid_cap, sizeof(uint32_t), uid)) {
         s_flags_by_uid[uid] = flags;
     }
@@ -3403,6 +3436,11 @@ khash_t(id) *G_FlagsCopyTableInto(khash_t(id) *dst)
     return kh_copy_into_id(s_gs.ent_flag_map, dst);
 }
 
+khash_t(id) *G_FlagsCopyTableSince(khash_t(id) *dst, struct kh_dirty_mark *mark)
+{
+    return kh_copy_dirty_id(s_gs.ent_flag_map, &s_flags_dirty, dst, mark);
+}
+
 uint64_t G_FlagsGen(void)
 {
     return s_flags_gen;
@@ -3422,10 +3460,12 @@ bool G_AddEntity(uint32_t uid, uint32_t flags, vec3_t pos)
     active_by_uid_set(uid, true);
     g_note_added(uid);
 
+    int rehash = kh_dirty_rehashes(s_gs.ent_faction_map);
     k = kh_put(id, s_gs.ent_faction_map, uid, &ret);
     if(ret == -1 || ret == 0)
         return false;
     kh_value(s_gs.ent_faction_map, k) = 0;
+    kh_dirty_put(&s_faction_dirty, s_gs.ent_faction_map->n_buckets, k, rehash);
     faction_by_uid_set(uid, 0);
     s_faction_gen++;
 
@@ -3434,10 +3474,13 @@ bool G_AddEntity(uint32_t uid, uint32_t flags, vec3_t pos)
         return false;
     kh_value(s_gs.ent_visrange_map, k) = 0.0f;
 
+    rehash = kh_dirty_rehashes(s_gs.selection_radiuses);
     k = kh_put(range, s_gs.selection_radiuses, uid, &ret);
     if(ret == -1 || ret == 0)
         return false;
     kh_value(s_gs.selection_radiuses, k) = 0.0f;
+    radius_by_uid_set(uid, 0.0f);
+    kh_dirty_put(&s_radius_dirty, s_gs.selection_radiuses->n_buckets, k, rehash);
     s_radius_gen++;
 
     G_FlagsSet(uid, flags);
@@ -3566,6 +3609,7 @@ bool G_RemoveEntity(uint32_t uid)
     k = kh_get(id, s_gs.ent_faction_map, uid);
     assert(k != kh_end(s_gs.ent_faction_map));
     kh_del(id, s_gs.ent_faction_map, k);
+    kh_dirty_note(&s_faction_dirty, s_gs.ent_faction_map->n_buckets, k);
     s_faction_gen++;
 
     k = kh_get(range, s_gs.ent_visrange_map, uid);
@@ -3575,6 +3619,7 @@ bool G_RemoveEntity(uint32_t uid)
     k = kh_get(range, s_gs.selection_radiuses, uid);
     assert(k != kh_end(s_gs.selection_radiuses));
     kh_del(range, s_gs.selection_radiuses, k);
+    kh_dirty_note(&s_radius_dirty, s_gs.selection_radiuses->n_buckets, k);
     s_radius_gen++;
 
     G_Sel_MarkHoveredDirty();
@@ -3824,6 +3869,7 @@ void G_SetFactionID(uint32_t uid, int faction_id)
     khiter_t k = kh_get(id, s_gs.ent_faction_map, uid);
     assert(k != kh_end(s_gs.ent_faction_map));
     kh_value(s_gs.ent_faction_map, k) = faction_id;
+    kh_dirty_note(&s_faction_dirty, s_gs.ent_faction_map->n_buckets, k);
     faction_by_uid_set(uid, faction_id);
     s_faction_gen++;
 
@@ -3865,6 +3911,11 @@ khash_t(id) *G_FactionIDCopyTable(void)
 khash_t(id) *G_FactionIDCopyTableInto(khash_t(id) *dst)
 {
     return kh_copy_into_id(s_gs.ent_faction_map, dst);
+}
+
+khash_t(id) *G_FactionIDCopyTableSince(khash_t(id) *dst, struct kh_dirty_mark *mark)
+{
+    return kh_copy_dirty_id(s_gs.ent_faction_map, &s_faction_dirty, dst, mark);
 }
 
 uint64_t G_FactionIDGen(void)
@@ -3954,11 +4005,18 @@ void G_SetSelectionRadius(uint32_t uid, float range)
     Move_UpdateSelectionRadius(uid, range);
     G_Resource_UpdateSelectionRadius(uid, range);
     kh_value(s_gs.selection_radiuses, k) = range;
+    radius_by_uid_set(uid, range);
+    kh_dirty_note(&s_radius_dirty, s_gs.selection_radiuses->n_buckets, k);
     s_radius_gen++;
 }
 
 float G_GetSelectionRadius(uint32_t uid)
 {
+    /* As for the flags; a removed entity's is not asked after */
+    if(uid < s_radius_by_uid_cap) {
+        assert(kh_get(range, s_gs.selection_radiuses, uid) != kh_end(s_gs.selection_radiuses));
+        return s_radius_by_uid[uid];
+    }
     khiter_t k = kh_get(range, s_gs.selection_radiuses, uid);
     assert(k != kh_end(s_gs.selection_radiuses));
     return kh_value(s_gs.selection_radiuses, k);
@@ -3972,6 +4030,11 @@ khash_t(range) *G_SelectionRadiusCopyTable(void)
 khash_t(range) *G_SelectionRadiusCopyTableInto(khash_t(range) *dst)
 {
     return kh_copy_into_range(s_gs.selection_radiuses, dst);
+}
+
+khash_t(range) *G_SelectionRadiusCopyTableSince(khash_t(range) *dst, struct kh_dirty_mark *mark)
+{
+    return kh_copy_dirty_range(s_gs.selection_radiuses, &s_radius_dirty, dst, mark);
 }
 
 uint64_t G_SelectionRadiusGen(void)

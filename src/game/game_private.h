@@ -67,10 +67,13 @@ enum ctx_action        G_CurrContextualAction(void);
 
 khash_t(id)           *G_FlagsCopyTable(void);
 khash_t(id)           *G_FlagsCopyTableInto(khash_t(id) *dst);
+khash_t(id)           *G_FlagsCopyTableSince(khash_t(id) *dst, struct kh_dirty_mark *mark);
 khash_t(range)        *G_SelectionRadiusCopyTable(void);
 khash_t(range)        *G_SelectionRadiusCopyTableInto(khash_t(range) *dst);
+khash_t(range)        *G_SelectionRadiusCopyTableSince(khash_t(range) *dst, struct kh_dirty_mark *mark);
 khash_t(id)           *G_FactionIDCopyTable(void);
 khash_t(id)           *G_FactionIDCopyTableInto(khash_t(id) *dst);
+khash_t(id)           *G_FactionIDCopyTableSince(khash_t(id) *dst, struct kh_dirty_mark *mark);
 /* Change counters, moved by every write to the table */
 uint64_t               G_FlagsGen(void);
 uint64_t               G_SelectionRadiusGen(void);

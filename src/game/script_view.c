@@ -98,7 +98,6 @@ struct view_posts{
     int posts, locked, inside, coming;
 };
 
-KHASH_MAP_INIT_UID(vunit, struct view_unit)
 KHASH_MAP_INIT_INT(vposts, struct view_posts)
 
 /* The units of a view filled in parallel, in the order they enter it */
@@ -121,7 +120,15 @@ struct script_view{
     khash_t(id)              *flags;
     khash_t(id)              *factions;
     khash_t(pos)             *positions;
-    khash_t(vunit)           *units;
+    /* The units in the order they entered, with their places by uid: one past
+     * each's place, 0 for none
+     */
+    size_t                    nunits;
+    size_t                    units_cap;
+    uint32_t                 *unit_uids;
+    struct view_unit         *units;
+    uint32_t                 *unit_slots;
+    size_t                    unit_slots_cap;
     khash_t(vposts)          *posts;
     khash_t(id)              *base_dmg;
     khash_t(range)           *ranges;
@@ -145,10 +152,8 @@ static int                 s_fresh;            /* atomic */
 /* The frame the last view was published in */
 static unsigned long       s_published_frame;  /* atomic */
 static bool                s_init = false;
-/* Scratch for the units of the view being filled */
-static uint32_t           *s_fill_uids;
+/* Scratch for the flags of the units of the view being filled */
 static int                *s_fill_flags;
-static struct view_unit   *s_fill_units;
 static size_t              s_fill_cap;
 
 /*****************************************************************************/
@@ -203,33 +208,48 @@ static void unit_fill_range(int begin, int end, void *arg)
     }
 }
 
-static bool fill_reserve(size_t n)
+static bool fill_reserve(struct script_view *view, size_t n)
 {
-    if(n <= s_fill_cap)
+    if(n > s_fill_cap) {
+        int *flags = PF_REALLOC(s_fill_flags, n * sizeof(int));
+        if(!flags)
+            return false;
+        s_fill_flags = flags;
+        s_fill_cap = n;
+    }
+    if(n > view->units_cap) {
+        uint32_t *uids = PF_REALLOC(view->unit_uids, n * sizeof(uint32_t));
+        if(!uids)
+            return false;
+        view->unit_uids = uids;
+        struct view_unit *units = PF_REALLOC(view->units, n * sizeof(struct view_unit));
+        if(!units)
+            return false;
+        view->units = units;
+        view->units_cap = n;
+    }
+    return true;
+}
+
+static bool unit_slots_reserve(struct script_view *view, uint32_t uid)
+{
+    if(uid < view->unit_slots_cap)
         return true;
-    size_t cap = (n > s_fill_cap * 2) ? n : s_fill_cap * 2;
-    uint32_t *uids = PF_REALLOC(s_fill_uids, cap * sizeof(uint32_t));
-    if(!uids)
+    size_t cap = (uid + 1 > view->unit_slots_cap * 2) ? uid + 1 : view->unit_slots_cap * 2;
+    uint32_t *slots = PF_REALLOC(view->unit_slots, cap * sizeof(uint32_t));
+    if(!slots)
         return false;
-    s_fill_uids = uids;
-    int *flags = PF_REALLOC(s_fill_flags, cap * sizeof(int));
-    if(!flags)
-        return false;
-    s_fill_flags = flags;
-    struct view_unit *units = PF_REALLOC(s_fill_units, cap * sizeof(struct view_unit));
-    if(!units)
-        return false;
-    s_fill_units = units;
-    s_fill_cap = cap;
+    memset(slots + view->unit_slots_cap, 0, (cap - view->unit_slots_cap) * sizeof(uint32_t));
+    view->unit_slots = slots;
+    view->unit_slots_cap = cap;
     return true;
 }
 
 static const struct view_unit *view_unit(const struct script_view *view, uint32_t uid)
 {
-    khiter_t k = kh_get(vunit, view->units, uid);
-    if(k == kh_end(view->units))
+    if(uid >= view->unit_slots_cap || !view->unit_slots[uid])
         return NULL;
-    return &kh_value(view->units, k);
+    return &view->units[view->unit_slots[uid] - 1];
 }
 
 static void view_fill(struct script_view *view)
@@ -240,9 +260,11 @@ static void view_fill(struct script_view *view)
     view->factions = G_Snapshot_FactionIDTable(view->snap);
     view->positions = G_Snapshot_PosTable(view->snap);
 
-    kh_clear(vunit, view->units);
+    for(size_t i = 0; i < view->nunits; i++) {
+        view->unit_slots[view->unit_uids[i]] = 0;
+    }
     size_t nunits = 0;
-    if(fill_reserve(kh_size(view->flags))) {
+    if(fill_reserve(view, kh_size(view->flags))) {
         uint32_t uid;
         int flags;
         kh_foreach(view->flags, uid, flags, {
@@ -251,26 +273,25 @@ static void view_fill(struct script_view *view)
             /* The flags table keeps the flags of removed entities */
             if(!G_EntityExists(uid))
                 continue;
-            s_fill_uids[nunits] = uid;
+            if(!unit_slots_reserve(view, uid))
+                continue;
+            view->unit_uids[nunits] = uid;
             s_fill_flags[nunits] = flags;
             nunits++;
         });
     }
 
     struct unit_fill_ctx ctx = {
-        .uids = s_fill_uids,
+        .uids = view->unit_uids,
         .flags = s_fill_flags,
-        .out = s_fill_units
+        .out = view->units
     };
     Sched_ParallelFor(unit_fill_range, &ctx, nunits, UNIT_FILL_CHUNK);
 
     for(size_t i = 0; i < nunits; i++) {
-        int ret;
-        khiter_t k = kh_put(vunit, view->units, s_fill_uids[i], &ret);
-        if(ret == -1)
-            continue;
-        kh_value(view->units, k) = s_fill_units[i];
+        view->unit_slots[view->unit_uids[i]] = i + 1;
     }
+    view->nunits = nunits;
 
     kh_clear(vposts, view->posts);
     uint32_t workshops[MAX_VIEW_WORKSHOPS];
@@ -323,13 +344,12 @@ static bool view_init(void)
 {
     for(int i = 0; i < NVIEWS; i++) {
         struct script_view *view = &s_views[i];
-        view->units = kh_init(vunit);
         view->posts = kh_init(vposts);
         view->base_dmg = kh_init(id);
         view->ranges = kh_init(range);
         view->base_dmg_gen = ~(uint64_t)0;
         view->districts = G_District_SnapshotNew();
-        if(!view->units || !view->posts || !view->base_dmg || !view->ranges || !view->districts)
+        if(!view->posts || !view->base_dmg || !view->ranges || !view->districts)
             return false;
     }
     s_init = true;
@@ -343,19 +363,17 @@ void G_ScriptView_Shutdown(void)
     for(int i = 0; i < NVIEWS; i++) {
         struct script_view *view = &s_views[i];
         G_Snapshot_Release(view->snap);
-        if(view->units)          kh_destroy(vunit, view->units);
+        PF_FREE(view->unit_uids);
+        PF_FREE(view->units);
+        PF_FREE(view->unit_slots);
         if(view->posts)          kh_destroy(vposts, view->posts);
         if(view->base_dmg)       kh_destroy(id, view->base_dmg);
         if(view->ranges)         kh_destroy(range, view->ranges);
         G_District_SnapshotFree(view->districts);
         memset(view, 0, sizeof(*view));
     }
-    PF_FREE(s_fill_uids);
     PF_FREE(s_fill_flags);
-    PF_FREE(s_fill_units);
-    s_fill_uids = NULL;
     s_fill_flags = NULL;
-    s_fill_units = NULL;
     s_fill_cap = 0;
     LF_STORE(&s_published, -1, LF_SC);
     LF_STORE(&s_fresh, 0, LF_SC);

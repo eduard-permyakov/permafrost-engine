@@ -199,6 +199,8 @@ float    Entity_MaxReach(uint32_t uid);
 
 khash_t(trans) *Entity_CopyTransforms(void);
 khash_t(trans) *Entity_CopyTransformsInto(khash_t(trans) *dst);
+/* Brings dst, a copy that holds what its mark says, up to the transforms */
+khash_t(trans) *Entity_CopyTransformsSince(khash_t(trans) *dst, struct kh_dirty_mark *mark);
 uint64_t        Entity_TransformsGen(void);
 void Entity_DirtyModelMatrix(uint32_t uid);
 /* Drop the per-frame OBB memo; called once the animation poses settle */
