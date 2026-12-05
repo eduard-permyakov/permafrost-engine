@@ -98,7 +98,7 @@ struct view_posts{
     int posts, locked, inside, coming;
 };
 
-KHASH_MAP_INIT_INT(vunit, struct view_unit)
+KHASH_MAP_INIT_UID(vunit, struct view_unit)
 KHASH_MAP_INIT_INT(vposts, struct view_posts)
 
 /* The units of a view filled in parallel, in the order they enter it */
@@ -180,6 +180,11 @@ static struct view_unit unit_fill(uint32_t uid, int flags)
             pf_strlcpy(ret.job_rname, rname ? rname : "", sizeof(ret.job_rname));
             ret.bits |= VU_HAS_JOB;
         }
+        const char *queued = G_Harvester_QueuedGather(uid);
+        if(queued) {
+            pf_strlcpy(ret.queued, queued, sizeof(ret.queued));
+            ret.bits |= VU_HAS_QUEUED;
+        }
     }
     if((flags & ENTITY_FLAG_GARRISON) && !(flags & ENTITY_FLAG_ZOMBIE)
     && G_Garrison_IsIngredient(uid))
@@ -190,9 +195,6 @@ static struct view_unit unit_fill(uint32_t uid, int flags)
     return ret;
 }
 
-/* Everything of a unit's but its queued gather, which only the main thread
- * looks up
- */
 static void unit_fill_range(int begin, int end, void *arg)
 {
     const struct unit_fill_ctx *ctx = arg;
@@ -267,15 +269,7 @@ static void view_fill(struct script_view *view)
         khiter_t k = kh_put(vunit, view->units, s_fill_uids[i], &ret);
         if(ret == -1)
             continue;
-        struct view_unit *vu = &kh_value(view->units, k);
-        *vu = s_fill_units[i];
-        if(!(s_fill_flags[i] & ENTITY_FLAG_HARVESTER))
-            continue;
-        const char *queued = G_Harvester_QueuedGather(s_fill_uids[i]);
-        if(queued) {
-            pf_strlcpy(vu->queued, queued, sizeof(vu->queued));
-            vu->bits |= VU_HAS_QUEUED;
-        }
+        kh_value(view->units, k) = s_fill_units[i];
     }
 
     kh_clear(vposts, view->posts);

@@ -86,7 +86,7 @@ struct shared_resource{
 };
 
 KHASH_MAP_INIT_STR(entity_res, struct shared_resource)
-KHASH_MAP_INIT_INT(uid_ent, struct entity*)
+KHASH_MAP_INIT_UID(uid_ent, struct entity*)
 
 MPOOL_ALLOCATOR_TYPE(ent, struct entity)
 MPOOL_ALLOCATOR_PROTOTYPES(static, ent, struct entity)

@@ -453,7 +453,7 @@ struct combat_mod{
     char                 tag[COMBAT_MOD_TAG_LEN];
 };
 
-KHASH_MAP_INIT_INT(state, struct combatstate)
+KHASH_MAP_INIT_UID(state, struct combatstate)
 KHASH_SET_INIT_INT(animpend)
 
 QUEUE_TYPE(cmd, struct combat_cmd)

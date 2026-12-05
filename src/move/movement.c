@@ -721,8 +721,8 @@ struct block_ref{
     uint32_t flags;
 };
 
-KHASH_MAP_INIT_INT(state, struct movestate)
-KHASH_MAP_INIT_INT(auxstate, struct movestate_aux)
+KHASH_MAP_INIT_UID(state, struct movestate)
+KHASH_MAP_INIT_UID(auxstate, struct movestate_aux)
 KHASH_MAP_INIT_INT64(blockref, struct block_ref)
 KHASH_MAP_INIT_INT(findex, int)
 

@@ -101,9 +101,9 @@ struct matrix_memo{
     bool     valid;
 };
 
-KHASH_MAP_INIT_INT(matrix, struct matrix_memo)
-KHASH_MAP_INIT_INT(obb, struct obb)
-KHASH_MAP_INIT_INT(radius, float)
+KHASH_MAP_INIT_UID(matrix, struct matrix_memo)
+KHASH_MAP_INIT_UID(obb, struct obb)
+KHASH_MAP_INIT_UID(radius, float)
 __KHASH_IMPL(trans, extern, khint32_t, struct transform, 1, kh_int_hash_func, kh_int_hash_equal)
 
 /*****************************************************************************/

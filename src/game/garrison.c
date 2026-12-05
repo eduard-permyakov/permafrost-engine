@@ -150,8 +150,8 @@ struct evict_work{
     uint32_t      tid;
 };
 
-KHASH_MAP_INIT_INT(garrison, struct garrison_state)
-KHASH_MAP_INIT_INT(garrisonable, struct garrisonable_state)
+KHASH_MAP_INIT_UID(garrison, struct garrison_state)
+KHASH_MAP_INIT_UID(garrisonable, struct garrisonable_state)
 
 VEC_TYPE(evict, struct evict_work)
 VEC_IMPL(static inline, evict, struct evict_work)

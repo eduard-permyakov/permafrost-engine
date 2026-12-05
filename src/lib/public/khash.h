@@ -767,6 +767,158 @@ static kh_inline khint_t __ac_Wang_hash(khint_t key)
 #define KHASH_MAP_INIT_INT(name, khval_t)                               \
     KHASH_INIT(name, khint32_t, khval_t, 1, kh_int_hash_func, kh_int_hash_equal)
 
+/* A map keyed by entity uid: laid out and walked as KHASH_MAP_INIT_INT's,
+ * with each uid's bucket also kept by uid, so that a look up is one read in
+ * place of a probe. Uids are handed out in turn, and those of the entities of
+ * one kind collide much under the identity hash. A uid past the most kept,
+ * and any in a copy, is probed for as in a plain table.
+ */
+#define KH_UID_NONE         (0xffffffffu)
+#define KH_UID_MAX_SLOTS    (1u << 22)
+
+#define __KHASH_UID_TYPE(name, khval_t)                                                         \
+    typedef struct kh_##name##_s {                                                              \
+        khint_t n_buckets, size, n_occupied, upper_bound;                                       \
+        khint32_t *flags;                                                                       \
+        khint32_t *keys;                                                                        \
+        khval_t *vals;                                                                          \
+        khint32_t *slots;                                                                       \
+        khint_t nslots;                                                                         \
+        int slots_off;                                                                          \
+    } kh_##name##_t;                                                                            \
+    typedef kh_##name##_t kh_##name##_base_t;
+
+#define __KHASH_UID_IMPL(name, SCOPE, khval_t)                                                  \
+    __KHASH_IMPL(name##_base, SCOPE, khint32_t, khval_t, 1, kh_int_hash_func, kh_int_hash_equal) \
+                                                                                                \
+    SCOPE void kh_slots_off_##name(kh_##name##_t *h)                                            \
+    {                                                                                           \
+        PF_FREE(h->slots);                                                                      \
+        h->slots = NULL;                                                                        \
+        h->nslots = 0;                                                                          \
+        h->slots_off = 1;                                                                       \
+    }                                                                                           \
+                                                                                                \
+    SCOPE void kh_slot_note_##name(kh_##name##_t *h, khint32_t key, khint_t x)                  \
+    {                                                                                           \
+        if (h->slots_off || key >= KH_UID_MAX_SLOTS)                                            \
+            return;                                                                             \
+        if (key >= h->nslots) {                                                                 \
+            khint_t n = h->nslots * 2;                                                          \
+            if (n <= key) n = key + 1;                                                          \
+            if (n < 1024) n = 1024;                                                             \
+            if (n > KH_UID_MAX_SLOTS) n = KH_UID_MAX_SLOTS;                                     \
+            khint32_t *slots = (khint32_t*)PF_REALLOC(h->slots, n * sizeof(khint32_t));         \
+            if (!slots) {                                                                       \
+                kh_slots_off_##name(h);                                                         \
+                return;                                                                         \
+            }                                                                                   \
+            memset(slots + h->nslots, 0xff, (n - h->nslots) * sizeof(khint32_t));               \
+            h->slots = slots;                                                                   \
+            h->nslots = n;                                                                      \
+        }                                                                                       \
+        h->slots[key] = x;                                                                      \
+    }                                                                                           \
+                                                                                                \
+    SCOPE void kh_slots_rebuild_##name(kh_##name##_t *h)                                        \
+    {                                                                                           \
+        for (khint_t j = 0; j != h->n_buckets; ++j) {                                           \
+            if (!__ac_iseither(h->flags, j))                                                    \
+                kh_slot_note_##name(h, h->keys[j], j);                                          \
+        }                                                                                       \
+    }                                                                                           \
+                                                                                                \
+    SCOPE kh_##name##_t *kh_init_##name(void)                                                   \
+    {                                                                                           \
+        return kh_init_##name##_base();                                                         \
+    }                                                                                           \
+                                                                                                \
+    SCOPE void kh_destroy_##name(kh_##name##_t *h)                                              \
+    {                                                                                           \
+        if (h)                                                                                  \
+            PF_FREE(h->slots);                                                                  \
+        kh_destroy_##name##_base(h);                                                            \
+    }                                                                                           \
+                                                                                                \
+    /* The room for the uids is kept, for a table cleared and filled again each frame */        \
+    SCOPE void kh_clear_##name(kh_##name##_t *h)                                                \
+    {                                                                                           \
+        if (h && h->flags && h->slots) {                                                        \
+            for (khint_t j = 0; j != h->n_buckets; ++j) {                                       \
+                if (!__ac_iseither(h->flags, j) && h->keys[j] < h->nslots)                      \
+                    h->slots[h->keys[j]] = KH_UID_NONE;                                         \
+            }                                                                                   \
+        }                                                                                       \
+        kh_clear_##name##_base(h);                                                              \
+    }                                                                                           \
+                                                                                                \
+    SCOPE khint_t kh_get_##name(const kh_##name##_t *h, khint32_t key)                          \
+    {                                                                                           \
+        if (key < h->nslots) {                                                                  \
+            khint32_t x = h->slots[key];                                                        \
+            return (x == KH_UID_NONE) ? h->n_buckets : x;                                       \
+        }                                                                                       \
+        /* Every uid put under the most kept has had its bucket kept */                         \
+        if (h->slots_off || key >= KH_UID_MAX_SLOTS)                                            \
+            return kh_get_##name##_base(h, key);                                                \
+        return h->n_buckets;                                                                    \
+    }                                                                                           \
+                                                                                                \
+    SCOPE int kh_resize_##name(kh_##name##_t *h, khint_t new_n_buckets)                         \
+    {                                                                                           \
+        int ret = kh_resize_##name##_base(h, new_n_buckets);                                    \
+        if (ret == 0)                                                                           \
+            kh_slots_rebuild_##name(h);                                                         \
+        return ret;                                                                             \
+    }                                                                                           \
+                                                                                                \
+    SCOPE khint_t kh_put_##name(kh_##name##_t *h, khint32_t key, int *ret)                      \
+    {                                                                                           \
+        /* The put rehashes the table first when it is this full */                             \
+        int rehash = (h->n_occupied >= h->upper_bound);                                         \
+        khint_t x = kh_put_##name##_base(h, key, ret);                                          \
+        if (*ret == -1)                                                                         \
+            return x;                                                                           \
+        if (rehash)                                                                             \
+            kh_slots_rebuild_##name(h);                                                         \
+        kh_slot_note_##name(h, key, x);                                                         \
+        return x;                                                                               \
+    }                                                                                           \
+                                                                                                \
+    SCOPE void kh_del_##name(kh_##name##_t *h, khint_t x)                                       \
+    {                                                                                           \
+        if (x != h->n_buckets && !__ac_iseither(h->flags, x) && h->keys[x] < h->nslots)         \
+            h->slots[h->keys[x]] = KH_UID_NONE;                                                 \
+        kh_del_##name##_base(h, x);                                                             \
+    }                                                                                           \
+                                                                                                \
+    SCOPE kh_##name##_t *kh_copy_##name(kh_##name##_t *h)                                       \
+    {                                                                                           \
+        kh_##name##_t *ret = kh_copy_##name##_base(h);                                          \
+        if (ret) {                                                                              \
+            ret->slots = NULL;                                                                  \
+            ret->nslots = 0;                                                                    \
+            ret->slots_off = 1;                                                                 \
+        }                                                                                       \
+        return ret;                                                                             \
+    }                                                                                           \
+                                                                                                \
+    SCOPE kh_##name##_t *kh_copy_into_##name(kh_##name##_t *h, kh_##name##_t *dst)              \
+    {                                                                                           \
+        if (!dst)                                                                               \
+            return kh_copy_##name(h);                                                           \
+        khint32_t *slots = dst->slots;                                                          \
+        dst->slots = NULL;                                                                      \
+        dst->nslots = 0;                                                                        \
+        dst->slots_off = 1;                                                                     \
+        PF_FREE(slots);                                                                         \
+        return kh_copy_into_##name##_base(h, dst);                                              \
+    }
+
+#define KHASH_MAP_INIT_UID(name, khval_t)                                                       \
+    __KHASH_UID_TYPE(name, khval_t)                                                             \
+    __KHASH_UID_IMPL(name, static kh_inline klib_unused, khval_t)
+
 /*! @function
   @abstract     Instantiate a hash map containing 64-bit integer keys
   @param  name  Name of the hash table [symbol]

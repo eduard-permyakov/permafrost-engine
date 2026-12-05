@@ -624,7 +624,7 @@ VEC_IMPL(static inline, priority, struct good_priority)
 VEC_TYPE(district, int)
 VEC_IMPL(static inline, district, int)
 
-KHASH_MAP_INIT_INT(state, struct automation_state)
+KHASH_MAP_INIT_UID(state, struct automation_state)
 KHASH_MAP_INIT_INT(count, uint32_t);
 KHASH_MAP_INIT_INT64(pending, struct pending)
 KHASH_MAP_INIT_INT(trace, struct work_trace)

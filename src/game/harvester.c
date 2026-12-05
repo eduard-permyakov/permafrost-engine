@@ -284,7 +284,7 @@ MPOOL_ALLOCATOR_IMPL(static, buff, buff_t)
 #define krealloc PF_REALLOC
 #define kfree    PF_FREE
 
-KHASH_MAP_INIT_INT(state, struct hstate)
+KHASH_MAP_INIT_UID(state, struct hstate)
 
 /* Movers on the same free ground (as nav judges it) and a store's building */
 struct reach_key{
@@ -306,7 +306,7 @@ static inline khint_t reach_key_hash(struct reach_key key)
 #define reach_key_equal(a, b) ((a).ground == (b).ground && (a).member == (b).member)
 
 KHASH_INIT(reach, struct reach_key, struct reach_memo, 1, reach_key_hash, reach_key_equal)
-KHASH_MAP_INIT_INT(enroute, vec_entity_t)
+KHASH_MAP_INIT_UID(enroute, vec_entity_t)
 KHASH_MAP_INIT_INT(places, int)
 KHASH_MAP_INIT_INT(aimed, int)
 
@@ -4305,7 +4305,8 @@ const char *G_Harvester_QueuedGather(uint32_t uid)
     if(!hs || hs->queued.cmd != CMD_GATHER)
         return NULL;
     uint32_t resource = hs->queued.uid_arg;
-    if(!G_EntityExists(resource) || G_EntityIsZombie(resource))
+    /* Also read from the worker threads, where G_EntityIsZombie may not be called */
+    if(!G_EntityExists(resource) || (G_FlagsGet(resource) & ENTITY_FLAG_ZOMBIE))
         return NULL;
     return G_Resource_GetName(resource);
 }
