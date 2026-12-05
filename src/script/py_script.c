@@ -358,6 +358,7 @@ static PyObject *PyPf_cluster_anchor(PyObject *self, PyObject *args);
 static PyObject *PyPf_cluster_colour(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_cluster_icon(PyObject *self, PyObject *args);
 static PyObject *PyPf_district_at(PyObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *PyPf_districts_of(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_show_districts(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_district_rules(PyObject *self, PyObject *args);
 static PyObject *PyPf_district_rules(PyObject *self);
@@ -1714,6 +1715,12 @@ static PyMethodDef pf_module_methods[] = {
     "Takes an (X, Z) position and a faction ID, and an optional 'water' flag. Returns a tuple of the "
     "ID of the hub cluster whose district the position is in (0 for none), the path cost to its hub, "
     "and whether the position is in a district at all."},
+
+    {"districts_of",
+    (PyCFunction)PyPf_districts_of, METH_VARARGS | METH_KEYWORDS,
+    "Takes a sequence of entities and an optional 'homes' flag. Returns a list of the district each is "
+    "kept to, its home district, else the one it stands in for its faction (0 for none, and for a "
+    "zombie); with 'homes' False, the one it stands in."},
 
     {"set_district_rules",
     (PyCFunction)PyPf_set_district_rules, METH_VARARGS,
@@ -7608,6 +7615,63 @@ static PyObject *PyPf_district_at(PyObject *self, PyObject *args, PyObject *kwar
         id = G_District_At(faction, water, pos, &cost);
     }
     return Py_BuildValue("(ifO)", id, cost, id ? Py_True : Py_False);
+}
+
+static int entity_district(const struct script_view *view, uint32_t uid, bool homes)
+{
+    uint32_t flags = view ? G_ScriptView_Flags(view, uid) : G_FlagsGet(uid);
+    if(flags & ENTITY_FLAG_ZOMBIE)
+        return 0;
+    if(homes && (flags & ENTITY_FLAG_HARVESTER)) {
+        int home = view ? G_ScriptView_HomeDistrict(view, uid) : G_Automation_GetHomeDistrict(uid);
+        if(home)
+            return home;
+    }
+    vec3_t pos = view ? G_ScriptView_Pos(view, uid) : G_Pos_Get(uid);
+    int faction = view ? G_ScriptView_FactionID(view, uid) : G_GetFactionID(uid);
+    vec2_t xz = {pos.x, pos.z};
+    return view ? G_ScriptView_DistrictAt(view, faction, false, xz, NULL)
+                : G_District_At(faction, false, xz, NULL);
+}
+
+static PyObject *PyPf_districts_of(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    static char *kwlist[] = {"entities", "homes", NULL};
+    PyObject *ents;
+    int homes = 1;
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "O|i", kwlist, &ents, &homes)) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be a sequence of pf.Entity objects and an optional flag.");
+        return NULL;
+    }
+    PyObject *seq = PySequence_Fast(ents, "Argument must be a sequence of pf.Entity objects.");
+    if(!seq)
+        return NULL;
+    const struct script_view *view;
+    if(S_View_Read(&view) < 0) {
+        Py_DECREF(seq);
+        return NULL;
+    }
+    if(!view) {
+        G_District_Update();
+    }
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
+    PyObject *ret = PyList_New(n);
+    if(!ret) {
+        Py_DECREF(seq);
+        return NULL;
+    }
+    for(Py_ssize_t i = 0; i < n; i++) {
+        uint32_t uid;
+        if(!S_Entity_UIDForObj(PySequence_Fast_GET_ITEM(seq, i), &uid)) {
+            PyErr_SetString(PyExc_TypeError, "Argument must be a sequence of pf.Entity objects.");
+            Py_DECREF(ret);
+            Py_DECREF(seq);
+            return NULL;
+        }
+        PyList_SET_ITEM(ret, i, PyInt_FromLong(entity_district(view, uid, homes)));
+    }
+    Py_DECREF(seq);
+    return ret;
 }
 
 static PyObject *PyPf_show_districts(PyObject *self, PyObject *args)

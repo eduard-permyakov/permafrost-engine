@@ -159,6 +159,7 @@ static const char *s_allowed[] = {
     "pf.clusters",
     "pf.cluster_anchor",
     "pf.district_at",
+    "pf.districts_of",
     "pf.Entity.is_garrisoned",
     "pf.GarrisonEntity.is_ingredient.get",
     "pf.BuildableEntity.completed.get",
