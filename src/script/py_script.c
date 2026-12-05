@@ -217,6 +217,7 @@ static PyObject *PyPf_disable_unit_selection(PyObject *self);
 static PyObject *PyPf_clear_unit_selection(PyObject *self);
 static PyObject *PyPf_get_unit_selection(PyObject *self);
 static PyObject *PyPf_get_idle_units(PyObject *self);
+static PyObject *PyPf_not_idle(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_unit_selection(PyObject *self, PyObject *args);
 static PyObject *PyPf_get_hovered_unit(PyObject *self);
 static PyObject *PyPf_gather_blocked(PyObject *self);
@@ -900,6 +901,11 @@ static PyMethodDef pf_module_methods[] = {
     {"get_idle_units", 
     (PyCFunction)PyPf_get_idle_units, METH_NOARGS,
     "Returns a list of currently idle units."},
+
+    {"not_idle", 
+    (PyCFunction)PyPf_not_idle, METH_VARARGS,
+    "Of an iterable of unit UIDs, returns a list of those that are not among the idle units "
+    "pf.get_idle_units returns, in the order given."},
 
     {"set_unit_selection", 
     (PyCFunction)PyPf_set_unit_selection, METH_VARARGS,
@@ -3618,6 +3624,45 @@ static PyObject *PyPf_get_idle_units(PyObject *self)
     }
 
     vec_entity_destroy(&idle);
+    return ret;
+}
+
+static PyObject *PyPf_not_idle(PyObject *self, PyObject *args)
+{
+    PyObject *uids;
+    if(!PyArg_ParseTuple(args, "O", &uids))
+        return NULL;
+
+    PyObject *iter = PyObject_GetIter(uids);
+    if(!iter) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be an iterable of unit UIDs.");
+        return NULL;
+    }
+    PyObject *ret = PyList_New(0);
+    if(!ret) {
+        Py_DECREF(iter);
+        return NULL;
+    }
+
+    PyObject *item;
+    while((item = PyIter_Next(iter))) {
+        long uid = PyInt_AsLong(item);
+        if(uid == -1 && PyErr_Occurred()) {
+            Py_DECREF(item);
+            break;
+        }
+        bool idle = G_Automation_IdleListed((uint32_t)uid) && S_Entity_ObjForUID((uint32_t)uid);
+        if(!idle && 0 != PyList_Append(ret, item)) {
+            Py_DECREF(item);
+            break;
+        }
+        Py_DECREF(item);
+    }
+    Py_DECREF(iter);
+    if(PyErr_Occurred()) {
+        Py_DECREF(ret);
+        return NULL;
+    }
     return ret;
 }
 

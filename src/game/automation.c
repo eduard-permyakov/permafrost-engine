@@ -6378,6 +6378,12 @@ void G_Automation_GetIdle(vec_entity_t *out)
     });
 }
 
+bool G_Automation_IdleListed(uint32_t uid)
+{
+    struct automation_state *astate = astate_get(uid);
+    return astate && (astate->state == STATE_IDLE);
+}
+
 bool G_Automation_WalkIdle(uint32_t uid, vec2_t xz)
 {
     struct automation_state *astate = astate_get(uid);

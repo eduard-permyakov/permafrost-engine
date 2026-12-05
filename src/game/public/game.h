@@ -1528,6 +1528,8 @@ struct work_step{
 };
 
 void G_Automation_GetIdle(vec_entity_t *out);
+/* Whether the unit is one of those G_Automation_GetIdle gives */
+bool G_Automation_IdleListed(uint32_t uid);
 
 /* The worker the automation would send to an open post of the workshop, or NULL_UID 
  */
