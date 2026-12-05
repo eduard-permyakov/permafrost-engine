@@ -93,6 +93,14 @@ struct interp_seg{
     quat_t   to_rot;
 };
 
+/* The change counters of the sources as a world's tables were copied */
+struct world_gens{
+    bool     valid;
+    uint64_t flags;
+    uint64_t radiuses;
+    uint64_t factions;
+};
+
 VEC_TYPE(seg, struct interp_seg)
 VEC_IMPL(static inline, seg, struct interp_seg)
 
@@ -128,6 +136,11 @@ static struct world_snapshot  *s_world_snaps[2];
 static int                     s_world_slot;
 /* How far into the record of added entities each world's aabbs have been taken */
 static uint64_t                s_aabb_cursors[2];
+/* Movement writes into a world's flags, selection radiuses and factions only
+ * what it is told of the sources' own changes, so a copy taken at counters
+ * that still stand holds the sources.
+ */
+static struct world_gens       s_world_gens[2];
 
 static unsigned long           s_last_tick = 0;
 
@@ -503,13 +516,27 @@ static const struct move_world *world_fill(void)
     struct world_snapshot *snap = G_Snapshot_Publish(MOVE_SNAP_SECTIONS);
     s_world_snaps[s_world_slot] = snap;
 
-    world->flags = G_FlagsCopyTableInto(world->flags);
+    struct world_gens *gens = &s_world_gens[s_world_slot];
+    struct world_gens curr = (struct world_gens){
+        .flags = G_FlagsGen(),
+        .radiuses = G_SelectionRadiusGen(),
+        .factions = G_FactionIDGen()
+    };
+    if(!gens->valid || gens->flags != curr.flags) {
+        world->flags = G_FlagsCopyTableInto(world->flags);
+    }
     world->positions = G_Pos_CopyTableInto(world->positions);
     world->postree = G_Pos_CopyBitmapGridInto(world->postree);
-    world->sel_radiuses =
-        G_SelectionRadiusCopyTableInto(world->sel_radiuses);
-    world->faction_ids =
-        G_FactionIDCopyTableInto(world->faction_ids);
+    if(!gens->valid || gens->radiuses != curr.radiuses) {
+        world->sel_radiuses =
+            G_SelectionRadiusCopyTableInto(world->sel_radiuses);
+    }
+    if(!gens->valid || gens->factions != curr.factions) {
+        world->faction_ids =
+            G_FactionIDCopyTableInto(world->faction_ids);
+    }
+    curr.valid = world->flags && world->sel_radiuses && world->faction_ids;
+    *gens = curr;
     world->transforms = G_Snapshot_TransformTable(snap);
     world->aabbs = world_update_aabbs(world->aabbs, &s_aabb_cursors[s_world_slot]);
     world->footprints = G_Snapshot_FootprintTable(snap);
@@ -558,6 +585,7 @@ static void world_destroy(int slot)
     world->diptable = NULL;
     G_Snapshot_Release(s_world_snaps[slot]);
     s_world_snaps[slot] = NULL;
+    s_world_gens[slot] = (struct world_gens){0};
 }
 
 static int seg_idx_get(uint32_t uid)
