@@ -342,6 +342,8 @@ size_t                G_Cluster_Members(int cluster_id, size_t maxout, uint32_t 
 size_t                G_Cluster_Footprint(uint32_t uid, size_t maxout, uint32_t out[]);
 uint32_t              G_Cluster_FootprintAnchor(uint32_t uid);
 struct kh_footprint_s *G_Cluster_CopyFootprintsInto(struct kh_footprint_s *dst);
+/* Change counter of the footprints, moved by every change to a cluster's members */
+uint64_t              G_Cluster_FootprintsGen(void);
 uint32_t              G_Cluster_NearestMember(int cluster_id, vec2_t pos);
 void                  G_Cluster_SetIcon(const char *path);
 size_t                G_Cluster_GetAll(size_t maxout, int out[]);
@@ -1911,8 +1913,60 @@ size_t      G_ScriptView_Clusters(const struct script_view *view, size_t maxout,
 const char *G_ScriptView_ClusterType(const struct script_view *view, int id);
 int         G_ScriptView_ClusterFaction(const struct script_view *view, int id);
 uint32_t    G_ScriptView_ClusterAnchor(const struct script_view *view, int id);
-int         G_ScriptView_DistrictAt(const struct script_view *view, int faction, bool water, 
+int         G_ScriptView_DistrictAt(const struct script_view *view, int faction, bool water,
                                     vec2_t pos, float *out_cost);
+
+/*###########################################################################*/
+/* WORLD SNAPSHOT                                                            */
+/*###########################################################################*/
+
+/* A read-only copy of the world's tables as of one moment of a tick, made of
+ * sections that are shared between snapshots for as long as their source is
+ * unchanged. It is refcounted and may be read and released on any thread.
+ */
+struct world_snapshot;
+
+enum snapshot_section{
+    SNAP_FLAGS = 0,
+    SNAP_FACTION_IDS,
+    SNAP_POSITIONS,
+    SNAP_POS_GRID,
+    SNAP_SEL_RADIUSES,
+    SNAP_TRANSFORMS,
+    /* The diplomacy table, the factions in play and the player's */
+    SNAP_DIPLOMACY,
+    SNAP_FOG,
+    SNAP_BUILDINGS,
+    SNAP_FOOTPRINTS,
+    /* The units whose death animation is playing */
+    SNAP_DYING,
+    SNAP_NSECTIONS
+};
+
+#define SNAP_SECTION(_s) (1u << (_s))
+
+/* The newest snapshot published, or NULL */
+const struct world_snapshot *G_Snapshot_Acquire(void);
+void        G_Snapshot_Release(const struct world_snapshot *snap);
+/* How many snapshots have been published */
+uint64_t    G_Snapshot_Generation(void);
+bool        G_Snapshot_Has(const struct world_snapshot *snap, enum snapshot_section section);
+/* Moves only when the section was copied anew: equal counters mean equal contents */
+uint64_t    G_Snapshot_SectionGen(const struct world_snapshot *snap, enum snapshot_section section);
+
+uint32_t    G_Snapshot_Flags(const struct world_snapshot *snap, uint32_t uid);
+int         G_Snapshot_FactionID(const struct world_snapshot *snap, uint32_t uid);
+bool        G_Snapshot_HasPos(const struct world_snapshot *snap, uint32_t uid);
+vec3_t      G_Snapshot_Pos(const struct world_snapshot *snap, uint32_t uid);
+vec2_t      G_Snapshot_PosXZ(const struct world_snapshot *snap, uint32_t uid);
+float       G_Snapshot_SelectionRadius(const struct world_snapshot *snap, uint32_t uid);
+quat_t      G_Snapshot_Rot(const struct world_snapshot *snap, uint32_t uid);
+vec3_t      G_Snapshot_Scale(const struct world_snapshot *snap, uint32_t uid);
+bool        G_Snapshot_Diplomacy(const struct world_snapshot *snap, int fac_a, int fac_b,
+                                 enum diplomacy_state *out);
+uint16_t    G_Snapshot_Factions(const struct world_snapshot *snap);
+uint16_t    G_Snapshot_PlayerFactions(const struct world_snapshot *snap);
+bool        G_Snapshot_FogEnabled(const struct world_snapshot *snap);
 
 #endif
 

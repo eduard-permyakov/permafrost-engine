@@ -776,9 +776,15 @@ void G_Building_RemoveEntity(uint32_t uid)
     buildstate_remove(uid);
 }
 
-void *G_Building_CopyState(void)
+void *G_Building_CopyStateInto(void *dst)
 {
-    return kh_copy_state(s_entity_state_table);
+    return kh_copy_into_state(s_entity_state_table, dst);
+}
+
+void G_Building_FreeStateCopy(void *state)
+{
+    khash_t(state) *table = state;
+    kh_destroy(state, table);
 }
 
 bool G_Building_IsFoundedFrom(void *state, uint32_t uid)

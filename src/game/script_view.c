@@ -39,6 +39,7 @@
 #include "public/game.h"
 #include "game_private.h"
 #include "position.h"
+#include "snapshot.h"
 #include "../main.h"
 #include "../lib/public/lockfree.h"
 #include "../lib/public/pf_string.h"
@@ -61,6 +62,8 @@
 #define MAX_VIEW_WORKSHOPS (4096)
 #define PINNED_LEN        (32)
 #define UNIT_FILL_CHUNK   (64)
+#define VIEW_SNAP_SECTIONS (SNAP_SECTION(SNAP_FLAGS) | SNAP_SECTION(SNAP_FACTION_IDS) \
+                          | SNAP_SECTION(SNAP_POSITIONS))
 
 enum{
     VU_AUTO_WORK       = (1 << 0),
@@ -113,6 +116,8 @@ struct view_cluster{
 };
 
 struct script_view{
+    /* What the flags, factions and positions are read from */
+    struct world_snapshot    *snap;
     khash_t(id)              *flags;
     khash_t(id)              *factions;
     khash_t(pos)             *positions;
@@ -227,9 +232,11 @@ static const struct view_unit *view_unit(const struct script_view *view, uint32_
 
 static void view_fill(struct script_view *view)
 {
-    G_FlagsCopyTableInto(view->flags);
-    G_FactionIDCopyTableInto(view->factions);
-    G_Pos_CopyTableInto(view->positions);
+    G_Snapshot_Release(view->snap);
+    view->snap = G_Snapshot_Publish(VIEW_SNAP_SECTIONS);
+    view->flags = G_Snapshot_FlagsTable(view->snap);
+    view->factions = G_Snapshot_FactionIDTable(view->snap);
+    view->positions = G_Snapshot_PosTable(view->snap);
 
     kh_clear(vunit, view->units);
     size_t nunits = 0;
@@ -322,17 +329,13 @@ static bool view_init(void)
 {
     for(int i = 0; i < NVIEWS; i++) {
         struct script_view *view = &s_views[i];
-        view->flags = kh_init(id);
-        view->factions = kh_init(id);
-        view->positions = kh_init(pos);
         view->units = kh_init(vunit);
         view->posts = kh_init(vposts);
         view->base_dmg = kh_init(id);
         view->ranges = kh_init(range);
         view->base_dmg_gen = ~(uint64_t)0;
         view->districts = G_District_SnapshotNew();
-        if(!view->flags || !view->factions || !view->positions
-        || !view->units || !view->posts || !view->base_dmg || !view->ranges || !view->districts)
+        if(!view->units || !view->posts || !view->base_dmg || !view->ranges || !view->districts)
             return false;
     }
     s_init = true;
@@ -345,9 +348,7 @@ void G_ScriptView_Shutdown(void)
         return;
     for(int i = 0; i < NVIEWS; i++) {
         struct script_view *view = &s_views[i];
-        if(view->flags)          kh_destroy(id, view->flags);
-        if(view->factions)       kh_destroy(id, view->factions);
-        if(view->positions)      kh_destroy(pos, view->positions);
+        G_Snapshot_Release(view->snap);
         if(view->units)          kh_destroy(vunit, view->units);
         if(view->posts)          kh_destroy(vposts, view->posts);
         if(view->base_dmg)       kh_destroy(id, view->base_dmg);

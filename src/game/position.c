@@ -122,6 +122,8 @@ static float           s_wide_max[NREACH_BANDS];
 static uint32_t       *s_query_all;
 static size_t          s_query_all_cap;
 static bool            s_query_all_busy;
+/* Change counter of the position table and grid */
+static uint64_t        s_pos_gen;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -231,6 +233,7 @@ static bool pos_set(uint32_t uid, vec3_t pos)
     khiter_t k = kh_get(pos, s_postable, uid);
     bool overwrite = (k != kh_end(s_postable));
     int faction_id = G_GetFactionID(uid);
+    s_pos_gen++;
     uint32_t flags = G_FlagsGet(uid);
     float vrange = G_Fog_Enabled() ? G_GetVisionRange(uid) : 0.0f;
 
@@ -323,6 +326,7 @@ bool G_Pos_SetInterpolated(uint32_t uid, vec3_t pos, quat_t rot, bool drawn)
         return false;
 
     vec3_t old_pos = kh_val(s_postable, k);
+    s_pos_gen++;
     if(!bg_ent_update(&s_postree, old_pos.x, old_pos.z, pos.x, pos.z, uid))
         return false;
     kh_val(s_postable, k) = pos;
@@ -441,6 +445,11 @@ khash_t(pos) *G_Pos_CopyTableInto(khash_t(pos) *dst)
     return kh_copy_into_pos(s_postable, dst);
 }
 
+uint64_t G_Pos_Gen(void)
+{
+    return s_pos_gen;
+}
+
 vec3_t G_Pos_GetFrom(khash_t(pos) *table, uint32_t uid)
 {
     khiter_t k = kh_get(pos, table, uid);
@@ -480,6 +489,7 @@ void G_Pos_Delete(uint32_t uid)
 
     vec3_t pos = kh_val(s_postable, k);
     kh_del(pos, s_postable, k);
+    s_pos_gen++;
     Entity_DirtyModelMatrix(uid);
 
     if(uid < s_lag_cap)
@@ -567,6 +577,7 @@ void G_Pos_Ungarrison(uint32_t uid, vec3_t pos)
     assert(k != kh_end(s_postable));
 
     vec3_t old_pos = kh_val(s_postable, k);
+    s_pos_gen++;
     bg_ent_delete(&s_postree, old_pos.x, old_pos.z, uid);
     bg_ent_insert(&s_postree, pos.x, pos.z, uid);
     khiter_t w = kh_get(reach, s_wide, uid);
@@ -599,6 +610,7 @@ bool G_Pos_Init(const struct map *map)
 {
     ASSERT_IN_MAIN_THREAD();
 
+    s_pos_gen++;
     if(NULL == (s_postable = kh_init(pos)))
         return false;
     if(kh_resize(pos, s_postable, POSBUF_INIT_SIZE) < 0)
@@ -653,6 +665,7 @@ void G_Pos_Shutdown(void)
     s_query_all_cap = 0;
     kh_destroy(pos, s_postable);
     bg_ent_destroy(&s_postree);
+    s_pos_gen++;
     kh_destroy(reach, s_wide);
     for(int i = 0; i < NREACH_BANDS; i++)
         bg_ent_destroy(&s_widetree[i]);

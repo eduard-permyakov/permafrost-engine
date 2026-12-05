@@ -71,6 +71,10 @@ khash_t(range)        *G_SelectionRadiusCopyTable(void);
 khash_t(range)        *G_SelectionRadiusCopyTableInto(khash_t(range) *dst);
 khash_t(id)           *G_FactionIDCopyTable(void);
 khash_t(id)           *G_FactionIDCopyTableInto(khash_t(id) *dst);
+/* Change counters, moved by every write to the table */
+uint64_t               G_FlagsGen(void);
+uint64_t               G_SelectionRadiusGen(void);
+uint64_t               G_FactionIDGen(void);
 
 khash_t(id)           *G_CopyEntGPUIDMap(void);
 khash_t(id)           *G_CopyEntGPUIDMapInto(khash_t(id) *dst);
@@ -79,7 +83,7 @@ khash_t(id)           *G_CopyGPUIDEntMapInto(khash_t(id) *dst);
 uint32_t               G_GPUIDForEntFrom(khash_t(id) *table, uint32_t uid);
 uint32_t               G_EntForGPUIDFrom(khash_t(id) *table, uint32_t gpuid);
 
-enum diplomacy_state (*G_CopyDiplomacyTable(void))[MAX_FACTIONS];
+void                   G_CopyDiplomacyTableInto(enum diplomacy_state (*dst)[MAX_FACTIONS]);
 
 const struct map      *G_GetMap(void);
 

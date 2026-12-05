@@ -69,6 +69,8 @@ uint32_t  G_Pos_NearestWithPredFrom(bg_ent_t *tree, khash_t(pos) *positions,
 
 khash_t(pos) *G_Pos_CopyTable(void);
 khash_t(pos) *G_Pos_CopyTableInto(khash_t(pos) *dst);
+/* Change counter of the position table and grid, moved by every write to them */
+uint64_t      G_Pos_Gen(void);
 
 void      G_Pos_Garrison(uint32_t uid);
 void      G_Pos_Ungarrison(uint32_t uid, vec3_t pos);

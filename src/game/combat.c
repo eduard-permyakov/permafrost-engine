@@ -46,6 +46,7 @@
 #include "garrison.h"
 #include "cluster.h"
 #include "storage_site.h"
+#include "snapshot.h"
 #include "public/game.h"
 #include "../ui.h"
 #include "../event/public/event.h"
@@ -123,6 +124,10 @@
 #define Z_BINS_PER_CHUNK             (8)
 #define MAX_COMBAT_TASKS             (64)
 #define DEFAULT_CORPSE_DURATION_SECS (30)
+#define COMBAT_SNAP_SECTIONS         (SNAP_SECTION(SNAP_FACTION_IDS) | SNAP_SECTION(SNAP_POSITIONS)    \
+                                    | SNAP_SECTION(SNAP_POS_GRID) | SNAP_SECTION(SNAP_SEL_RADIUSES)   \
+                                    | SNAP_SECTION(SNAP_TRANSFORMS) | SNAP_SECTION(SNAP_DIPLOMACY)    \
+                                    | SNAP_SECTION(SNAP_FOG) | SNAP_SECTION(SNAP_BUILDINGS))
 
 #define CHK_TRUE_RET(_pred)         \
     do{                             \
@@ -266,9 +271,12 @@ struct combat_task_arg{
  * each entity.
  */
 struct combat_gamestate{
+    /* What the tables below are read from, but the flags */
+    struct world_snapshot *snap;
     uint16_t               factions;
     uint16_t               player_factions;
     bool                   fog_enabled;
+    /* Combat's own copy: the units it zombifies are marked in it */
     khash_t(id)           *flags;
     khash_t(pos)          *positions;
     bg_ent_t              *postree;
@@ -544,7 +552,6 @@ static struct combat_work s_combat_work;
 static khash_t(aabb)          *s_aabb_cache;
 /* How far into the record of added entities the aabb cache has been taken */
 static uint64_t                s_aabb_cursor;
-static size_t                  s_fog_snap_ntiles;
 static queue_cmd_t        s_combat_commands;
 static unsigned long      s_last_tick;
 static enum combat_hz     s_combat_hz = COMBAT_HZ_1;
@@ -3126,88 +3133,47 @@ static khash_t(aabb) *combat_update_aabb_cache(void)
 static void combat_copy_gamestate(void)
 {
     PERF_ENTER();
-    s_combat_work.gamestate.factions = G_GetFactions(NULL, NULL, NULL);
-    s_combat_work.gamestate.player_factions = G_GetPlayerControlledFactions();
-    s_combat_work.gamestate.fog_enabled = G_Fog_Enabled();
-    s_combat_work.gamestate.flags = G_FlagsCopyTableInto(s_combat_work.gamestate.flags);
-    s_combat_work.gamestate.positions =
-        G_Pos_CopyTableInto(s_combat_work.gamestate.positions);
-    s_combat_work.gamestate.postree =
-        G_Pos_CopyBitmapGridInto(s_combat_work.gamestate.postree);
-    s_combat_work.gamestate.transforms =
-        Entity_CopyTransformsInto(s_combat_work.gamestate.transforms);
-    s_combat_work.gamestate.sel_radiuses =
-        G_SelectionRadiusCopyTableInto(s_combat_work.gamestate.sel_radiuses);
-    s_combat_work.gamestate.faction_ids =
-        G_FactionIDCopyTableInto(s_combat_work.gamestate.faction_ids);
-    s_combat_work.gamestate.diptable = G_CopyDiplomacyTable();
-    s_combat_work.gamestate.buildstate = G_Building_CopyState();
-    s_combat_work.gamestate.aabbs = combat_update_aabb_cache();
-    s_combat_work.gamestate.fog_state =
-        G_Fog_CopyStateInto(s_combat_work.gamestate.fog_state, &s_fog_snap_ntiles);
+    struct combat_gamestate *gs = &s_combat_work.gamestate;
+    struct world_snapshot *snap = G_Snapshot_Publish(COMBAT_SNAP_SECTIONS);
+    size_t fog_ntiles;
+
+    gs->snap = snap;
+    gs->factions = G_Snapshot_Factions(snap);
+    gs->player_factions = G_Snapshot_PlayerFactions(snap);
+    gs->fog_enabled = G_Snapshot_FogEnabled(snap);
+    gs->flags = G_FlagsCopyTableInto(gs->flags);
+    gs->positions = G_Snapshot_PosTable(snap);
+    gs->postree = G_Snapshot_PosGrid(snap);
+    gs->transforms = G_Snapshot_TransformTable(snap);
+    gs->sel_radiuses = G_Snapshot_SelectionRadiusTable(snap);
+    gs->faction_ids = G_Snapshot_FactionIDTable(snap);
+    gs->diptable = G_Snapshot_DiplomacyTable(snap);
+    gs->buildstate = G_Snapshot_BuildingTable(snap);
+    gs->aabbs = combat_update_aabb_cache();
+    gs->fog_state = G_Snapshot_FogState(snap, &fog_ntiles);
+    PERF_RETURN_VOID();
+}
+
+/* The snapshot is let go of; the copied flags are kept to be refilled by the
+ * next tick's copy, and the aabbs alias the persistent cache.
+ */
+static void combat_release_gamestate(void)
+{
+    PERF_ENTER();
+    G_Snapshot_Release(s_combat_work.gamestate.snap);
+    s_combat_work.gamestate = (struct combat_gamestate){
+        .flags = s_combat_work.gamestate.flags
+    };
     PERF_RETURN_VOID();
 }
 
 static void combat_destroy_gamestate(void)
 {
-    PERF_ENTER();
+    combat_release_gamestate();
     if(s_combat_work.gamestate.flags) {
         kh_destroy(id, s_combat_work.gamestate.flags);
         s_combat_work.gamestate.flags = NULL;
     }
-    if(s_combat_work.gamestate.positions) {
-        kh_destroy(pos, s_combat_work.gamestate.positions);
-        s_combat_work.gamestate.positions = NULL;
-    }
-    if(s_combat_work.gamestate.postree) {
-        G_Pos_DestroyBitmapGrid(s_combat_work.gamestate.postree);
-        s_combat_work.gamestate.postree = NULL;
-    }
-    if(s_combat_work.gamestate.transforms) {
-        kh_destroy(trans, s_combat_work.gamestate.transforms);
-        s_combat_work.gamestate.transforms = NULL;
-    }
-    if(s_combat_work.gamestate.sel_radiuses) {
-        kh_destroy(range, s_combat_work.gamestate.sel_radiuses);
-        s_combat_work.gamestate.sel_radiuses = NULL;
-    }
-    if(s_combat_work.gamestate.faction_ids) {
-        kh_destroy(id, s_combat_work.gamestate.faction_ids);
-        s_combat_work.gamestate.faction_ids = NULL;
-    }
-    if(s_combat_work.gamestate.diptable) {
-        PF_FREE(s_combat_work.gamestate.diptable);
-        s_combat_work.gamestate.diptable = NULL;
-    }
-    if(s_combat_work.gamestate.buildstate) {
-        kh_destroy(state, s_combat_work.gamestate.buildstate);
-        s_combat_work.gamestate.buildstate = NULL;
-    }
-    /* Aliases the persistent cache, which is destroyed separately */
-    s_combat_work.gamestate.aabbs = NULL;
-    if(s_combat_work.gamestate.fog_state) {
-        PF_FREE(s_combat_work.gamestate.fog_state);
-        s_combat_work.gamestate.fog_state = NULL;
-    }
-    s_fog_snap_ntiles = 0;
-    PERF_RETURN_VOID();
-}
-
-/* The copied tables are retained and refilled by the next tick's copy; only
- * the small per-tick resources are dropped here.
- */
-static void combat_release_gamestate(void)
-{
-    PERF_ENTER();
-    if(s_combat_work.gamestate.diptable) {
-        PF_FREE(s_combat_work.gamestate.diptable);
-        s_combat_work.gamestate.diptable = NULL;
-    }
-    if(s_combat_work.gamestate.buildstate) {
-        kh_destroy(state, s_combat_work.gamestate.buildstate);
-        s_combat_work.gamestate.buildstate = NULL;
-    }
-    PERF_RETURN_VOID();
 }
 
 static void combat_update_gamestate(void)

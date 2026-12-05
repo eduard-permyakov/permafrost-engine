@@ -113,6 +113,8 @@ static uint8_t          *s_vision_refcnts[MAX_FACTIONS];
 /* Cache all the entities that have been explored by the player, for faster queries */
 static khash_t(uid)     *s_explored_cache;
 static bool              s_enabled = true;
+/* Change counter of the fog state and the enabled flag */
+static uint64_t          s_fog_gen;
 
 /* Vision updates are batched: G_Fog_AddVision/RemoveVision enqueue a descriptor
  * and return immediately; the queue is drained once per frame (or on the first
@@ -190,6 +192,7 @@ static void update_tile(int faction_id, struct tile_desc td, int delta)
 {
     uint8_t old = s_vision_refcnts[faction_id][td_index(td)];
     uint8_t new = old + delta;
+    s_fog_gen++;
 
     if(new) {
         fog_set_state(s_fog_state + td_index(td), faction_id, STATE_VISIBLE);
@@ -551,6 +554,7 @@ static void fog_flush_pending(void)
     if(s_nupdates == 0)
         return;
     PERF_ENTER();
+    s_fog_gen++;
 
     for(size_t i = 0; i < s_nupdates; i++) {
         struct vis_update *u = &s_updates[i];
@@ -695,6 +699,7 @@ bool G_Fog_Init(const struct map *map)
     M_GetResolution(map, &res);
     const size_t ntiles = res.chunk_w * res.chunk_h * res.tile_w * res.tile_h;
 
+    s_fog_gen++;
     s_fog_state = PF_CALLOC(sizeof(s_fog_state[0]), ntiles);
     if(!s_fog_state)
         goto fail;
@@ -753,6 +758,7 @@ void G_Fog_Shutdown(void)
 
     kh_destroy(uid, s_explored_cache);
     PF_FREE(s_fog_state);
+    s_fog_gen++;
 
     for(int i = 0; i < MAX_FACTIONS; i++) {
         PF_FREE(s_vision_refcnts[i]);
@@ -1198,6 +1204,7 @@ bool G_Fog_LoadState(struct SDL_RWops *stream)
     /* Discard any updates enqueued before the load; the stream fully defines
      * the fog state and must not be overwritten by stale pending floods. */
     s_nupdates = 0;
+    s_fog_gen++;
 
     struct attr attr;
 
@@ -1222,6 +1229,7 @@ bool G_Fog_LoadState(struct SDL_RWops *stream)
 void G_Fog_ExploreMap(int faction_id)
 {
     struct map_resolution res = s_res;
+    s_fog_gen++;
 
     for(int chunk_c = 0; chunk_c < res.chunk_w; chunk_c++) {
     for(int chunk_r = 0; chunk_r < res.chunk_h; chunk_r++) {
@@ -1274,6 +1282,11 @@ uint32_t *G_Fog_CopyStateInto(uint32_t *dst, size_t *inout_ntiles)
     return dst;
 }
 
+uint64_t G_Fog_StateGen(void)
+{
+    return s_fog_gen;
+}
+
 bool G_Fog_ObjVisibleFrom(uint32_t *state, bool enabled, uint16_t fac_mask, const struct obb *obb)
 {
     if(!enabled)
@@ -1286,6 +1299,7 @@ bool G_Fog_ObjVisibleFrom(uint32_t *state, bool enabled, uint16_t fac_mask, cons
 void G_Fog_ClearVisionState(void)
 {
     s_nupdates = 0;
+    s_fog_gen++;
 
     const size_t ntiles = s_res.chunk_w * s_res.chunk_h * s_res.tile_w * s_res.tile_h;
     for(int i = 0; i < MAX_FACTIONS; i++) {
@@ -1310,11 +1324,13 @@ void G_Fog_ClearVisionState(void)
 void G_Fog_Enable(void)
 {
     s_enabled = true;
+    s_fog_gen++;
 }
 
 void G_Fog_Disable(void)
 {
     s_enabled = false;
+    s_fog_gen++;
 }
 
 bool G_Fog_Enabled(void)

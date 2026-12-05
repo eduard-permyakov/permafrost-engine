@@ -41,6 +41,7 @@
 #include "combat.h"
 #include "position.h"
 #include "fog_of_war.h"
+#include "snapshot.h"
 #include "public/game.h"
 #include "../move/public/movement.h"
 #include "../config.h"
@@ -74,8 +75,11 @@
             return false;               \
     }while(0)
 
+#define MOVE_SNAP_SECTIONS    (SNAP_SECTION(SNAP_TRANSFORMS) | SNAP_SECTION(SNAP_DIPLOMACY)      \
+                             | SNAP_SECTION(SNAP_FOG) | SNAP_SECTION(SNAP_FOOTPRINTS)          \
+                             | SNAP_SECTION(SNAP_DYING))
+
 KHASH_MAP_INIT_INT(aabb, struct aabb)
-KHASH_MAP_INIT_INT(footprint, struct cluster_footprint)
 
 /* A display segment: the unit is drawn sliding from where it stood at the
  * last consume to the step the tick computed, over the measured tick period.
@@ -117,6 +121,10 @@ static vec_entity_t            s_move_markers;
  * takes the older.
  */
 static struct move_world       s_worlds[2];
+/* What each world's transforms, diplomacy, fog, footprints and dying set are
+ * read from; the rest of a world is movement's own copy, which it writes to.
+ */
+static struct world_snapshot  *s_world_snaps[2];
 static int                     s_world_slot;
 /* How far into the record of added entities each world's aabbs have been taken */
 static uint64_t                s_aabb_cursors[2];
@@ -491,14 +499,10 @@ static const struct move_world *world_fill(void)
     s_world_slot ^= 1;
     struct move_world *world = &s_worlds[s_world_slot];
 
-    if(world->dying_set) {
-        kh_destroy(id, world->dying_set);
-        world->dying_set = NULL;
-    }
-    if(world->diptable) {
-        PF_FREE(world->diptable);
-        world->diptable = NULL;
-    }
+    G_Snapshot_Release(s_world_snaps[s_world_slot]);
+    struct world_snapshot *snap = G_Snapshot_Publish(MOVE_SNAP_SECTIONS);
+    s_world_snaps[s_world_slot] = snap;
+
     world->flags = G_FlagsCopyTableInto(world->flags);
     world->positions = G_Pos_CopyTableInto(world->positions);
     world->postree = G_Pos_CopyBitmapGridInto(world->postree);
@@ -506,23 +510,22 @@ static const struct move_world *world_fill(void)
         G_SelectionRadiusCopyTableInto(world->sel_radiuses);
     world->faction_ids =
         G_FactionIDCopyTableInto(world->faction_ids);
-    world->transforms =
-        Entity_CopyTransformsInto(world->transforms);
+    world->transforms = G_Snapshot_TransformTable(snap);
     world->aabbs = world_update_aabbs(world->aabbs, &s_aabb_cursors[s_world_slot]);
-    world->footprints =
-        G_Cluster_CopyFootprintsInto(world->footprints);
-    world->fog_enabled = G_Fog_Enabled();
-    world->fog_state =
-        G_Fog_CopyStateInto(world->fog_state, &world->fog_ntiles);
-    world->dying_set = G_Combat_GetDyingSetCopy();
-    world->diptable = G_CopyDiplomacyTable();
-    world->player_controllable = G_GetPlayerControlledFactions();
+    world->footprints = G_Snapshot_FootprintTable(snap);
+    world->fog_enabled = G_Snapshot_FogEnabled(snap);
+    world->fog_state = G_Snapshot_FogState(snap, &world->fog_ntiles);
+    world->dying_set = G_Snapshot_DyingSet(snap);
+    world->diptable = G_Snapshot_DiplomacyTable(snap);
+    world->player_controllable = G_Snapshot_PlayerFactions(snap);
 
     PERF_RETURN(world);
 }
 
-static void world_destroy(struct move_world *world)
+static void world_destroy(int slot)
 {
+    struct move_world *world = &s_worlds[slot];
+
     if(world->flags) {
         kh_destroy(id, world->flags);
         world->flags = NULL;
@@ -543,31 +546,18 @@ static void world_destroy(struct move_world *world)
         kh_destroy(id, world->faction_ids);
         world->faction_ids = NULL;
     }
-    if(world->transforms) {
-        kh_destroy(trans, world->transforms);
-        world->transforms = NULL;
-    }
     if(world->aabbs) {
         kh_destroy(aabb, world->aabbs);
         world->aabbs = NULL;
     }
-    if(world->footprints) {
-        kh_destroy(footprint, world->footprints);
-        world->footprints = NULL;
-    }
-    if(world->fog_state) {
-        PF_FREE(world->fog_state);
-        world->fog_state = NULL;
-    }
+    world->transforms = NULL;
+    world->footprints = NULL;
+    world->fog_state = NULL;
     world->fog_ntiles = 0;
-    if(world->dying_set) {
-        kh_destroy(id, world->dying_set);
-        world->dying_set = NULL;
-    }
-    if(world->diptable) {
-        PF_FREE(world->diptable);
-        world->diptable = NULL;
-    }
+    world->dying_set = NULL;
+    world->diptable = NULL;
+    G_Snapshot_Release(s_world_snaps[slot]);
+    s_world_snaps[slot] = NULL;
 }
 
 static int seg_idx_get(uint32_t uid)
@@ -1098,8 +1088,8 @@ bool G_Move_Init(const struct map *map)
         E_Global_Unregister(SDL_MOUSEBUTTONDOWN, on_mousedown);
         E_Global_Unregister(SDL_MOUSEBUTTONUP, on_mouseup);
         E_Global_Unregister(SDL_MOUSEMOTION, on_mousemotion);
-        world_destroy(&s_worlds[0]);
-        world_destroy(&s_worlds[1]);
+        world_destroy(0);
+        world_destroy(1);
         vec_seg_destroy(&s_interp);
         vec_seg_destroy(&s_interp_next);
         vec_entity_destroy(&s_move_markers);
@@ -1131,8 +1121,8 @@ void G_Move_Shutdown(void)
     vec_entity_destroy(&s_move_markers);
 
     Move_Shutdown();
-    world_destroy(&s_worlds[0]);
-    world_destroy(&s_worlds[1]);
+    world_destroy(0);
+    world_destroy(1);
     vec_seg_destroy(&s_interp);
     vec_seg_destroy(&s_interp_next);
     PF_FREE(s_seg_slot);

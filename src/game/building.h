@@ -52,7 +52,8 @@ void G_Building_UpdateBounds(uint32_t uid);
 void G_Building_UpdateFactionID(uint32_t uid, int oldfac, int newfac);
 bool G_Building_NeedsRepair(uint32_t uid);
 
-void *G_Building_CopyState(void);
+void *G_Building_CopyStateInto(void *dst);
+void  G_Building_FreeStateCopy(void *state);
 bool  G_Building_IsFoundedFrom(void *state, uint32_t uid);
 bool  G_Building_IsCompletedFrom(void *state, uint32_t uid);
 

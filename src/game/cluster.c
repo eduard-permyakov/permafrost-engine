@@ -127,6 +127,8 @@ static khash_t(member)  *s_pending_of;
 /* The cluster type of every building that can join one */
 static khash_t(type)    *s_types;
 static int               s_next_id = 1;
+/* Change counter of the clusters and their members, which make the footprints */
+static uint64_t          s_footprints_gen;
 static char              s_icon_path[512] = {0};
 /* The building being placed and the cluster it would join, shown over it */
 static uint32_t          s_preview_uid = NULL_UID;
@@ -239,6 +241,7 @@ static int create_cluster(uint32_t anchor, const struct cluster_type *type)
     khiter_t k = kh_put(cluster, s_clusters, id, &status);
     if(status == -1)
         return 0;
+    s_footprints_gen++;
 
     struct cluster *cl = &kh_value(s_clusters, k);
     cl->faction = G_GetFactionID(anchor);
@@ -315,6 +318,7 @@ static void settle_anchor(int id, uint32_t left)
         vec_entity_destroy(&cl->members);
         vec_entity_destroy(&cl->pending);
         kh_del(cluster, s_clusters, kh_get(cluster, s_clusters, id));
+        s_footprints_gen++;
         return;
     }
     if(cl->anchor != left)
@@ -381,6 +385,7 @@ static void join(uint32_t uid)
         cl->anchor = uid;
     }
     vec_entity_push(&cl->members, uid);
+    s_footprints_gen++;
 
     int status;
     khiter_t k = kh_put(member, s_member_of, uid, &status);
@@ -415,6 +420,7 @@ static void leave(uint32_t uid, bool died)
         return;
 
     remove_from(&cl->members, uid);
+    s_footprints_gen++;
     if(G_FlagsGet(uid) & ENTITY_FLAG_STORAGE_SITE) {
         G_StorageSite_PoolLeave(uid, id, died);
     }
@@ -591,6 +597,7 @@ static void draw_preview(struct nk_context *ctx)
 
 bool G_Cluster_Init(void)
 {
+    s_footprints_gen++;
     if(!(s_clusters = kh_init(cluster)))
         goto fail_clusters;
     if(!(s_member_of = kh_init(member)))
@@ -636,6 +643,7 @@ void G_Cluster_Shutdown(void)
     s_pending_of = NULL;
     s_member_of = NULL;
     s_clusters = NULL;
+    s_footprints_gen++;
 }
 
 void G_Cluster_RemoveEntity(uint32_t uid)
@@ -776,6 +784,11 @@ uint32_t G_Cluster_FootprintAnchor(uint32_t uid)
 {
     uint32_t anchor = G_Cluster_Anchor(G_Cluster_Of(uid));
     return (anchor == NULL_UID) ? uid : anchor;
+}
+
+uint64_t G_Cluster_FootprintsGen(void)
+{
+    return s_footprints_gen;
 }
 
 khash_t(footprint) *G_Cluster_CopyFootprintsInto(khash_t(footprint) *dst)
@@ -1073,6 +1086,7 @@ bool G_Cluster_LoadState(struct SDL_RWops *stream)
         int status;
         khiter_t k = kh_put(cluster, s_clusters, id, &status);
         CHK_TRUE_RET(status != -1);
+        s_footprints_gen++;
         struct cluster *cl = &kh_value(s_clusters, k);
         vec_entity_init(&cl->members);
         vec_entity_init(&cl->pending);
@@ -1099,6 +1113,7 @@ bool G_Cluster_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(attr.type == TYPE_INT);
             uint32_t member = attr.val.as_int;
             vec_entity_push(&cl->members, member);
+            s_footprints_gen++;
 
             khiter_t km = kh_put(member, s_member_of, member, &status);
             CHK_TRUE_RET(status != -1);

@@ -84,6 +84,8 @@ void G_Fog_ClearVisionState(void);
 
 uint32_t *G_Fog_CopyState(void);
 uint32_t *G_Fog_CopyStateInto(uint32_t *dst, size_t *inout_ntiles);
+/* Change counter of the fog state and the enabled flag, moved by every write to them */
+uint64_t  G_Fog_StateGen(void);
 
 #endif
 

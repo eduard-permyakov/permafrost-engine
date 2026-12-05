@@ -489,6 +489,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
         [MEM_SUB_GAME_ROADS]        = "roads",
         [MEM_SUB_GAME_SCRIPT_VIEW]  = "script_view",
         [MEM_SUB_GAME_SELECTION]    = "selection",
+        [MEM_SUB_GAME_SNAPSHOT]     = "snapshot",
         [MEM_SUB_GAME_STORAGE_SITE] = "storage_site",
     };
     static const char *lib_subs[] = {

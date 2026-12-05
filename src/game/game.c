@@ -64,6 +64,7 @@
 #include "posts.h"
 #include "chain.h"
 #include "duty.h"
+#include "snapshot.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
 #include "../anim/public/anim.h"
@@ -151,6 +152,10 @@ static struct cull_result *s_cull_results;
 static size_t              s_cull_cap;
 /* Per-frame stage times (us): fog, anim, cull, drawlist, map+ents, healthbars, minimap */
 static uint32_t         s_stage_us[7];
+/* Change counters of the flags, faction and selection radius tables */
+static uint64_t         s_flags_gen;
+static uint64_t         s_faction_gen;
+static uint64_t         s_radius_gen;
 
 static inline uint32_t stage_us(uint64_t since)
 {
@@ -2479,11 +2484,15 @@ void G_ClearState(void)
     kh_clear(id, s_gs.ent_flag_map);
     kh_clear(range, s_gs.ent_visrange_map);
     kh_clear(range, s_gs.selection_radiuses);
+    s_faction_gen++;
+    s_flags_gen++;
+    s_radius_gen++;
     vec_entity_reset(&s_gs.visible);
     vec_drawcand_reset(&s_gs.draw_cands);
     vec_obb_reset(&s_gs.visible_obbs);
 
     g_clear_map_state();
+    G_Snapshot_Reset();
     M_MinimapClearBorderClr();
 
     g_reset_camera(s_gs.active_cam);
@@ -2797,6 +2806,7 @@ void G_Shutdown(void)
     E_Global_Unregister(EVENT_UPDATE_UI, on_update_ui);
     G_ClearState();
     G_ScriptView_Shutdown();
+    G_Snapshot_Shutdown();
     PF_FREE(s_cull_results);
     s_cull_cap = 0;
 
@@ -3284,6 +3294,7 @@ void G_FlagsSet(uint32_t uid, uint32_t flags)
         assert(status != -1);
     }
     kh_value(s_gs.ent_flag_map, k) = flags;
+    s_flags_gen++;
     G_Automation_NoteChange(uid);
 }
 
@@ -3311,6 +3322,11 @@ khash_t(id) *G_FlagsCopyTableInto(khash_t(id) *dst)
     return kh_copy_into_id(s_gs.ent_flag_map, dst);
 }
 
+uint64_t G_FlagsGen(void)
+{
+    return s_flags_gen;
+}
+
 bool G_AddEntity(uint32_t uid, uint32_t flags, vec3_t pos)
 {
     ASSERT_IN_MAIN_THREAD();
@@ -3328,6 +3344,7 @@ bool G_AddEntity(uint32_t uid, uint32_t flags, vec3_t pos)
     if(ret == -1 || ret == 0)
         return false;
     kh_value(s_gs.ent_faction_map, k) = 0;
+    s_faction_gen++;
 
     k = kh_put(range, s_gs.ent_visrange_map, uid, &ret);
     if(ret == -1 || ret == 0)
@@ -3338,6 +3355,7 @@ bool G_AddEntity(uint32_t uid, uint32_t flags, vec3_t pos)
     if(ret == -1 || ret == 0)
         return false;
     kh_value(s_gs.selection_radiuses, k) = 0.0f;
+    s_radius_gen++;
 
     G_FlagsSet(uid, flags);
     G_Pos_Set(uid, pos);
@@ -3464,6 +3482,7 @@ bool G_RemoveEntity(uint32_t uid)
     k = kh_get(id, s_gs.ent_faction_map, uid);
     assert(k != kh_end(s_gs.ent_faction_map));
     kh_del(id, s_gs.ent_faction_map, k);
+    s_faction_gen++;
 
     k = kh_get(range, s_gs.ent_visrange_map, uid);
     assert(k != kh_end(s_gs.ent_visrange_map));
@@ -3472,6 +3491,7 @@ bool G_RemoveEntity(uint32_t uid)
     k = kh_get(range, s_gs.selection_radiuses, uid);
     assert(k != kh_end(s_gs.selection_radiuses));
     kh_del(range, s_gs.selection_radiuses, k);
+    s_radius_gen++;
 
     G_Sel_MarkHoveredDirty();
     return true;
@@ -3720,6 +3740,7 @@ void G_SetFactionID(uint32_t uid, int faction_id)
     khiter_t k = kh_get(id, s_gs.ent_faction_map, uid);
     assert(k != kh_end(s_gs.ent_faction_map));
     kh_value(s_gs.ent_faction_map, k) = faction_id;
+    s_faction_gen++;
 
     G_Pos_SyncRefs(uid);
     vec2_t xz_pos = G_Pos_GetXZ(uid);
@@ -3754,6 +3775,11 @@ khash_t(id) *G_FactionIDCopyTable(void)
 khash_t(id) *G_FactionIDCopyTableInto(khash_t(id) *dst)
 {
     return kh_copy_into_id(s_gs.ent_faction_map, dst);
+}
+
+uint64_t G_FactionIDGen(void)
+{
+    return s_faction_gen;
 }
 
 int G_GetFactionIDFrom(khash_t(id) *table, uint32_t uid)
@@ -3838,6 +3864,7 @@ void G_SetSelectionRadius(uint32_t uid, float range)
     Move_UpdateSelectionRadius(uid, range);
     G_Resource_UpdateSelectionRadius(uid, range);
     kh_value(s_gs.selection_radiuses, k) = range;
+    s_radius_gen++;
 }
 
 float G_GetSelectionRadius(uint32_t uid)
@@ -3855,6 +3882,11 @@ khash_t(range) *G_SelectionRadiusCopyTable(void)
 khash_t(range) *G_SelectionRadiusCopyTableInto(khash_t(range) *dst)
 {
     return kh_copy_into_range(s_gs.selection_radiuses, dst);
+}
+
+uint64_t G_SelectionRadiusGen(void)
+{
+    return s_radius_gen;
 }
 
 float G_GetSelectionRadiusFrom(khash_t(range) *table, uint32_t uid)
@@ -3893,13 +3925,9 @@ bool G_GetDiplomacyState(int fac_id_a, int fac_id_b, enum diplomacy_state *out)
     return true;
 }
 
-enum diplomacy_state (*G_CopyDiplomacyTable(void))[MAX_FACTIONS]
+void G_CopyDiplomacyTableInto(enum diplomacy_state (*dst)[MAX_FACTIONS])
 {
-    void *ret = PF_MALLOC(sizeof(s_gs.diplomacy_table));
-    if(!ret)
-        return NULL;
-    memcpy(ret, s_gs.diplomacy_table, sizeof(s_gs.diplomacy_table));
-    return ret;
+    memcpy(dst, s_gs.diplomacy_table, sizeof(s_gs.diplomacy_table));
 }
 
 bool G_GetDiplomacyStateFrom(enum diplomacy_state (*table)[MAX_FACTIONS],

@@ -117,6 +117,8 @@ static mp_strbuff_t      s_stringpool;
 static kh_ents_t        *s_tag_ent_map;
 static kh_tags_t        *s_ent_tag_map;
 static kh_trans_t       *s_ent_trans_map;
+/* Change counter of the transforms, moved by every write to them */
+static uint64_t          s_trans_gen;
 static kh_icons_t       *s_ent_icons_map;
 /* Lazily-built model matrices, invalidated by removing the entry whenever the
  * position, rotation or scale changes; culling and both draw lists rebuilt
@@ -788,6 +790,7 @@ void Entity_ClearState(void)
     kh_clear(matrix, s_ent_matrix_cache);
     kh_clear(icons, s_ent_icons_map);
     kh_clear(trans, s_ent_trans_map);
+    s_trans_gen++;
     kh_clear(tags, s_ent_tag_map);
     kh_clear(ents, s_tag_ent_map);
     si_clear(&s_stringpool, s_stridx);
@@ -809,6 +812,7 @@ void Entity_SetRotInterpolated(uint32_t uid, quat_t rot)
     if(k == kh_end(s_ent_trans_map))
         return;
     kh_value(s_ent_trans_map, k).rotation = rot;
+    s_trans_gen++;
 
     khiter_t m = kh_get(matrix, s_ent_matrix_cache, uid);
     if(m != kh_end(s_ent_matrix_cache)) {
@@ -825,6 +829,7 @@ void Entity_SetRot(uint32_t uid, quat_t rot)
         assert(status != -1);
     }
     kh_value(s_ent_trans_map, k).rotation = rot;
+    s_trans_gen++;
     Entity_DirtyModelMatrix(uid);
     G_UpdateBounds(uid);
 }
@@ -845,6 +850,7 @@ void Entity_SetScale(uint32_t uid, vec3_t scale)
         assert(status != -1);
     }
     kh_value(s_ent_trans_map, k).scale = scale;
+    s_trans_gen++;
     Entity_DirtyModelMatrix(uid);
     G_UpdateBounds(uid);
     G_UpdateReach(uid);
@@ -907,6 +913,7 @@ void Entity_Remove(uint32_t uid)
     khiter_t k = kh_get(trans, s_ent_trans_map, uid);
     if(k != kh_end(s_ent_trans_map)) {
         kh_del(trans, s_ent_trans_map, k);
+        s_trans_gen++;
     }
 
     Entity_ClearTags(uid);
@@ -924,6 +931,11 @@ khash_t(trans) *Entity_CopyTransforms(void)
 khash_t(trans) *Entity_CopyTransformsInto(khash_t(trans) *dst)
 {
     return kh_copy_into_trans(s_ent_trans_map, dst);
+}
+
+uint64_t Entity_TransformsGen(void)
+{
+    return s_trans_gen;
 }
 
 quat_t Entity_GetRotFrom(khash_t(trans) *table, uint32_t uid)
