@@ -1930,7 +1930,10 @@ static void s_start_dispatch_task(void)
     PyObject *globals = PyDict_New();
     if(!globals)
         return;
-    PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins());
+    /* The module, not its dictionary: a loaded session brings its own, and
+     * the one this task reads would be emptied when let go
+     */
+    PyDict_SetItemString(globals, "__builtins__", PyImport_AddModule("__builtin__"));
     PyObject *ret = PyRun_String(src, Py_file_input, globals, globals);
     if(!ret) {
         PyErr_Print();
