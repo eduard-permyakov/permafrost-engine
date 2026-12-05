@@ -173,6 +173,9 @@ static struct field      s_fields[MAX_FACTIONS][NUM_LAYERS];
 /* Per faction, the land its hubs and the hubs it is building hold, which no
  * other hub may be raised on and its other buildings must stand on */
 static struct field      s_claims[MAX_FACTIONS];
+/* The claims of every faction together, which a hub being placed is weighed
+ * against */
+static struct field      s_all_claims;
 /* Whether buildings may only be placed as the claims allow */
 static bool              s_rules;
 static float             s_preview_reach;
@@ -554,9 +557,10 @@ static void field_reset(struct field *f, size_t ncells)
     }
 }
 
-/* Floods the faction's ground from its hubs, with 'pending' those it is still
- * building too; false when it has none */
-static bool flood_ground(int fac, struct field *f, float *reach, const int *clusters, size_t nclusters,
+/* Floods the ground from the hubs of every faction at once, with 'pending'
+ * those still being built too, so that realms press against one another as a
+ * realm's own districts do; false when there is no hub */
+static bool flood_ground(struct field *f, float *reach, const int *clusters, size_t nclusters,
                          bool pending)
 {
     const size_t ncells = s_rows * s_cols;
@@ -566,7 +570,8 @@ static bool flood_ground(int fac, struct field *f, float *reach, const int *clus
     struct seeding sd;
 
     for(int i = 0; i < nclusters; i++) {
-        if(G_Cluster_Faction(clusters[i]) != fac)
+        int fac = G_Cluster_Faction(clusters[i]);
+        if(fac < 0 || fac >= MAX_FACTIONS)
             continue;
         if(strcmp(G_Cluster_Type(clusters[i]), HUB_TYPE))
             continue;
@@ -596,21 +601,53 @@ static bool flood_ground(int fac, struct field *f, float *reach, const int *clus
     return any;
 }
 
-/* The water before the faction's docks belongs to the districts they stand in,
- * as far out as those districts reach on land */
-static bool flood_water(int fac, struct field *f, float *reach, const int *clusters, size_t nclusters)
+/* The part of a field of every faction's districts that is the faction's;
+ * false when none of it is */
+static bool field_take(struct field *f, const struct field *all, int fac)
 {
     const size_t ncells = s_rows * s_cols;
-    const struct field *ground = &s_fields[fac][LAYER_GROUND];
-    if(!ground->owner)
-        return false;
+    bool any = false;
+    int last = 0, last_fac = -1;
+
+    for(int k = 0; k < ncells; k++) {
+        int cluster = all->owner[k];
+        if(!cluster)
+            continue;
+        if(cluster != last) {
+            last = cluster;
+            last_fac = G_Cluster_Faction(cluster);
+        }
+        if(last_fac != fac)
+            continue;
+        if(!any) {
+            if(!field_alloc(f))
+                return false;
+            field_reset(f, ncells);
+            any = true;
+        }
+        f->owner[k] = cluster;
+        f->cost[k] = all->cost[k];
+        f->norm[k] = all->norm[k];
+    }
+    return any;
+}
+
+/* The water before the docks belongs to the districts they stand in, as far
+ * out as those districts reach on land, the docks of every faction at once */
+static bool flood_water(struct field *f, float *reach, const int *clusters, size_t nclusters)
+{
+    const size_t ncells = s_rows * s_cols;
     pq_cell_t pq;
     pq_cell_init(&pq);
     bool any = false;
     struct seeding sd;
 
     for(int i = 0; i < nclusters; i++) {
-        if(G_Cluster_Faction(clusters[i]) != fac)
+        int fac = G_Cluster_Faction(clusters[i]);
+        if(fac < 0 || fac >= MAX_FACTIONS)
+            continue;
+        const struct field *ground = &s_fields[fac][LAYER_GROUND];
+        if(!ground->owner)
             continue;
         uint32_t members[64];
         size_t nmembers = G_Cluster_Members(clusters[i], 64, members);
@@ -648,17 +685,29 @@ static void recompute(void)
     int clusters[MAX_SEED_CLUSTERS];
     size_t nclusters = G_Cluster_GetAllWithPending(MAX_SEED_CLUSTERS, clusters);
 
+    struct field all = {0};
+    bool any = flood_ground(&all, reach, clusters, nclusters, false);
     for(int fac = 0; fac < MAX_FACTIONS; fac++) {
-        if(!flood_ground(fac, &s_fields[fac][LAYER_GROUND], reach, clusters, nclusters, false)) {
+        if(!any || !field_take(&s_fields[fac][LAYER_GROUND], &all, fac)) {
             field_free(&s_fields[fac][LAYER_GROUND]);
         }
-        if(!flood_ground(fac, &s_claims[fac], reach, clusters, nclusters, true)) {
+    }
+    any = flood_ground(&s_all_claims, reach, clusters, nclusters, true);
+    if(!any) {
+        field_free(&s_all_claims);
+    }
+    for(int fac = 0; fac < MAX_FACTIONS; fac++) {
+        if(!any || !field_take(&s_claims[fac], &s_all_claims, fac)) {
             field_free(&s_claims[fac]);
         }
-        if(!flood_water(fac, &s_fields[fac][LAYER_WATER], reach, clusters, nclusters)) {
+    }
+    any = flood_water(&all, reach, clusters, nclusters);
+    for(int fac = 0; fac < MAX_FACTIONS; fac++) {
+        if(!any || !field_take(&s_fields[fac][LAYER_WATER], &all, fac)) {
             field_free(&s_fields[fac][LAYER_WATER]);
         }
     }
+    field_free(&all);
     PF_FREE(reach);
     recolour();
     s_dirty = false;
@@ -703,7 +752,7 @@ static void preview_flood(void)
     }
 
     /* The cells it would take: those it reaches before the land's hubs do */
-    struct field *f = &s_claims[s_preview_faction];
+    struct field *f = &s_all_claims;
     int idx = r * s_cols + c;
     cost[idx] = 0.0f;
     norm[idx] = 0.0f;
@@ -1392,6 +1441,7 @@ void G_District_Shutdown(void)
         }
         field_free(&s_claims[fac]);
     }
+    field_free(&s_all_claims);
     PF_FREE(s_passable[LAYER_GROUND]);
     PF_FREE(s_passable[LAYER_WATER]);
     PF_FREE(s_road);
