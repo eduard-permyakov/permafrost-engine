@@ -156,6 +156,14 @@ static void wait_serving(struct st_side *self, int *flag, uint64_t spin_ticks)
 
         struct st_call *call = LF_XCHG(&self->inbox, NULL, LF_ACQ);
         if(call) {
+            /* A view lasts until the frame's first call writes past it, and
+             * the calls come too close for a slice to fall between them: the
+             * first of them waits for one slice, or no view task that reads
+             * only a fresh view would ever run.
+             */
+            if(self == &s_script && !flag && !call->query && G_ScriptView_Fresh()) {
+                S_View_RunSlice();
+            }
             run_call(self, call, !flag);
             spin_end = SDL_GetPerformanceCounter() + spin_ticks;
             continue;
