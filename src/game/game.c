@@ -112,6 +112,8 @@
 #define MAX_VIS_RANGE       150.0f
 #define UNIT_ICON_SIZE      21
 #define MAX_ADDED_KEPT      (8192)
+/* Uids up to this many have their flags, factions and presence kept by uid as well */
+#define MAX_FLAGS_BY_UID    (1u << 24)
 #define MINIMAP_REFRESH_FRAMES (3)
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
@@ -156,6 +158,17 @@ static uint32_t         s_stage_us[7];
 static uint64_t         s_flags_gen;
 static uint64_t         s_faction_gen;
 static uint64_t         s_radius_gen;
+/* The flags and factions again, by uid, for the many that read them: one look
+ * in place of a probe */
+static uint32_t        *s_flags_by_uid;
+static size_t           s_flags_by_uid_cap;
+static int             *s_faction_by_uid;
+static size_t           s_faction_by_uid_cap;
+/* Whether each uid is of an entity in the game now, kept as the set of them is */
+static uint8_t         *s_active_by_uid;
+static size_t           s_active_by_uid_cap;
+/* Set when there was no room for them, from when the tables are read for every uid */
+static bool             s_by_uid_off;
 
 static inline uint32_t stage_us(uint64_t since)
 {
@@ -198,6 +211,55 @@ static vec2_t g_default_minimap_pos(void)
         (size + 2*MINIMAP_BORDER_WIDTH) / cos(M_PI/4.0f)/2 + PAD,
         res.as_vec2.y - (size + 2*MINIMAP_BORDER_WIDTH) / cos(M_PI/4.0f)/2 - PAD,
     };
+}
+
+static void by_uid_free(void)
+{
+    PF_FREE(s_flags_by_uid);
+    s_flags_by_uid = NULL;
+    s_flags_by_uid_cap = 0;
+    PF_FREE(s_faction_by_uid);
+    s_faction_by_uid = NULL;
+    s_faction_by_uid_cap = 0;
+    PF_FREE(s_active_by_uid);
+    s_active_by_uid = NULL;
+    s_active_by_uid_cap = 0;
+}
+
+/* Makes room for the uid in an array kept by uid, of entries of 'size' bytes, the new room clear */
+static bool by_uid_reserve(void **inout_arr, size_t *inout_cap, size_t size, uint32_t uid)
+{
+    if(uid < *inout_cap)
+        return true;
+    if(uid >= MAX_FLAGS_BY_UID || s_by_uid_off)
+        return false;
+    size_t cap = MAX(MAX((size_t)uid + 1, *inout_cap * 2), 4096);
+    cap = MIN(cap, MAX_FLAGS_BY_UID);
+    char *arr = PF_REALLOC(*inout_arr, cap * size);
+    /* An entry left out could not be told from one never set */
+    if(!arr) {
+        by_uid_free();
+        s_by_uid_off = true;
+        return false;
+    }
+    memset(arr + *inout_cap * size, 0, (cap - *inout_cap) * size);
+    *inout_arr = arr;
+    *inout_cap = cap;
+    return true;
+}
+
+static void faction_by_uid_set(uint32_t uid, int faction_id)
+{
+    if(by_uid_reserve((void**)&s_faction_by_uid, &s_faction_by_uid_cap, sizeof(int), uid)) {
+        s_faction_by_uid[uid] = faction_id;
+    }
+}
+
+static void active_by_uid_set(uint32_t uid, bool active)
+{
+    if(by_uid_reserve((void**)&s_active_by_uid, &s_active_by_uid_cap, sizeof(uint8_t), uid)) {
+        s_active_by_uid[uid] = active;
+    }
 }
 
 static void g_reset_camera(struct camera *cam)
@@ -2473,6 +2535,9 @@ void G_ClearState(void)
     });
 
     kh_clear(entity, s_gs.active);
+    if(s_active_by_uid) {
+        memset(s_active_by_uid, 0, s_active_by_uid_cap);
+    }
     s_minimap.valid = false;
     s_minimap.nunits = 0;
     s_gs.added_base += vec_size(&s_gs.added);
@@ -2482,6 +2547,12 @@ void G_ClearState(void)
     kh_clear(id, s_gs.gpu_id_ent_map);
     kh_clear(id, s_gs.ent_faction_map);
     kh_clear(id, s_gs.ent_flag_map);
+    if(s_flags_by_uid) {
+        memset(s_flags_by_uid, 0, s_flags_by_uid_cap * sizeof(uint32_t));
+    }
+    if(s_faction_by_uid) {
+        memset(s_faction_by_uid, 0, s_faction_by_uid_cap * sizeof(int));
+    }
     kh_clear(range, s_gs.ent_visrange_map);
     kh_clear(range, s_gs.selection_radiuses);
     s_faction_gen++;
@@ -2828,6 +2899,8 @@ void G_Shutdown(void)
     kh_destroy(id, s_gs.gpu_id_ent_map);
     kh_destroy(id, s_gs.ent_faction_map);
     kh_destroy(id, s_gs.ent_flag_map);
+    by_uid_free();
+    s_by_uid_off = false;
     kh_destroy(range, s_gs.ent_visrange_map);
     kh_destroy(range, s_gs.selection_radiuses);
     vec_drawcand_destroy(&s_gs.draw_cands);
@@ -3294,12 +3367,20 @@ void G_FlagsSet(uint32_t uid, uint32_t flags)
         assert(status != -1);
     }
     kh_value(s_gs.ent_flag_map, k) = flags;
+    if(by_uid_reserve((void**)&s_flags_by_uid, &s_flags_by_uid_cap, sizeof(uint32_t), uid)) {
+        s_flags_by_uid[uid] = flags;
+    }
     s_flags_gen++;
     G_Automation_NoteChange(uid);
 }
 
 uint32_t G_FlagsGet(uint32_t uid)
 {
+    /* Every uid below the room kept has had its flags set, or is not asked after */
+    if(uid < s_flags_by_uid_cap) {
+        assert(kh_get(id, s_gs.ent_flag_map, uid) != kh_end(s_gs.ent_flag_map));
+        return s_flags_by_uid[uid];
+    }
     khiter_t k = kh_get(id, s_gs.ent_flag_map, uid);
     assert(k != kh_end(s_gs.ent_flag_map));
     return kh_value(s_gs.ent_flag_map, k);
@@ -3338,12 +3419,14 @@ bool G_AddEntity(uint32_t uid, uint32_t flags, vec3_t pos)
     k = kh_put(entity, s_gs.active, uid, &ret);
     if(ret == -1 || ret == 0)
         return false;
+    active_by_uid_set(uid, true);
     g_note_added(uid);
 
     k = kh_put(id, s_gs.ent_faction_map, uid, &ret);
     if(ret == -1 || ret == 0)
         return false;
     kh_value(s_gs.ent_faction_map, k) = 0;
+    faction_by_uid_set(uid, 0);
     s_faction_gen++;
 
     k = kh_put(range, s_gs.ent_visrange_map, uid, &ret);
@@ -3434,6 +3517,7 @@ bool G_RemoveEntity(uint32_t uid)
     if(k == kh_end(s_gs.active))
         return false;
     kh_del(entity, s_gs.active, k);
+    active_by_uid_set(uid, false);
 
     uint32_t flags = G_FlagsGet(uid);
     if(flags & ENTITY_FLAG_MOVABLE)
@@ -3740,6 +3824,7 @@ void G_SetFactionID(uint32_t uid, int faction_id)
     khiter_t k = kh_get(id, s_gs.ent_faction_map, uid);
     assert(k != kh_end(s_gs.ent_faction_map));
     kh_value(s_gs.ent_faction_map, k) = faction_id;
+    faction_by_uid_set(uid, faction_id);
     s_faction_gen++;
 
     G_Pos_SyncRefs(uid);
@@ -3762,6 +3847,11 @@ void G_SetFactionID(uint32_t uid, int faction_id)
 
 int G_GetFactionID(uint32_t uid)
 {
+    /* As for the flags; a removed entity's is not asked after */
+    if(uid < s_faction_by_uid_cap) {
+        assert(kh_get(id, s_gs.ent_faction_map, uid) != kh_end(s_gs.ent_faction_map));
+        return s_faction_by_uid[uid];
+    }
     khiter_t k = kh_get(id, s_gs.ent_faction_map, uid);
     assert(k != kh_end(s_gs.ent_faction_map));
     return kh_value(s_gs.ent_faction_map, k);
@@ -4239,6 +4329,8 @@ void G_Zombiefy(uint32_t uid, bool invis)
 
 bool G_EntityExists(uint32_t uid)
 {
+    if(uid < s_active_by_uid_cap)
+        return s_active_by_uid[uid];
     khiter_t k = kh_get(entity, s_gs.active, uid);
     return (k != kh_end(s_gs.active));
 }

@@ -84,6 +84,8 @@ KHASH_MAP_INIT_INT(reach, struct reach_entry)
  */
 #define NREACH_BANDS     (6)
 #define MAX_SEARCH_ENTS  (8192)
+/* Uids up to this many have their positions kept by uid as well */
+#define MAX_POS_BY_UID   (1u << 24)
 #define MAX(a, b)        ((a) > (b) ? (a) : (b))
 #define MIN(a, b)        ((a) < (b) ? (a) : (b))
 #define ARR_SIZE(a)      (sizeof(a)/sizeof(a[0]))
@@ -124,6 +126,11 @@ static size_t          s_query_all_cap;
 static bool            s_query_all_busy;
 /* Change counter of the position table and grid */
 static uint64_t        s_pos_gen;
+/* The positions again, by uid, for the many that read them: one look in place of a probe */
+static vec3_t         *s_pos_by_uid;
+static size_t          s_pos_by_uid_cap;
+/* Set when there was no room for them, from when the table is read for every uid */
+static bool            s_pos_by_uid_off;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -226,6 +233,29 @@ static uint32_t *rect_all(bg_ent_t *tree, vec2_t xz_min, vec2_t xz_max,
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
+static void pos_by_uid_set(uint32_t uid, vec3_t pos)
+{
+    if(uid >= s_pos_by_uid_cap) {
+        if(uid >= MAX_POS_BY_UID || s_pos_by_uid_off)
+            return;
+        size_t cap = MAX(MAX((size_t)uid + 1, s_pos_by_uid_cap * 2), (size_t)4096);
+        cap = MIN(cap, (size_t)MAX_POS_BY_UID);
+        vec3_t *arr = PF_REALLOC(s_pos_by_uid, cap * sizeof(vec3_t));
+        /* An entry left out could not be told from one never set */
+        if(!arr) {
+            PF_FREE(s_pos_by_uid);
+            s_pos_by_uid = NULL;
+            s_pos_by_uid_cap = 0;
+            s_pos_by_uid_off = true;
+            return;
+        }
+        memset(arr + s_pos_by_uid_cap, 0, (cap - s_pos_by_uid_cap) * sizeof(vec3_t));
+        s_pos_by_uid = arr;
+        s_pos_by_uid_cap = cap;
+    }
+    s_pos_by_uid[uid] = pos;
+}
+
 static bool pos_set(uint32_t uid, vec3_t pos)
 {
     ASSERT_IN_MAIN_THREAD();
@@ -249,6 +279,7 @@ static bool pos_set(uint32_t uid, vec3_t pos)
         if(!bg_ent_update(&s_postree, old_pos.x, old_pos.z, pos.x, pos.z, uid))
             return false;
         kh_val(s_postable, k) = pos;
+        pos_by_uid_set(uid, pos);
         Entity_DirtyModelMatrix(uid);
 
         float fdx = pos.x - old_pos.x, fdz = pos.z - old_pos.z;
@@ -272,6 +303,7 @@ static bool pos_set(uint32_t uid, vec3_t pos)
         }
         k = kh_get(pos, s_postable, uid);
         kh_val(s_postable, k) = pos;
+        pos_by_uid_set(uid, pos);
         Entity_DirtyModelMatrix(uid);
 
         G_Combat_AddRef(faction_id, (vec2_t){pos.x, pos.z});
@@ -330,6 +362,7 @@ bool G_Pos_SetInterpolated(uint32_t uid, vec3_t pos, quat_t rot, bool drawn)
     if(!bg_ent_update(&s_postree, old_pos.x, old_pos.z, pos.x, pos.z, uid))
         return false;
     kh_val(s_postable, k) = pos;
+    pos_by_uid_set(uid, pos);
 
     float fdx = pos.x - old_pos.x, fdz = pos.z - old_pos.z;
     if(drawn && (fdx != 0.0f || fdz != 0.0f)) {
@@ -422,6 +455,11 @@ bool G_Pos_Set(uint32_t uid, vec3_t pos)
 
 vec3_t G_Pos_Get(uint32_t uid)
 {
+    /* Every uid below the room kept has been positioned, or is not asked after */
+    if(uid < s_pos_by_uid_cap) {
+        assert(kh_get(pos, s_postable, uid) != kh_end(s_postable));
+        return s_pos_by_uid[uid];
+    }
     khiter_t k = kh_get(pos, s_postable, uid);
     assert(k != kh_end(s_postable));
     return kh_val(s_postable, k);
@@ -429,6 +467,10 @@ vec3_t G_Pos_Get(uint32_t uid)
 
 vec2_t G_Pos_GetXZ(uint32_t uid)
 {
+    if(uid < s_pos_by_uid_cap) {
+        assert(kh_get(pos, s_postable, uid) != kh_end(s_postable));
+        return (vec2_t){s_pos_by_uid[uid].x, s_pos_by_uid[uid].z};
+    }
     khiter_t k = kh_get(pos, s_postable, uid);
     assert(k != kh_end(s_postable));
     vec3_t pos = kh_val(s_postable, k);
@@ -585,6 +627,7 @@ void G_Pos_Ungarrison(uint32_t uid, vec3_t pos)
         bg_ent_update(&s_widetree[kh_val(s_wide, w).band], old_pos.x, old_pos.z, pos.x, pos.z, uid);
 
     kh_val(s_postable, k) = pos;
+    pos_by_uid_set(uid, pos);
     float vrange = G_GetVisionRange(uid);
 
     G_Combat_AddRef(G_GetFactionID(uid), (vec2_t){pos.x, pos.z});
@@ -663,6 +706,10 @@ void G_Pos_Shutdown(void)
     PF_FREE(s_query_all);
     s_query_all = NULL;
     s_query_all_cap = 0;
+    PF_FREE(s_pos_by_uid);
+    s_pos_by_uid = NULL;
+    s_pos_by_uid_cap = 0;
+    s_pos_by_uid_off = false;
     kh_destroy(pos, s_postable);
     bg_ent_destroy(&s_postree);
     s_pos_gen++;
