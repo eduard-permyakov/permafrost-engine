@@ -4554,7 +4554,8 @@ uint32_t G_Harvester_Sowing(uint32_t harvester)
     struct hstate *hs = hstate_get(harvester);
     if(!hs || hs->sowing == NULL_UID || G_Duty_Kind(harvester) != DUTY_GATHER)
         return NULL_UID;
-    if(!G_EntityExists(hs->sowing) || G_EntityIsZombie(hs->sowing)
+    /* Read off the main thread too: the flags stand for G_EntityIsZombie's look */
+    if(!G_EntityExists(hs->sowing) || (G_FlagsGet(hs->sowing) & ENTITY_FLAG_ZOMBIE)
     || !(G_FlagsGet(hs->sowing) & ENTITY_FLAG_RESOURCE))
         return NULL_UID;
     return hs->sowing;

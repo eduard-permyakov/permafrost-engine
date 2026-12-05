@@ -230,6 +230,8 @@
 /* How long a workshop's own district has to fill its posts before a worker of
  * no district at the end of its work takes one */
 #define HOMED_FIRST_TICKS            (100)
+/* The table slots one worker thread looks the workers over at a time */
+#define IDLE_LOOK_CHUNK              (256)
 
 #define CHK_TRUE_RET(_pred)             \
     do{                                 \
@@ -639,6 +641,34 @@ struct en_route_memo{
 };
 KHASH_MAP_INIT_INT(en_route, struct en_route_memo)
 
+/* What the tick's walk over the workers finds of one, looked at on the worker
+ * threads before the walk acts on each in the table's order */
+struct idle_look{
+    bool idle;
+    bool held;
+};
+
+/* A worker as a search for a feeder weighs it, looked at on the worker threads
+ * before the search picks in the table's order */
+struct feeder_look{
+    /* Could be sent, if it is idle or its pool may spare it */
+    bool        able;
+    bool        idle;
+    /* Gathering by itself, which its pool may take it off */
+    bool        spared;
+    const char *good;
+    float       dist;
+};
+
+/* What a search for a feeder looks for */
+struct feeder_ask{
+    int                 faction;
+    int                 district;
+    const char         *rname;
+    vec2_t              dest;
+    struct feeder_look *looks;
+};
+
 static void on_order_issued(void *user, void *event);
 static bool waiting_carrier(uint32_t uid, struct automation_state *astate);
 static float option(int faction, enum sched_option opt);
@@ -773,6 +803,11 @@ struct near_memo{
 
 static struct near_memo  s_near_memo[NEAR_MEMO_SLOTS];
 static struct work_snapshot s_snapshot;
+/* By the state table's slots */
+static struct idle_look *s_idle_looks;
+static size_t            s_idle_looks_cap;
+static struct feeder_look *s_feeder_looks;
+static size_t            s_feeder_looks_cap;
 static khash_t(trace)  *s_traces;
 static khash_t(events) *s_events;
 /* Settings of the realms and their districts, few enough to look up in turn */
@@ -1043,7 +1078,9 @@ static enum duty_by by_of(const struct automation_state *astate)
     return astate->home_district ? DUTY_BY_CITY : DUTY_BY_AUTO;
 }
 
-static bool idle(uint32_t uid)
+/* Whether the unit is idle; one moving counts as idle only on its walk while
+ * idle, which is looked at when 'walk' is set, else taken as over */
+static bool idle_look(uint32_t uid, bool walk)
 {
     /* At a workshop's post, or on its way to one */
     if(G_Posts_Holds(uid))
@@ -1059,7 +1096,7 @@ static bool idle(uint32_t uid)
         return false;
     /* A combat-held unit is stationary even though its move state is not a still one. */
     if((flags & ENTITY_FLAG_MOVABLE) && !(flags & ENTITY_FLAG_COMBAT_HELD) && !Move_Still(uid)
-    && !idle_walking(uid))
+    && !(walk && idle_walking(uid)))
         return false;
     if((flags & ENTITY_FLAG_HARVESTER) && !G_Harvester_Idle(uid))
         return false;
@@ -1068,6 +1105,11 @@ static bool idle(uint32_t uid)
     if((flags & ENTITY_FLAG_COMBATABLE) && !G_Combat_Idle(uid))
         return false;
     return true;
+}
+
+static bool idle(uint32_t uid)
+{
+    return idle_look(uid, true);
 }
 
 /* Not idle for as long as nothing tells the automation of a change to it: at a
@@ -1243,16 +1285,67 @@ static void settle_stopping(void)
     s_stopping.size = left;
 }
 
+/* What the walk over the workers reads of one in its state: one at work that
+ * nothing has told of a change to is not looked at further. Its walk while
+ * idle is looked at, which may end it, only when 'walk' is set */
+static struct idle_look look_at(uint32_t uid, const struct automation_state *astate, bool walk)
+{
+    struct idle_look ret = {0};
+    if(astate->state == STATE_ACTIVE && !astate->idle_walk && !astate->held) {
+        ret.held = held_busy(uid);
+    }
+    if(astate->state != STATE_ACTIVE || astate->idle_walk || !(astate->held || ret.held)) {
+        ret.idle = idle_look(uid, walk);
+    }
+    return ret;
+}
+
+/* A worker walking idle is looked at in the walk itself */
+static void idle_look_range(int begin, int end, void *arg)
+{
+    struct idle_look *looks = arg;
+    for(int k = begin; k <= end; k++) {
+        if(!kh_exist(s_entity_state_table, k))
+            continue;
+        const struct automation_state *astate = &kh_value(s_entity_state_table, k);
+        if(!astate->idle_walk) {
+            looks[k] = look_at(kh_key(s_entity_state_table, k), astate, false);
+        }
+    }
+}
+
+static bool idle_looks_reserve(size_t n)
+{
+    if(n <= s_idle_looks_cap)
+        return true;
+    struct idle_look *looks = PF_REALLOC(s_idle_looks, n * sizeof(struct idle_look));
+    if(!looks)
+        return false;
+    s_idle_looks = looks;
+    s_idle_looks_cap = n;
+    return true;
+}
+
 static void recompute_idle(void)
 {
-    uint32_t uid;
-    struct automation_state *astate;
+    size_t nslots = kh_end(s_entity_state_table);
+    bool looked = idle_looks_reserve(nslots);
+    if(looked) {
+        Sched_ParallelFor(idle_look_range, s_idle_looks, nslots, IDLE_LOOK_CHUNK);
+    }
 
-    kh_foreach_val_ptr(s_entity_state_table, uid, astate, {
-        
+    for(khint_t k = kh_begin(s_entity_state_table); k != kh_end(s_entity_state_table); k++) {
+
+        if(!kh_exist(s_entity_state_table, k))
+            continue;
+        uint32_t uid = kh_key(s_entity_state_table, k);
+        struct automation_state *astate = &kh_value(s_entity_state_table, k);
+        bool walking = astate->idle_walk;
+        struct idle_look look = (looked && !walking) ? s_idle_looks[k] : look_at(uid, astate, true);
+
         switch(astate->state) {
         case STATE_IDLE: {
-            if(!idle(uid)) {
+            if(!look.idle) {
                 astate->state = STATE_WAKING;
                 astate->idle_walk = false;
             }else if(astate->idle_walk && Move_Still(uid)) {
@@ -1261,7 +1354,7 @@ static void recompute_idle(void)
             break;
         }
         case STATE_WAKING: {
-            if(idle(uid)) {
+            if(look.idle) {
                 astate->transient_ticks = 0;
                 astate->state = STATE_IDLE;
                 break;
@@ -1276,18 +1369,18 @@ static void recompute_idle(void)
         }
         case STATE_ACTIVE: {
             /* One walking idle is looked at, as the look may end the walk */
-            if(astate->idle_walk) {
+            if(walking) {
                 astate->held = false;
-            }else if(astate->held || (astate->held = held_busy(uid))) {
+            }else if(astate->held || (astate->held = look.held)) {
                 break;
             }
-            if(idle(uid)) {
+            if(look.idle) {
                 astate->state = STATE_STOPPING;
             }
             break;
         }
         case STATE_STOPPING: {
-            if(!idle(uid)) {
+            if(!look.idle) {
                 astate->transient_ticks = 0;
                 astate->state = STATE_ACTIVE;
                 break;
@@ -1305,7 +1398,7 @@ static void recompute_idle(void)
         }
         default: assert(0);
         }
-    });
+    }
 }
 
 static uint64_t pending_key(uint32_t site, const char *rname)
@@ -2823,6 +2916,61 @@ static void feeder_miss_note(struct feeder_misses *misses, int faction, int dist
     misses->n++;
 }
 
+/* Whether the worker could be sent to gather for the search; its walk while
+ * idle, which the look may end, is looked at only when 'walk' is set */
+static struct feeder_look feeder_look(uint32_t uid, const struct automation_state *astate,
+                                      const struct feeder_ask *ask, bool walk)
+{
+    struct feeder_look ret = {0};
+    if(G_GetFactionID(uid) != ask->faction || !astate->automatic_work)
+        return ret;
+    if(astate->pinned[0] && !pinned_to(astate, ask->rname))
+        return ret;
+    if(astate->home_district && astate->home_district != ask->district)
+        return ret;
+    uint32_t flags = G_FlagsGet(uid);
+    if(!(flags & ENTITY_FLAG_HARVESTER) || (flags & (ENTITY_FLAG_GARRISONED | ENTITY_FLAG_ZOMBIE)))
+        return ret;
+    if(G_Posts_Holds(uid) || G_Provision_WantsFood(uid)
+    || G_Harvester_GetCurrTotalCarry(uid) > G_Harvester_GetCurrCarry(uid, ask->rname))
+        return ret;
+    if(G_Harvester_GetGatherSpeed(uid, ask->rname) <= 0.0f || G_Harvester_GatheringFor(uid) != NULL_UID)
+        return ret;
+    ret.idle = (astate->state == STATE_IDLE && G_Duty_Kind(uid) == DUTY_NONE && idle_look(uid, walk));
+    ret.good = G_Harvester_Gathering(uid);
+    ret.spared = !ret.idle && ret.good && G_Duty_Kind(uid) == DUTY_GATHER && !G_Duty_ByPlayer(uid)
+              && pool_may_reassign(uid, astate);
+    ret.able = ret.idle || ret.spared;
+    ret.dist = distance(G_Pos_GetXZ(uid), ask->dest);
+    return ret;
+}
+
+/* A worker walking idle is looked at in the search itself */
+static void feeder_look_range(int begin, int end, void *arg)
+{
+    const struct feeder_ask *ask = arg;
+    for(int k = begin; k <= end; k++) {
+        if(!kh_exist(s_entity_state_table, k))
+            continue;
+        const struct automation_state *astate = &kh_value(s_entity_state_table, k);
+        if(!astate->idle_walk) {
+            ask->looks[k] = feeder_look(kh_key(s_entity_state_table, k), astate, ask, false);
+        }
+    }
+}
+
+static bool feeder_looks_reserve(size_t n)
+{
+    if(n <= s_feeder_looks_cap)
+        return true;
+    struct feeder_look *looks = PF_REALLOC(s_feeder_looks, n * sizeof(struct feeder_look));
+    if(!looks)
+        return false;
+    s_feeder_looks = looks;
+    s_feeder_looks_cap = n;
+    return true;
+}
+
 static enum request_status send_feeder(const struct job_request *req, const char *rname,
                                        struct feeder_misses *misses)
 {
@@ -2830,49 +2978,47 @@ static enum request_status send_feeder(const struct job_request *req, const char
     int district = G_District_Of(req->site);
     if(feeder_missed(misses, faction, district, rname))
         return REQUEST_NO_CARRIER;
-    vec2_t dest = G_Pos_GetXZ(req->site);
+    struct feeder_ask ask = (struct feeder_ask){
+        .faction = faction,
+        .district = district,
+        .rname = rname,
+        .dest = G_Pos_GetXZ(req->site)
+    };
+    size_t nslots = kh_end(s_entity_state_table);
+    bool looked = feeder_looks_reserve(nslots);
+    if(looked) {
+        ask.looks = s_feeder_looks;
+        Sched_ParallelFor(feeder_look_range, &ask, nslots, IDLE_LOOK_CHUNK);
+    }
     struct work_snapshot *snap = NULL;
     uint32_t best = NULL_UID;
     bool best_idle = false;
     float best_need = 0.0f, best_dist = 0.0f;
-
-    uint32_t uid;
     struct automation_state *astate;
-    kh_foreach_val_ptr(s_entity_state_table, uid, astate, {
-        if(G_GetFactionID(uid) != faction || !astate->automatic_work)
+
+    for(khint_t k = kh_begin(s_entity_state_table); k != kh_end(s_entity_state_table); k++) {
+        if(!kh_exist(s_entity_state_table, k))
             continue;
-        if(astate->pinned[0] && !pinned_to(astate, rname))
+        uint32_t uid = kh_key(s_entity_state_table, k);
+        astate = &kh_value(s_entity_state_table, k);
+        struct feeder_look look = (looked && !astate->idle_walk) ? s_feeder_looks[k]
+                                : feeder_look(uid, astate, &ask, true);
+        if(!look.able)
             continue;
-        if(astate->home_district && astate->home_district != district)
-            continue;
-        uint32_t flags = G_FlagsGet(uid);
-        if(!(flags & ENTITY_FLAG_HARVESTER) || (flags & (ENTITY_FLAG_GARRISONED | ENTITY_FLAG_ZOMBIE)))
-            continue;
-        if(G_Posts_Holds(uid) || G_Provision_WantsFood(uid)
-        || G_Harvester_GetCurrTotalCarry(uid) > G_Harvester_GetCurrCarry(uid, rname))
-            continue;
-        if(G_Harvester_GetGatherSpeed(uid, rname) <= 0.0f || G_Harvester_GatheringFor(uid) != NULL_UID)
-            continue;
-        bool is_idle = (astate->state == STATE_IDLE && G_Duty_Kind(uid) == DUTY_NONE && idle(uid));
-        const char *good = G_Harvester_Gathering(uid);
-        if(!is_idle && (!good || G_Duty_Kind(uid) != DUTY_GATHER || G_Duty_ByPlayer(uid)
-        || !pool_may_reassign(uid, astate)))
-            continue;
-        if(!is_idle && !snap) {
+        if(!look.idle && !snap) {
             snap = snapshot_get();
         }
-        struct good_demand *demand = is_idle ? NULL : demand_get(snap, faction, good);
+        struct good_demand *demand = look.idle ? NULL : demand_get(snap, faction, look.good);
         float need = demand ? demand->need / (1.0f + demand->workers) : 0.0f;
-        float dist = distance(G_Pos_GetXZ(uid), dest);
-        bool better = (best == NULL_UID) || (is_idle != best_idle ? is_idle
-                    : (need != best_need) ? need < best_need : dist < best_dist);
+        bool better = (best == NULL_UID) || (look.idle != best_idle ? look.idle
+                    : (need != best_need) ? need < best_need : look.dist < best_dist);
         if(better) {
             best = uid;
-            best_idle = is_idle;
+            best_idle = look.idle;
             best_need = need;
-            best_dist = dist;
+            best_dist = look.dist;
         }
-    });
+    }
 
     if(best == NULL_UID) {
         feeder_miss_note(misses, faction, district, rname);
@@ -6342,6 +6488,12 @@ void G_Automation_Shutdown(void)
     kh_destroy(count, s_transport_count);
     kh_destroy(state, s_entity_state_table);
     s_entity_state_table = NULL;
+    PF_FREE(s_idle_looks);
+    s_idle_looks = NULL;
+    s_idle_looks_cap = 0;
+    PF_FREE(s_feeder_looks);
+    s_feeder_looks = NULL;
+    s_feeder_looks_cap = 0;
 }
 
 uint32_t G_Automation_PostWorker(uint32_t workshop)
