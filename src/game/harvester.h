@@ -77,6 +77,8 @@ uint32_t G_Harvester_SupplyingSite(uint32_t harvester);
 /* Whether a command for a site is left queued, without which it supplies none */
 bool G_Harvester_SiteQueued(uint32_t harvester);
 void G_Harvester_UpdateFaction(uint32_t uid);
+/* Changes each time what was read of the buildings' reach is let go */
+uint64_t G_Harvester_ReachMemoClears(void);
 /* What G_Harvester_EnRoute gives for each good on its way to the target, in
  * one look over those bound there: the number of goods, or 'maxout' + 1 where
  * there are more */

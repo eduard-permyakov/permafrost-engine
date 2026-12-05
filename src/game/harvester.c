@@ -360,6 +360,8 @@ static mp_strbuff_t      s_stringpool;
 static khash_t(state)   *s_entity_state_table;
 /* Whether movers get beside a store's building now, as last worked out */
 static khash_t(reach)   *s_reach_memo;
+/* How many times the memo was let go for want of room */
+static uint64_t          s_reach_clears;
 /* The harvesters sent to each destination, fetching from each source, and
  * gathering for each site, some of them since sent elsewhere, which those
  * reading the list drop: the loads under way to or from a store are summed
@@ -652,6 +654,7 @@ static bool member_reachable_now(enum nav_layer layer, vec2_t src, uint64_t grou
 
     if(kh_size(s_reach_memo) >= REACH_MEMO_MAX) {
         kh_clear(reach, s_reach_memo);
+        s_reach_clears++;
     }
     int ret;
     k = kh_put(reach, s_reach_memo, key, &ret);
@@ -4415,6 +4418,11 @@ int G_Harvester_PickupsPending(uint32_t src, const char *rname)
 bool G_Harvester_CanReachSite(uint32_t harvester, uint32_t site)
 {
     return storage_site_reachable(harvester, site);
+}
+
+uint64_t G_Harvester_ReachMemoClears(void)
+{
+    return s_reach_clears;
 }
 
 bool G_Harvester_JobInfo(uint32_t harvester, uint32_t *out_src, uint32_t *out_dest, 
