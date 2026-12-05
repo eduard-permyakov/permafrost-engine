@@ -4343,6 +4343,28 @@ uint32_t G_Harvester_Place(uint32_t harvester)
     return (hs && place_holds(harvester, hs)) ? hs->place : NULL_UID;
 }
 
+int G_Harvester_LoadsBound(uint32_t dest, const char *rname)
+{
+    int ret = 0;
+    const int faction = G_GetFactionID(dest);
+    vec_entity_t *bound = bound_for(s_enroute, dest, BOUND_DEST);
+    for(int i = 0; bound && i < vec_size(bound); i++) {
+
+        uint32_t uid = vec_AT(bound, i);
+        const struct hstate *hs = hstate_get(uid);
+        if(hs->state < STATE_TRANSPORT_GETTING || hs->transport_dest_uid != dest)
+            continue;
+        if(!hs->res_name || strcmp(hs->res_name, rname))
+            continue;
+        if(G_EntityIsZombie(uid) || G_GetFactionID(uid) != faction)
+            continue;
+        int amount = 0;
+        hstate_get_key_int(hs->curr_carry, rname, &amount);
+        ret += amount ? amount : G_Harvester_GetMaxCarry(uid, rname);
+    }
+    return ret;
+}
+
 static bool feeding(const struct hstate *hs, uint32_t dest)
 {
     return hs->gather_for == dest && hs->state != STATE_NOT_HARVESTING;

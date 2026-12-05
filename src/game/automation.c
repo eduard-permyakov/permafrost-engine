@@ -392,6 +392,9 @@ enum sched_option{
     /* How many times a good's kept stock the realm lays up at most by the
      * work of those with nothing else to do; without end when 0 */
     OPT_SPARE_STOCK,
+    /* Whether the scripts are offered the faction's workers about to go idle
+     * (EVENT_UNIT_IDLE_PENDING) before they are let go idle */
+    OPT_IDLE_PENDING,
     NUM_SCHED_OPTIONS
 };
 
@@ -794,6 +797,7 @@ static const struct sched_option_desc s_option_descs[NUM_SCHED_OPTIONS] = {
     [OPT_CART_LOCAL_LEASH] = {"cart_local_leash", 400.0f, 0.0f, 3000.0f},
     [OPT_SITE_FAR_AFTER_S] = {"site_far_after_s", 60.0f, 0.0f, 600.0f},
     [OPT_SPARE_STOCK]   = {"spare_stock",   0.0f,    0.0f,    100.0f},
+    [OPT_IDLE_PENDING]  = {"idle_pending",  1.0f,    0.0f,    1.0f},
 };
 static float           s_options[MAX_FACTIONS][NUM_SCHED_OPTIONS];
 static struct cart_fleet s_fleets[MAX_FACTIONS];
@@ -1217,7 +1221,9 @@ static void settle_stopping(void)
     for(int j = 0; j < vec_size(&searching); j++) {
 
         uint32_t uid = vec_AT(&searching, j);
-        E_Global_NotifyImmediate(EVENT_UNIT_IDLE_PENDING, (void*)((uintptr_t)uid), ES_ENGINE);
+        if(option(G_GetFactionID(uid), OPT_IDLE_PENDING) > 0.0f) {
+            E_Global_NotifyImmediate(EVENT_UNIT_IDLE_PENDING, (void*)((uintptr_t)uid), ES_ENGINE);
+        }
         struct automation_state *astate = astate_get(uid);
         if(!astate || astate->state != STATE_STOPPING)
             continue;
@@ -6450,8 +6456,12 @@ bool G_Automation_SetOption(int faction, const char *name, float value)
     if(opt < 0 || faction < 0 || faction >= MAX_FACTIONS)
         return false;
     const struct sched_option_desc *desc = &s_option_descs[opt];
+    const float prev = s_options[faction][opt];
     s_options[faction][opt] = MIN(MAX(value, desc->min), desc->max);
-    s_snapshot.valid = false;
+    /* Whether the scripts see workers going idle is no part of the work snapshot */
+    if(opt != OPT_IDLE_PENDING && s_options[faction][opt] != prev) {
+        s_snapshot.valid = false;
+    }
     return true;
 }
 

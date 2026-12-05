@@ -1273,6 +1273,7 @@ static PyObject *PyStorageSiteEntity_set_curr_amount(PyStorageSiteEntityObject *
 static PyObject *PyStorageSiteEntity_get_capacity(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_get_own_capacity(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_get_keep(PyStorageSiteEntityObject *self, PyObject *args);
+static PyObject *PyStorageSiteEntity_loads_bound(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_get_suppliers(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_get_gatherers(PyStorageSiteEntityObject *self, PyObject *args);
 static PyObject *PyStorageSiteEntity_get_builders(PyStorageSiteEntityObject *self);
@@ -1333,6 +1334,11 @@ static PyMethodDef PyStorageSiteEntity_methods[] = {
     {"get_keep", 
     (PyCFunction)PyStorageSiteEntity_get_keep, METH_VARARGS,
     "Gets the reserve of the resource the site never gives away."},
+
+    {"loads_bound",
+    (PyCFunction)PyStorageSiteEntity_loads_bound, METH_VARARGS,
+    "The loads of the resource the site's carriers bring it or are out to fetch for it: what each holds of it, "
+    "or a full load of it if nothing yet."},
 
     {"get_suppliers",
     (PyCFunction)PyStorageSiteEntity_get_suppliers, METH_VARARGS,
@@ -6126,6 +6132,17 @@ static PyObject *PyStorageSiteEntity_get_keep(PyStorageSiteEntityObject *self, P
         return NULL;
     }
     return PyInt_FromLong(G_StorageSite_GetKeep(self->super.ent, name));
+}
+
+static PyObject *PyStorageSiteEntity_loads_bound(PyStorageSiteEntityObject *self, PyObject *args)
+{
+    SS_CHECK_ALIVE(NULL);
+    const char *rname;
+    if(!PyArg_ParseTuple(args, "s", &rname)) {
+        PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
+        return NULL;
+    }
+    return PyInt_FromLong(G_Harvester_LoadsBound(self->super.ent, rname));
 }
 
 static PyObject *PyStorageSiteEntity_get_suppliers(PyStorageSiteEntityObject *self, PyObject *args)

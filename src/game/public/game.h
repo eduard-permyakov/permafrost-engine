@@ -960,6 +960,9 @@ bool  G_Harvester_HasTransportSource(uint32_t uid, uint32_t storage, const char 
  */
 bool  G_Harvester_TransportJob(uint32_t uid, uint32_t src, uint32_t dest, const char *rname, int amount);
 int   G_Harvester_EnRoute(uint32_t dest, const char *rname);
+/* The loads of the resource carriers of the target's faction bring it or are out to fetch for it:
+ * what each holds of it, or a full load of it if nothing yet */
+int   G_Harvester_LoadsBound(uint32_t dest, const char *rname);
 
 /* The resource the harvester is out gathering for the stores, or NULL 
  */
