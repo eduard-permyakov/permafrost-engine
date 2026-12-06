@@ -295,6 +295,10 @@ struct ev_waiters{
  * frame and the main thread's queue does not grow without end.
  */
 #define SCHED_MIN_SLICE_US      (1000.0)
+/* How many of its smoothed deviations above its smoothed mean the frame's
+ * tail is allowed for: most frames' tails, not just the average one
+ */
+#define TAIL_DEVIATIONS         (1.0)
 /* How long a worker out of work keeps looking before it sleeps */
 #define WORKER_SPIN_US          (30.0)
 /* How long a parallel-for submitter waits on the last ranges before it blocks */
@@ -409,9 +413,11 @@ static uint64_t                s_tick_task_ticks;
 static uint64_t                s_tick_quiesce_ticks;
 static uint64_t                s_tick_rt_ticks;
 /* End of the last task loop, and the smoothed time from there to the next
- * frame's worker start: the part of the frame the loop's deadline leaves for. */
+ * frame's worker start and its smoothed deviation: the part of the frame the
+ * loop's deadline leaves for. */
 static uint64_t                s_loop_end_pc;
 static double                  s_frame_tail_ema_us = 2000.0;
+static double                  s_frame_tail_dev_us = 0.0;
 static uint64_t                s_worker_spin_ticks;
 static uint64_t                s_batch_spin_ticks;
 
@@ -2394,6 +2400,9 @@ void Sched_StartBackgroundTasks(void)
     if(s_loop_end_pc) {
         double tail_us = (SDL_GetPerformanceCounter() - s_loop_end_pc)
                        * 1e6 / SDL_GetPerformanceFrequency();
+        double dev_us = (tail_us > s_frame_tail_ema_us) ? (tail_us - s_frame_tail_ema_us)
+                                                        : (s_frame_tail_ema_us - tail_us);
+        s_frame_tail_dev_us = 0.8 * s_frame_tail_dev_us + 0.2 * dev_us;
         s_frame_tail_ema_us = 0.8 * s_frame_tail_ema_us + 0.2 * tail_us;
     }
 
@@ -2475,7 +2484,7 @@ void Sched_Tick(void)
     struct sched_thread *self = sched_self();
     const uint64_t freq = SDL_GetPerformanceFrequency();
     const double budget_us = 1e6 / CONFIG_SCHED_TARGET_FPS;
-    double loop_us = budget_us - s_frame_tail_ema_us;
+    double loop_us = budget_us - s_frame_tail_ema_us - TAIL_DEVIATIONS * s_frame_tail_dev_us;
     if(loop_us < SCHED_MIN_LOOP_US)
         loop_us = SCHED_MIN_LOOP_US;
     uint64_t deadline = Perf_FrameStartTicks() + (uint64_t)(loop_us * freq / 1e6);
