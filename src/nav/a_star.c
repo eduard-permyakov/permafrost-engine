@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -68,6 +68,7 @@ PQUEUE_IMPL(static, portal, struct portal_hop)
 KHASH_MAP_INIT_INT64(key_coord, struct coord)
 KHASH_MAP_INIT_INT64(key_portal, struct portal_hop)
 KHASH_MAP_INIT_INT64(key_float, float)
+KHASH_SET_INIT_INT64(hop)
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
 #define ARR_SIZE(a)         (sizeof(a)/sizeof(a[0]))
@@ -80,6 +81,13 @@ KHASH_MAP_INIT_INT64(key_float, float)
         assert(ret != -1);                              \
         kh_value(table, k) = val;                       \
     }while(0)
+
+/*****************************************************************************/
+/* STATIC VARIABLES                                                          */
+/*****************************************************************************/
+
+/* The portal hops the last flood reached: path requests, its users, are serial */
+static khash_t(hop) *s_reached;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -663,6 +671,72 @@ fail_find_path:
     pq_portal_destroy(&frontier);
 fail_came_from:
     PERF_RETURN(false);
+}
+
+static bool flood_visit(vec_portal_t *stack, struct portal_hop hop)
+{
+    int status;
+    kh_put(hop, s_reached, phop_to_key(&hop), &status);
+    if(status == -1)
+        return false;
+    if(status > 0 && !vec_portal_push(stack, hop))
+        return false;
+    return true;
+}
+
+bool AStar_PortalGraphFlood(struct tile_desc start_tile, const struct nav_private *priv,
+                            enum nav_layer layer, bool roads)
+{
+    PERF_ENTER();
+
+    if(!s_reached && NULL == (s_reached = kh_init(hop)))
+        PERF_RETURN(false);
+    kh_clear(hop, s_reached);
+
+    vec_portal_t stack;
+    vec_portal_init(&stack);
+    bool ret = true;
+
+    const struct nav_chunk *bchunk = &priv->chunks[layer][start_tile.chunk_r * priv->width + start_tile.chunk_c];
+    uint16_t start_liid = N_ClosestPathableLocalIsland(priv, bchunk, start_tile);
+
+    for(int i = 0; start_liid != ISLAND_NONE && i < bchunk->num_portals; i++) {
+
+        float cost;
+        if(!start_portal_cost(bchunk, i, start_tile, start_liid, roads, &cost))
+            continue;
+        ret = ret && flood_visit(&stack, (struct portal_hop){&bchunk->portals[i], start_liid});
+    }
+
+    while(ret && vec_size(&stack) > 0) {
+
+        struct portal_hop curr = vec_portal_pop(&stack);
+        const struct portal *neighbours[MAX_PORTAL_NEIGHBS];
+        float neighbour_costs[MAX_PORTAL_NEIGHBS];
+        uint16_t neighb_enter_liids[MAX_PORTAL_NEIGHBS];
+
+        int num_neighbours = neighbours_portal_graph(priv, layer, curr.portal, curr.liid, roads,
+            neighbours, neighbour_costs, neighb_enter_liids, ARR_SIZE(neighbours), NULL);
+
+        for(int i = 0; ret && i < num_neighbours; i++) {
+            ret = flood_visit(&stack, (struct portal_hop){neighbours[i], neighb_enter_liids[i]});
+        }
+    }
+
+    vec_portal_destroy(&stack);
+    PERF_RETURN(ret);
+}
+
+bool AStar_PortalGraphReached(struct tile_desc end_tile, const struct portal *finish,
+                              const struct nav_private *priv, enum nav_layer layer)
+{
+    const struct nav_chunk *echunk = &priv->chunks[layer][end_tile.chunk_r * priv->width + end_tile.chunk_c];
+    uint16_t end_liid = N_ClosestPathableLocalIsland(priv, echunk, end_tile);
+    if(end_liid == ISLAND_NONE)
+        return false;
+
+    struct portal_hop hop = (struct portal_hop){finish, end_liid};
+    return kh_get(hop, s_reached, phop_to_key(&hop)) != kh_end(s_reached);
 }
 
 bool AStar_NearestReachablePortal(struct tile_desc start_tile, struct tile_desc goal_tile,

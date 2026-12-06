@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -131,6 +131,18 @@ bool AStar_PortalGraphPath(struct tile_desc start_tile, struct tile_desc end_til
                            const struct portal *finish, const struct nav_private *priv, 
                            enum nav_layer layer, bool roads, vec_portal_t *out_path, 
                            float *out_cost, vec_coord_t *out_skipped);
+
+/* ------------------------------------------------------------------------
+ * Finds the portal graph nodes reachable from a tile. Returns false if they
+ * could not all be recorded. After it, AStar_PortalGraphReached tells, for a
+ * node and tile, whether AStar_PortalGraphPath from the same tile would find
+ * a path to them, as long as the graph has not changed in between.
+ * ------------------------------------------------------------------------
+ */
+bool AStar_PortalGraphFlood(struct tile_desc start_tile, const struct nav_private *priv,
+                            enum nav_layer layer, bool roads);
+bool AStar_PortalGraphReached(struct tile_desc end_tile, const struct portal *finish,
+                              const struct nav_private *priv, enum nav_layer layer);
 
 /* ------------------------------------------------------------------------
  * For a goal no portal path reaches, finds the portal reachable from the

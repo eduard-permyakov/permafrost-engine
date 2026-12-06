@@ -2229,6 +2229,7 @@ static const struct portal *n_closest_reachable_from_location(struct nav_private
     float shortest_dist = FLT_MAX;
     const struct portal *ret = NULL;
     struct tile_desc nearest = {0};
+    bool flooded = false;
 
     vec_portal_t path;
     vec_portal_init(&path);
@@ -2248,9 +2249,17 @@ static const struct portal *n_closest_reachable_from_location(struct nav_private
 
             if(!arr_contains(liids, nliids, curr_liid) && nliids < ARR_SIZE(liids)) {
                 liids[nliids++] = curr_liid;
+                /* A search that finds no path goes over all the graph that it can
+                 * reach: past one, only the tiles the flood reached are searched for
+                 */
+                if(flooded && !AStar_PortalGraphReached(curr, port, priv, layer))
+                    continue;
                 s_tick_diag.nastar++;
-                if(AStar_PortalGraphPath(loc, curr, port, priv, layer, true, &path, &cost, NULL)
-                && cost < shortest_dist) {
+                if(!AStar_PortalGraphPath(loc, curr, port, priv, layer, true, &path, &cost, NULL)) {
+                    flooded = flooded || AStar_PortalGraphFlood(loc, priv, layer, true);
+                    continue;
+                }
+                if(cost < shortest_dist) {
 
                     nearest = curr;
                     shortest_dist = cost;
