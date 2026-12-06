@@ -41,6 +41,7 @@
 #include "config.h"
 #include "event/public/event.h"
 #include "main.h"
+#include "entity.h"
 
 #include "lib/public/pf_nuklear.h"
 #include "render/public/render.h"
@@ -68,6 +69,10 @@
 #define MAX_VERTEX_MEMORY   (2 * 1024* 1024)
 #define MAX_ELEMENT_MEMORY      (512 * 1024)
 #define ARR_SIZE(a)             (sizeof(a)/sizeof(a[0]))
+/* How far past the screen's edges labels are still drawn, for those moved on
+ * to it with their anchors
+ */
+#define LABELS_MARGIN           (200)
 
 struct text_desc{
     char        text[256];
@@ -77,6 +82,21 @@ struct text_desc{
     struct rgba outline;
     /* Centred across its rect rather than set at its left */
     bool        centred;
+    bool        anchored;
+    struct ui_anchor anchor;
+};
+
+/* An anchored run of a frame of the scripts' windows: the vertices and draw
+ * commands it took of the frame's draw list, and the clip it began in
+ */
+struct anchor_run{
+    struct ui_anchor anchor;
+    vec2_t           vres;
+    int              id;
+    unsigned         vbeg, vend;
+    unsigned         cbeg, cend;
+    struct nk_rect   clip;
+    bool             closed;
 };
 
 enum ui_render_mode{
@@ -89,6 +109,9 @@ VEC_IMPL(static inline, td, struct text_desc)
 
 VEC_TYPE(sdlev, SDL_Event)
 VEC_IMPL(static inline, sdlev, SDL_Event)
+
+VEC_TYPE(run, struct anchor_run)
+VEC_IMPL(static inline, run, struct anchor_run)
 
 /* A frame of the scripts' windows as the script thread drew it: the draw
  * list it was converted into, and the style it was drawn in. The script
@@ -106,6 +129,8 @@ struct script_frame{
     /* The scripts' font as the frame ended, which the engine's windows use */
     const char         *font;
     bool                filled;
+    /* In the order they were converted */
+    vec_run_t           runs;
 };
 
 KHASH_MAP_INIT_STR(font, struct nk_font*)
@@ -166,6 +191,12 @@ static const char                  *s_script_active_font = NULL;
 static const char                  *s_script_font_pending = NULL;  /* atomic */
 /* The frame the scripts' windows were last asked to be drawn for */
 static uint64_t                     s_script_asked_frame;
+/* The anchored runs begun in the frame being drawn, by id, the one still
+ * open, and the frame they are converted into
+ */
+static vec_run_t                    s_script_anchors;
+static int                          s_script_anchor_open = -1;
+static struct script_frame         *s_script_converting;
 static vec2_t                       s_vres = {1920, 1080};
 
 /*****************************************************************************/
@@ -223,12 +254,20 @@ static void ui_draw_labels(struct nk_context *ctx, const vec_td_t *labels)
     );
 
     if(nk_begin_with_vres(ctx,"__labels__", 
-        nk_rect(adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h), 
+        nk_rect(adj_bounds.x - LABELS_MARGIN, adj_bounds.y - LABELS_MARGIN,
+            adj_bounds.w + 2 * LABELS_MARGIN, adj_bounds.h + 2 * LABELS_MARGIN),
         NK_WINDOW_NO_INPUT | NK_WINDOW_BACKGROUND | NK_WINDOW_NO_SCROLLBAR, 
         (struct nk_vec2i){adj_vres.x, adj_vres.y})) {
     
-        for(int i = 0; i < vec_size(labels); i++)
-             ui_draw_text(ctx, vec_AT(labels, i)); 
+        for(int i = 0; i < vec_size(labels); i++) {
+            const struct text_desc *desc = &vec_AT(labels, i);
+            /* The engine's own labels are drawn with the camera they are shown with */
+            bool anchored = desc->anchored && (ctx == &s_script_ctx)
+                         && UI_AnchorBegin(&desc->anchor, adj_vres);
+            ui_draw_text(ctx, *desc);
+            if(anchored)
+                UI_AnchorEnd();
+        }
     }
     nk_end(ctx);
 
@@ -755,6 +794,128 @@ static void script_frame_free_userdata(struct script_frame *sf)
     }
 }
 
+/* Called as a frame of the scripts' windows is converted: notes where in its
+ * draw list an anchored run begins or ends
+ */
+static void anchor_mark(void *canvas, short x, short y, unsigned short w, unsigned short h,
+                        nk_handle data)
+{
+    struct nk_draw_list *dl = canvas;
+    if(dl != &s_script_ctx.draw_list || !s_script_converting)
+        return;
+
+    vec_run_t *runs = &s_script_converting->runs;
+    int id = data.id >> 1;
+    bool end = data.id & 1;
+
+    if(!end) {
+        if(id >= vec_size(&s_script_anchors))
+            return;
+        struct anchor_run run = vec_AT(&s_script_anchors, id);
+        run.vbeg = dl->vertex_count;
+        run.cbeg = dl->cmd_count;
+        run.clip = dl->clip_rect;
+        vec_run_push(runs, run);
+        return;
+    }
+
+    if(vec_size(runs) == 0)
+        return;
+    struct anchor_run *last = &vec_AT(runs, vec_size(runs) - 1);
+    if(last->id != id || last->closed)
+        return;
+    last->vend = dl->vertex_count;
+    last->cend = dl->cmd_count;
+    last->closed = true;
+}
+
+static void anchor_mark_push(int id, bool end)
+{
+    struct nk_command_buffer *canvas = nk_window_get_canvas(&s_script_ctx);
+    /* A command outside the clip would be dropped */
+    nk_push_custom(canvas, canvas->clip, anchor_mark, nk_handle_id((id << 1) | end));
+}
+
+/* How far to move a run's widgets, in its window's coordinates, to put them
+ * where the camera now shows its anchor: false if that is behind the camera
+ */
+static bool anchor_shift(const struct anchor_run *run, mat4x4_t *view, mat4x4_t *proj,
+                         int width, int height, vec2_t *out)
+{
+    vec3_t pos = run->anchor.pos;
+    if(run->anchor.entity && G_EntityExists(run->anchor.uid)) {
+        pos = Entity_TopCenterPointWS(run->anchor.uid);
+    }
+
+    vec4_t pos_homo = (vec4_t){pos.x, pos.y, pos.z, 1.0f};
+    vec4_t tmp, clip;
+    PFM_Mat4x4_Mult4x1(view, &pos_homo, &tmp);
+    PFM_Mat4x4_Mult4x1(proj, &tmp, &clip);
+    if(!(clip.w > 0.0f))
+        return false;
+
+    /* Cut to whole pixels as the scripts are given them, so that a still camera moves nothing */
+    float x = truncf((clip.x / clip.w + 1.0f) * width / 2.0f);
+    float y = truncf(height - (clip.y / clip.w + 1.0f) * height / 2.0f);
+    if(!isfinite(x) || !isfinite(y))
+        return false;
+
+    *out = (vec2_t){
+        roundf((x - run->anchor.seen.x) * run->vres.x / width),
+        roundf((y - run->anchor.seen.y) * run->vres.y / height)
+    };
+    return true;
+}
+
+/* Moves each anchored run of a copy of the shown frame with the camera, and
+ * hides those whose anchors are behind it
+ */
+static void anchor_runs_apply(struct nk_draw_list *dl, const vec_run_t *runs)
+{
+    if(vec_size(runs) == 0)
+        return;
+
+    int width, height;
+    Engine_WinDrawableSize(&width, &height);
+    mat4x4_t view, proj;
+    Entity_ScreenMats(&view, &proj);
+
+    struct ui_vert *verts = dl->vertices->memory.ptr;
+    const unsigned nverts = dl->vertices->memory.size / sizeof(struct ui_vert);
+    /* The list's commands are laid out from the end of its buffer backwards */
+    struct nk_draw_command *cmds = (struct nk_draw_command*)nk__draw_list_begin(dl, dl->buffer);
+
+    for(int i = 0; i < vec_size(runs); i++) {
+
+        const struct anchor_run *run = &vec_AT(runs, i);
+        if(!run->closed)
+            continue;
+
+        vec2_t shift;
+        bool shown = anchor_shift(run, &view, &proj, width, height, &shift);
+        unsigned vend = (run->vend < nverts) ? run->vend : nverts;
+
+        for(unsigned v = run->vbeg; v < vend; v++) {
+            if(!shown) {
+                verts[v].color[3] = 0;
+                continue;
+            }
+            verts[v].screen_pos.x += shift.x;
+            verts[v].screen_pos.y += shift.y;
+        }
+
+        /* A clip set within the run, as by a group in it, moves with it */
+        unsigned cend = (run->cend < dl->cmd_count) ? run->cend : dl->cmd_count;
+        for(unsigned c = run->cbeg; shown && c < cend; c++) {
+            struct nk_rect *clip = &(cmds - c)->clip_rect;
+            if(!memcmp(clip, &run->clip, sizeof(*clip)))
+                continue;
+            clip->x += shift.x;
+            clip->y += shift.y;
+        }
+    }
+}
+
 /* The shown frame of the scripts' windows, copied for the render thread: it
  * may be shown for many frames, so its blocks are copied each time
  */
@@ -769,6 +930,7 @@ static void *script_frame_push(void)
     if(s_script_shown >= 0 && !stale && s_script_frames[s_script_shown].list.element_count > 0) {
         struct script_frame *sf = &s_script_frames[s_script_shown];
         struct nk_draw_list *dl = push_draw_list(&sf->list);
+        anchor_runs_apply(dl, &sf->runs);
         const struct nk_draw_command *cmd;
         nk_draw_list_foreach(cmd, dl, dl->buffer) {
             if(!cmd->userdata.ptr)
@@ -850,11 +1012,14 @@ bool UI_Init(const char *basedir, SDL_Window *win)
     vec_sdlev_init(&s_script_events);
     vec_td_init(&s_script_labels);
     vec_td_init(&s_script_labels_prev);
+    vec_run_init(&s_script_anchors);
+    s_script_anchor_open = -1;
     s_script_shown = -1;
     for(int i = 0; i < ARR_SIZE(s_script_frames); i++) {
         memset(&s_script_frames[i], 0, sizeof(s_script_frames[i]));
         s_script_frames[i].vmem = PF_MALLOC(MAX_VERTEX_MEMORY);
         s_script_frames[i].emem = PF_MALLOC(MAX_ELEMENT_MEMORY);
+        vec_run_init(&s_script_frames[i].runs);
     }
 
     struct nk_context *ctxs[] = {&s_ctx, &s_script_ctx};
@@ -899,11 +1064,13 @@ void UI_Shutdown(void)
         }
         PF_FREE(sf->vmem);
         PF_FREE(sf->emem);
+        vec_run_destroy(&sf->runs);
     }
     vec_sdlev_destroy(&s_script_input);
     vec_sdlev_destroy(&s_script_events);
     vec_td_destroy(&s_script_labels);
     vec_td_destroy(&s_script_labels_prev);
+    vec_run_destroy(&s_script_anchors);
     SDL_DestroyMutex(s_script_lock);
     SDL_DestroyMutex(s_lock);
 
@@ -1006,7 +1173,12 @@ void UI_ScriptFrameEnd(void)
     nk_buffer_init_fixed(&vbuf, sf->vmem, MAX_VERTEX_MEMORY);
     nk_buffer_init_fixed(&ebuf, sf->emem, MAX_ELEMENT_MEMORY);
     nk_buffer_init(&cmds, &s_nk_alloc, 4096);
+    vec_run_reset(&sf->runs);
+    s_script_converting = sf;
     nk_convert(&s_script_ctx, &cmds, &vbuf, &ebuf, &config);
+    s_script_converting = NULL;
+    vec_run_reset(&s_script_anchors);
+    s_script_anchor_open = -1;
 
     /* The context forgets the list when it is cleared: the frame keeps its
      * own copy of it, and the memory it was laid out in
@@ -1026,6 +1198,39 @@ void UI_ScriptFrameEnd(void)
     SDL_LockMutex(s_script_lock);
     s_script_shown = back;
     SDL_UnlockMutex(s_script_lock);
+}
+
+bool UI_AnchorBegin(const struct ui_anchor *anchor, vec2_t vres)
+{
+    if(!s_script_ctx.current || s_script_anchor_open >= 0)
+        return false;
+
+    struct anchor_run run = (struct anchor_run){
+        .anchor = *anchor,
+        .vres = vres,
+        .id = vec_size(&s_script_anchors)
+    };
+    if(!vec_run_push(&s_script_anchors, run))
+        return false;
+
+    s_script_anchor_open = run.id;
+    anchor_mark_push(run.id, false);
+    return true;
+}
+
+void UI_AnchorEnd(void)
+{
+    if(s_script_anchor_open < 0)
+        return;
+    if(s_script_ctx.current) {
+        anchor_mark_push(s_script_anchor_open, true);
+    }
+    s_script_anchor_open = -1;
+}
+
+bool UI_AnchorOpen(void)
+{
+    return (s_script_anchor_open >= 0);
 }
 
 void UI_HandleEvent(SDL_Event *evt)
@@ -1056,6 +1261,18 @@ void UI_DrawTextOutlined(const char *text, struct rect rect, struct rgba rgba, s
                          bool centred)
 {
     struct text_desc d = (struct text_desc){.rect = rect, .rgba = rgba, .outline = outline, .centred = centred};
+    pf_strlcpy(d.text, text, sizeof(d.text));
+    ui_label_push(&d);
+}
+
+void UI_DrawTextAnchored(const char *text, struct rect rect, struct rgba rgba, struct rgba outline,
+                         bool centred, const struct ui_anchor *anchor)
+{
+    struct text_desc d = (struct text_desc){.rect = rect, .rgba = rgba, .outline = outline, .centred = centred,
+        .anchored = (anchor != NULL)};
+    if(anchor) {
+        d.anchor = *anchor;
+    }
     pf_strlcpy(d.text, text, sizeof(d.text));
     ui_label_push(&d);
 }

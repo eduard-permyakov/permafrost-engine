@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -46,6 +46,7 @@
 #include "py_pickle.h"
 #include "py_console.h"
 #include "py_prof.h"
+#include "py_entity.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../lib/public/vec.h"
 #include "../lib/public/lockfree.h"
@@ -61,6 +62,7 @@
 #include "../settings.h"
 #include "../main.h"
 #include "../ui.h"
+#include "../entity.h"
 
 #include <assert.h>
 
@@ -152,6 +154,8 @@ static PyObject *PyWindow_font_height(PyWindowObject *self);
 static PyObject *PyWindow_layout_space_begin(PyWindowObject *self, PyObject *args);
 static PyObject *PyWindow_layout_space_push(PyWindowObject *self, PyObject *args);
 static PyObject *PyWindow_layout_space_end(PyWindowObject *self);
+static PyObject *PyWindow_anchor_begin(PyWindowObject *self, PyObject *args);
+static PyObject *PyWindow_anchor_end(PyWindowObject *self);
 static PyObject *PyWindow_stroke_line(PyWindowObject *self, PyObject *args);
 static PyObject *PyWindow_fill_rect(PyWindowObject *self, PyObject *args);
 static PyObject *PyWindow_stroke_rect(PyWindowObject *self, PyObject *args);
@@ -466,6 +470,17 @@ static PyMethodDef PyWindow_methods[] = {
     {"layout_space_end", 
     (PyCFunction)PyWindow_layout_space_end, METH_NOARGS,
     "End the layout space."},
+
+    {"anchor_begin",
+    (PyCFunction)PyWindow_anchor_begin, METH_VARARGS,
+    "Begin a run of widgets laid out by a point in the world: an entity's top or an (X, Y, Z) point, "
+    "and the (X, Y) position on the screen, in pixels, that it was laid out at, as 'top_screen_pos' "
+    "gives it. Each frame the run is shown it is moved by as much as the point has moved on the "
+    "screen since, so that it keeps to it while the camera moves."},
+
+    {"anchor_end",
+    (PyCFunction)PyWindow_anchor_end, METH_NOARGS,
+    "End the anchored run. A run still open as the window's update returns ends there."},
 
     {"stroke_line", 
     (PyCFunction)PyWindow_stroke_line, METH_VARARGS,
@@ -793,6 +808,34 @@ static int parse_nine_patch(PyObject *tuple, struct nk_nine_slice_texpath *out)
     out->tile = (PyTuple_GET_SIZE(tuple) == 6) && PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 5));
 
     return 0;
+}
+
+static bool parse_anchor(PyObject *anchor, PyObject *pos, struct ui_anchor *out)
+{
+    float x, y, z;
+    if(!PyTuple_Check(pos) || !PyArg_ParseTuple(pos, "ff", &x, &y) || !isfinite(x) || !isfinite(y)) {
+        PyErr_SetString(PyExc_TypeError, "The anchor's position on the screen must be a tuple of 2 finite numbers.");
+        return false;
+    }
+    out->seen = (vec2_t){x, y};
+
+    uint32_t uid;
+    if(S_Entity_Check(anchor) && S_Entity_UIDForObj(anchor, &uid)) {
+        out->entity = true;
+        out->uid = uid;
+        out->pos = Entity_TopCenterPointWS(uid);
+        return true;
+    }
+
+    if(!PyTuple_Check(anchor) || !PyArg_ParseTuple(anchor, "fff", &x, &y, &z)
+    || !isfinite(x) || !isfinite(y) || !isfinite(z)) {
+        PyErr_SetString(PyExc_TypeError, "The anchor must be an entity or a tuple of 3 finite numbers (X, Y, Z).");
+        return false;
+    }
+    out->entity = false;
+    out->uid = 0;
+    out->pos = (vec3_t){x, y, z};
+    return true;
 }
 
 static struct nk_rect indicator_bounds(struct nk_rect parent, float percent)
@@ -1972,6 +2015,48 @@ static PyObject *PyWindow_layout_space_end(PyWindowObject *self)
     Py_RETURN_NONE;
 }
 
+static PyObject *PyWindow_anchor_begin(PyWindowObject *self, PyObject *args)
+{
+    PyObject *anchor, *pos;
+
+    if(!PyArg_ParseTuple(args, "OO", &anchor, &pos)) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be an entity or an (X, Y, Z) point, and the "
+            "(X, Y) position on the screen it was seen at.");
+        return NULL;
+    }
+
+    if(!s_nk_ctx->current || strcmp(s_nk_ctx->current->name_string, self->name)) {
+        PyErr_SetString(PyExc_RuntimeError, "An anchored run can only be begun while its window is updating.");
+        return NULL;
+    }
+
+    if(UI_AnchorOpen()) {
+        PyErr_SetString(PyExc_RuntimeError, "An anchored run is already open: 'anchor_end' must end it first.");
+        return NULL;
+    }
+
+    struct ui_anchor parsed;
+    if(!parse_anchor(anchor, pos, &parsed))
+        return NULL;
+
+    if(!UI_AnchorBegin(&parsed, UI_ArAdjustedVRes(TO_VEC2T(self->virt_res)))) {
+        PyErr_SetString(PyExc_RuntimeError, "The anchored run could not be begun.");
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyWindow_anchor_end(PyWindowObject *self)
+{
+    if(!UI_AnchorOpen()) {
+        PyErr_SetString(PyExc_RuntimeError, "There is no anchored run to end.");
+        return NULL;
+    }
+
+    UI_AnchorEnd();
+    Py_RETURN_NONE;
+}
+
 static PyObject *PyWindow_stroke_line(PyWindowObject *self, PyObject *args)
 {
     float x0, y0, x1, y1, thickness;
@@ -3129,6 +3214,7 @@ static void active_windows_update(void)
             if(!call_registered((PyObject*)win, "update") && !PyErr_Occurred()) {
                 win->hide = true;
             }
+            UI_AnchorEnd();
             PERF_POP();
         }
 
@@ -3399,3 +3485,7 @@ int S_UI_ParseNinePatch(PyObject *tuple, struct nk_nine_slice_texpath *out)
     return parse_nine_patch(tuple, out);
 }
 
+bool S_UI_ParseAnchor(PyObject *anchor, PyObject *pos, struct ui_anchor *out)
+{
+    return parse_anchor(anchor, pos, out);
+}

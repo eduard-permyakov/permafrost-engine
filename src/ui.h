@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2017-2023 Eduard Permyakov 
+ *  Copyright (C) 2017-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -51,6 +51,18 @@ struct rgba{
     unsigned char r, g, b, a;
 };
 
+/* A point in the world the scripts lay widgets out by: an entity's top centre,
+ * else a fixed point
+ */
+struct ui_anchor{
+    bool     entity;
+    uint32_t uid;
+    /* The point, or the entity's top centre as the script saw it */
+    vec3_t   pos;
+    /* Where the script saw the point on the screen, in pixels */
+    vec2_t   seen;
+};
+
 /* When the window is anchored to more than one point in a single dimension, the aspect ratio of the window 
  * will change as the screen aspect ratio changes. For example, anchoring a full-screen window to the top,
  * bottom, left and right edges will ensure that it always takes up the entire screen regardless of resolution.
@@ -78,6 +90,11 @@ void               UI_HandleEvent(SDL_Event *evt);
 void               UI_DrawText(const char *text, struct rect rect, struct rgba rgba);
 void               UI_DrawTextOutlined(const char *text, struct rect rect, struct rgba rgba, struct rgba outline,
                                        bool centred);
+/* A label that is moved with its anchor, if it is given one, as it is shown,
+ * as are the widgets of an anchored run
+ */
+void               UI_DrawTextAnchored(const char *text, struct rect rect, struct rgba rgba, struct rgba outline,
+                                       bool centred, const struct ui_anchor *anchor);
 vec2_t             UI_GetTextVres(void);
 void               UI_LoadingScreenTick(void);
 
@@ -102,6 +119,15 @@ void               UI_ScriptFrameAsk(void);
 bool               UI_ScriptFrameAsked(void);
 void               UI_ScriptFrameBegin(void);
 void               UI_ScriptFrameEnd(void);
+/* An anchored run: the widgets drawn into the scripts' current window between
+ * Begin and End were laid out by where the script saw the anchor, and each
+ * frame they are shown they are moved by as much as it has moved on the screen
+ * since. 'vres' is the window's. Begin fails with no window being drawn or
+ * with a run already open.
+ */
+bool               UI_AnchorBegin(const struct ui_anchor *anchor, vec2_t vres);
+void               UI_AnchorEnd(void);
+bool               UI_AnchorOpen(void);
 void               UI_ClearState(void);
 
 const char        *UI_GetActiveFont(void);

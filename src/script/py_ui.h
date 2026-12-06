@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -41,12 +41,15 @@
 
 struct nk_context;
 struct nk_nine_slice_texpath;
+struct ui_anchor;
 
 bool      S_UI_Init(struct nk_context *ctx);
 void      S_UI_Shutdown(void);
 void      S_UI_Update(void);
 void      S_UI_PyRegister(PyObject *module);
 int       S_UI_ParseNinePatch(PyObject *tuple, struct nk_nine_slice_texpath *out);
+/* An entity or an (X, Y, Z) point, and the (X, Y) pixel it was seen at; raises if they are not */
+bool      S_UI_ParseAnchor(PyObject *anchor, PyObject *pos, struct ui_anchor *out);
 PyObject *S_UI_ActiveWindow(void);
 
 /* Publishes where the windows are for the engine's input handlers; done

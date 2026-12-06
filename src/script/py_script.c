@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -280,8 +280,8 @@ static PyObject *PyPf_closest_adjacent_pos(PyObject *self, PyObject *args);
 static PyObject *PyPf_debug_desc(PyObject *self, PyObject *args);
 static PyObject *PyPf_map_reachable_now(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_map_pos_under_cursor(PyObject *self);
-static PyObject *PyPf_draw_text(PyObject *self, PyObject *args);
-static PyObject *PyPf_draw_text_outlined(PyObject *self, PyObject *args);
+static PyObject *PyPf_draw_text(PyObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *PyPf_draw_text_outlined(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_dump_framebuffer(PyObject *self, PyObject *args);
 static PyObject *PyPf_storage_site_show_ui(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_garrison_ui_font_color(PyObject *self, PyObject *args);
@@ -1214,15 +1214,17 @@ static PyMethodDef pf_module_methods[] = {
     "Enable or disable issuing move orders by right-clicking."},
 
     {"draw_text",
-    (PyCFunction)PyPf_draw_text, METH_VARARGS,
+    (PyCFunction)PyPf_draw_text, METH_VARARGS | METH_KEYWORDS,
     "Draw a text label with the specified bounds (X, Y, W, H) )and with the specified color (R, G, B, A). "
-    "The label lasts for one frame, meaning this should be called every tick to keep the label fixed."},
+    "The label lasts for one frame, meaning this should be called every tick to keep the label fixed. "
+    "An 'anchor' keyword of an entity or an (X, Y, Z) point and the (X, Y) position on the screen it was "
+    "seen at keeps the label to the point while the camera moves, as 'Window.anchor_begin' does."},
 
     {"draw_text_outlined",
-    (PyCFunction)PyPf_draw_text_outlined, METH_VARARGS,
+    (PyCFunction)PyPf_draw_text_outlined, METH_VARARGS | METH_KEYWORDS,
     "Draw a text label with the specified bounds (X, Y, W, H) and color (R, G, B, A), outlined in the "
     "specified color (R, G, B, A), and centred across the bounds if the last argument is true. The label "
-    "lasts for one frame."},
+    "lasts for one frame. It takes an 'anchor' keyword as 'draw_text' does."},
 
     {"dump_framebuffer",
     (PyCFunction)PyPf_dump_framebuffer, METH_VARARGS,
@@ -4773,20 +4775,47 @@ static struct rect text_rect_for_labels(struct rect rect)
     };
 }
 
-static PyObject *PyPf_draw_text(PyObject *self, PyObject *args)
+/* The labels' 'anchor' keyword: None, or a pair of an entity or point and
+ * where on the screen it was seen
+ */
+static bool parse_label_anchor(PyObject *arg, struct ui_anchor *out, bool *out_anchored)
+{
+    *out_anchored = false;
+    if(!arg || arg == Py_None)
+        return true;
+
+    if(!PyTuple_Check(arg) || PyTuple_GET_SIZE(arg) != 2) {
+        PyErr_SetString(PyExc_TypeError, "The anchor must be a tuple of an entity or an (X, Y, Z) point, "
+            "and the (X, Y) position on the screen it was seen at.");
+        return false;
+    }
+    if(!S_UI_ParseAnchor(PyTuple_GET_ITEM(arg, 0), PyTuple_GET_ITEM(arg, 1), out))
+        return false;
+    *out_anchored = true;
+    return true;
+}
+
+static PyObject *PyPf_draw_text(PyObject *self, PyObject *args, PyObject *kwargs)
 {
     const char *text;
     struct rect rect;
     int r, g, b, a;
     int tint_r = 0, tint_g = 0, tint_b = 0, tint_a = 255;
+    PyObject *anchor_arg = NULL;
+    static char *kwlist[] = {"text", "bounds", "color", "tint", "anchor", NULL};
 
-    if(!PyArg_ParseTuple(args, "s(iiii)(iiii)|(iiii)", &text, &rect.x, &rect.y, &rect.w, &rect.h, &r, &g, &b, &a,
-        &tint_r, &tint_g, &tint_b, &tint_a)) {
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "s(iiii)(iiii)|(iiii)O", kwlist, &text, &rect.x, &rect.y,
+        &rect.w, &rect.h, &r, &g, &b, &a, &tint_r, &tint_g, &tint_b, &tint_a, &anchor_arg)) {
         PyErr_SetString(PyExc_TypeError, 
             "Expecting 3 arguments: A text string, a tuple of 4 ints (bounds) and a tuple of 4 ints (RGBA color). "
             "Optionally an extra RGBA tuple can be supplied to customize the tint RGBA color.");
         return NULL;
     }
+
+    struct ui_anchor anchor;
+    bool anchored;
+    if(!parse_label_anchor(anchor_arg, &anchor, &anchored))
+        return NULL;
 
     struct rect adj_rect = text_rect_for_labels(rect);
     struct rect shifted_rect = (struct rect){
@@ -4796,28 +4825,38 @@ static PyObject *PyPf_draw_text(PyObject *self, PyObject *args)
         adj_rect.h
     };
 
-    UI_DrawText(text, shifted_rect, (struct rgba){tint_r, tint_g, tint_b, tint_a});
-    UI_DrawText(text, adj_rect, (struct rgba){r, g, b, a});
+    const struct rgba none = (struct rgba){0, 0, 0, 0};
+    UI_DrawTextAnchored(text, shifted_rect, (struct rgba){tint_r, tint_g, tint_b, tint_a}, none, false,
+        anchored ? &anchor : NULL);
+    UI_DrawTextAnchored(text, adj_rect, (struct rgba){r, g, b, a}, none, false, anchored ? &anchor : NULL);
     Py_RETURN_NONE;
 }
 
-static PyObject *PyPf_draw_text_outlined(PyObject *self, PyObject *args)
+static PyObject *PyPf_draw_text_outlined(PyObject *self, PyObject *args, PyObject *kwargs)
 {
     const char *text;
     struct rect rect;
     int r, g, b, a;
     int out_r, out_g, out_b, out_a;
     int centred = 0;
+    PyObject *anchor_arg = NULL;
+    static char *kwlist[] = {"text", "bounds", "color", "outline", "centred", "anchor", NULL};
 
-    if(!PyArg_ParseTuple(args, "s(iiii)(iiii)(iiii)|i", &text, &rect.x, &rect.y, &rect.w, &rect.h, &r, &g,
-        &b, &a, &out_r, &out_g, &out_b, &out_a, &centred)) {
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "s(iiii)(iiii)(iiii)|iO", kwlist, &text, &rect.x, &rect.y,
+        &rect.w, &rect.h, &r, &g, &b, &a, &out_r, &out_g, &out_b, &out_a, &centred, &anchor_arg)) {
         PyErr_SetString(PyExc_TypeError,
             "Expecting 4 or 5 arguments: A text string, a tuple of 4 ints (bounds), two tuples of 4 ints "
             "(RGBA color and RGBA outline color) and optionally whether the text is centred.");
         return NULL;
     }
-    UI_DrawTextOutlined(text, text_rect_for_labels(rect), (struct rgba){r, g, b, a},
-        (struct rgba){out_r, out_g, out_b, out_a}, centred);
+
+    struct ui_anchor anchor;
+    bool anchored;
+    if(!parse_label_anchor(anchor_arg, &anchor, &anchored))
+        return NULL;
+
+    UI_DrawTextAnchored(text, text_rect_for_labels(rect), (struct rgba){r, g, b, a},
+        (struct rgba){out_r, out_g, out_b, out_a}, centred, anchored ? &anchor : NULL);
     Py_RETURN_NONE;
 }
 
