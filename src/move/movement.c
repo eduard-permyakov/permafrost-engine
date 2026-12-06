@@ -1726,6 +1726,10 @@ static void update_flock_arrival_fields(void)
             flock->plan_pending = false;
             continue;
         }
+        if(Move_ArrivalGroup_Inert(&flock->arrival, kh_size(flock->ents))) {
+            flock->plan_pending = false;
+            continue;
+        }
 
         STALLOC(struct arrival_member, members, kh_size(flock->ents));
         int n = build_arrival_members(flock, members, kh_size(flock->ents));
@@ -7476,9 +7480,29 @@ static void pivot_held_still_units(void)
     }
 }
 
-/* The first part of the submit: the flocks and the navigation map are brought
- * up to date. The snapshot taken by the second part reads the map as this
- * part published it.
+/* The floods that may still read the older world are joined and the tick's
+ * snapshot is let go of, so that the game may refill that world.
+ */
+void Move_TickRelease(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    uint64_t tick_start = SDL_GetPerformanceCounter();
+
+    uint64_t phase_start = SDL_GetPerformanceCounter();
+    N_JoinStaleCarriedAsyncFields();
+    s_last_nav_tick_stats.carry_join_us =
+        perf_ticks_to_us(SDL_GetPerformanceCounter() - phase_start);
+
+    phase_start = SDL_GetPerformanceCounter();
+    move_release_gamestate();
+    s_prepare_copy_ticks = SDL_GetPerformanceCounter() - phase_start;
+
+    s_last_nav_tick_stats.main_us +=
+        perf_ticks_to_us(SDL_GetPerformanceCounter() - tick_start);
+}
+
+/* The flocks and the navigation map are brought up to date. The snapshot
+ * taken by the submit reads the map as this part published it.
  */
 void Move_TickPrepare(void)
 {
@@ -7491,15 +7515,6 @@ void Move_TickPrepare(void)
     uint64_t tick_start = SDL_GetPerformanceCounter();
 
     uint64_t phase_start = SDL_GetPerformanceCounter();
-    N_JoinStaleCarriedAsyncFields();
-    s_last_nav_tick_stats.carry_join_us =
-        perf_ticks_to_us(SDL_GetPerformanceCounter() - phase_start);
-
-    phase_start = SDL_GetPerformanceCounter();
-    move_release_gamestate();
-    s_prepare_copy_ticks = SDL_GetPerformanceCounter() - phase_start;
-
-    phase_start = SDL_GetPerformanceCounter();
     disband_empty_flocks();
     update_flock_arrival_fields();
     s_last_nav_tick_stats.flock_us =
@@ -7804,6 +7819,18 @@ bool Move_TickFinished(void)
     return nav_tick_finish_work(false) == WORK_COMPLETE;
 }
 
+bool Move_TickAwait(uint32_t max_us)
+{
+    ASSERT_IN_MAIN_THREAD();
+    uint64_t end = SDL_GetPerformanceCounter() + (uint64_t)max_us * SDL_GetPerformanceFrequency() / 1000000;
+    while(nav_tick_finish_work(false) != WORK_COMPLETE) {
+        if(Sched_IsEventBlocked(s_tick_task_tid) || SDL_GetPerformanceCounter() > end)
+            return false;
+        SDL_Delay(0);
+    }
+    return true;
+}
+
 bool Move_TickConsume(void)
 {
     ASSERT_IN_MAIN_THREAD();
@@ -8067,19 +8094,13 @@ bool Move_HasWork(void)
     return (queue_size(s_move_commands) > 0);
 }
 
-void Move_FlushWork(const struct move_world *world)
+void Move_FlushWork(void)
 {
     /* Discard the results of the last
      * movement tick.
      */
     if(nav_tick_finish_work(true) == WORK_INCOMPLETE) {
         nav_cancel_gpu_work();
-    }
-    /* The first part of a split submit released the snapshot the drain below
-     * reads.
-     */
-    if(world) {
-        move_take_world(world);
     }
 
     stalloc_clear(&s_move_work.mem);

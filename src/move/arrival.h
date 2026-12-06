@@ -182,6 +182,8 @@ void Move_ArrivalGroup_Plan(struct arrival_group *grp, const struct map *map, ve
                             const struct arrival_member *members, int nmembers, bool roads);
 void Move_ArrivalGroup_RequestFields(const struct arrival_group *grp, const struct map *map);
 bool Move_ArrivalGroup_IsActive(const struct arrival_group *grp);
+/* Whether the group holds no ground and a plan or update with 'nmembers' members builds none */
+bool Move_ArrivalGroup_Inert(const struct arrival_group *grp, int nmembers);
 struct arrival_state *Move_ArrivalGroup_ForLayer(const struct arrival_group *grp, enum nav_layer layer);
 void Move_ArrivalGroup_RenderDebug(const struct arrival_group *grp, const struct camera *cam,
                                    const struct map *map, dest_id_t dest_id, vec3_t color,

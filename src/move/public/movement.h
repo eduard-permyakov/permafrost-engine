@@ -89,10 +89,8 @@ struct move_world{
 bool Move_Init(const struct map *map, const struct move_world *world);
 void Move_Shutdown(void);
 bool Move_HasWork(void);
-/* Drop the tick in flight and take up the orders given; a new 'world' is
- * wanted when the last one was let go of by Move_TickPrepare.
- */
-void Move_FlushWork(const struct move_world *world);
+/* Drop the tick in flight and take up the orders given */
+void Move_FlushWork(void);
 
 int  Move_HzCount(enum movement_hz hz);
 /* The configured rate, which the next tick submitted runs at */
@@ -155,15 +153,18 @@ struct move_output{
 };
 
 /* The passes of a tick on the main thread, in the order they are run. The
- * first three follow a finished tick; the last two start the next.
+ * first four follow a finished tick; the last three start the next.
  */
 bool Move_TickFinished(void);
+/* Wait up to 'max_us' for the tick in flight to finish */
+bool Move_TickAwait(uint32_t max_us);
 /* Join the tick in flight, which reads the other subsystems' state */
 void Move_FinishTick(void);
 bool Move_TickConsume(void);
 void Move_TickResume(void);
 void Move_TickPivot(void);
 void Move_TickCommands(void);
+void Move_TickRelease(void);
 void Move_TickPrepare(void);
 void Move_TickSubmit(const struct move_world *world, enum movement_hz hz);
 void Move_Output(struct move_output *out);

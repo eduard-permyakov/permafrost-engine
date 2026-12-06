@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2019-2023 Eduard Permyakov 
+ *  Copyright (C) 2019-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -57,6 +57,11 @@ void      G_Pos_SetReach(uint32_t uid, float reach);
 
 bg_ent_t *G_Pos_CopyBitmapGrid(void);
 bg_ent_t *G_Pos_CopyBitmapGridInto(bg_ent_t *dst);
+/* The grid packed on the main thread may be copied on any thread until it
+ * next changes.
+ */
+void      G_Pos_PackBitmapGrid(void);
+bg_ent_t *G_Pos_CopyPackedBitmapGridInto(bg_ent_t *dst);
 void      G_Pos_DestroyBitmapGrid(bg_ent_t *tree);
 int       G_Pos_EntsInCircleWithPredFrom(bg_ent_t *tree, khash_t(id) *flags, 
                                          vec2_t xz_point, float range, 

@@ -1185,6 +1185,18 @@ bool Move_ArrivalGroup_IsActive(const struct arrival_group *grp)
     return false;
 }
 
+bool Move_ArrivalGroup_Inert(const struct arrival_group *grp, int nmembers)
+{
+    /* A layer made for too few members to fill a ball is never built */
+    if(nmembers >= ARRIVAL_MIN_UNITS)
+        return false;
+    for(int l = 0; l < NAV_LAYER_MAX; l++) {
+        if(grp->layers[l])
+            return false;
+    }
+    return true;
+}
+
 static void arrival_group_update(struct arrival_group *grp, const struct map *map,
                                  vec2_t target_xz, const struct arrival_member *members,
                                  int nmembers, bool plan, bool roads)

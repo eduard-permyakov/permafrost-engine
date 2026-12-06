@@ -1,6 +1,6 @@
 /* 
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2019-2023 Eduard Permyakov 
+ *  Copyright (C) 2019-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -878,6 +878,25 @@ bg_ent_t *G_Pos_CopyBitmapGridInto(bg_ent_t *dst)
         return G_Pos_CopyBitmapGrid();
     bg_ent_cleanup(&s_postree);
     bg_ent_copy_into(&s_postree, dst);
+    return dst;
+}
+
+void G_Pos_PackBitmapGrid(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    bg_ent_cleanup(&s_postree);
+}
+
+bg_ent_t *G_Pos_CopyPackedBitmapGridInto(bg_ent_t *dst)
+{
+    if(dst) {
+        bg_ent_copy_into(&s_postree, dst);
+        return dst;
+    }
+    dst = PF_MALLOC(sizeof(bg_ent_t));
+    if(!dst)
+        return NULL;
+    bg_ent_copy(&s_postree, dst);
     return dst;
 }
 

@@ -44,19 +44,20 @@
 #include "snapshot.h"
 #include "public/game.h"
 #include "../move/public/movement.h"
-#include "../config.h"
 #include "../asset/public/asset_load.h"
 #include "../event/public/event.h"
 #include "../entity.h"
 #include "../main.h"
 #include "../perf/public/perf.h"
 #include "../script/public/script.h"
+#include "../sched/public/sched.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
 #include "../map/public/map.h"
 #include "../anim/public/anim.h"
 #include "../lib/public/attr.h"
 #include "../lib/public/khash.h"
+#include "../lib/public/lockfree.h"
 #include "../lib/public/vec.h"
 
 #include <assert.h>
@@ -101,12 +102,25 @@ struct world_gens{
     uint64_t factions;
 };
 
+/* The tables of a world copied on the workers, which of them are stale, and
+ * the tasks copying them
+ */
+struct world_copy{
+    struct move_world *world;
+    struct world_gens  gens;
+    bool               flags;
+    bool               radiuses;
+    bool               factions;
+    uint32_t           tids[2];
+    struct future      futures[2];
+    size_t             ntasks;
+};
+
 VEC_TYPE(seg, struct interp_seg)
 VEC_IMPL(static inline, seg, struct interp_seg)
 
 static void move_tick(void *user, void *event);
 static void handle_hz_update(enum eventtype curr);
-static void handle_split_submit(void);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -141,6 +155,8 @@ static uint64_t                s_aabb_cursors[2];
  * that still stand holds the sources.
  */
 static struct world_gens       s_world_gens[2];
+/* The copy of the older world's tables under way */
+static struct world_copy       s_world_copy;
 
 static unsigned long           s_last_tick = 0;
 
@@ -149,18 +165,6 @@ static bool                    s_move_hz_dirty = false;
 /* The rate of the tick last submitted */
 static enum movement_hz        s_work_hz = MOVE_HZ_20;
 static bool                    s_move_tick_queued = false;
-/* A tick's main-thread work is split across two frames: the consume half runs
- * on the tick event's frame, the snapshot + submit half on the next frame, so
- * no single frame carries the whole stall. */
-static bool                    s_move_split_pending = false;
-/* The first part of a split submit ran and released the snapshot */
-static bool                    s_submit_prepared = false;
-/* Smoothed cost of the two submit halves, for fitting them into the frame
- * that consumed the last tick. */
-static double                  s_prepare_ema_us = 8000.0;
-static double                  s_submit_ema_us = 8000.0;
-static unsigned long           s_split_frame;
-static enum movement_hz        s_split_hz;
 
 static uint32_t                s_interp_nunits;
 static uint32_t                s_interp_us;
@@ -506,37 +510,81 @@ static khash_t(aabb) *world_update_aabbs(khash_t(aabb) *cache, uint64_t *cursor)
     PERF_RETURN(cache);
 }
 
-static const struct move_world *world_fill(void)
+static struct result world_copy_grid_task(void *arg)
 {
-    PERF_ENTER();
+    struct move_world *world = arg;
+    world->postree = G_Pos_CopyPackedBitmapGridInto(world->postree);
+    return NULL_RESULT;
+}
+
+static struct result world_copy_tables_task(void *arg)
+{
+    struct world_copy *copy = arg;
+    struct move_world *world = copy->world;
+    if(copy->flags) {
+        world->flags = G_FlagsCopyTableInto(world->flags);
+    }
+    world->positions = G_Pos_CopyTableInto(world->positions);
+    if(copy->radiuses) {
+        world->sel_radiuses =
+            G_SelectionRadiusCopyTableInto(world->sel_radiuses);
+    }
+    if(copy->factions) {
+        world->faction_ids =
+            G_FactionIDCopyTableInto(world->faction_ids);
+    }
+    return NULL_RESULT;
+}
+
+static void world_copy_start(struct world_copy *copy, task_func_t code, void *arg)
+{
+    LF_STORE(&copy->futures[copy->ntasks].status, FUTURE_INCOMPLETE, LF_SC);
+    copy->tids[copy->ntasks] = Sched_Create(0, code, arg, "move::world_copy",
+        &copy->futures[copy->ntasks], 0);
+    if(copy->tids[copy->ntasks] == NULL_TID) {
+        code(arg);
+    }else{
+        copy->ntasks++;
+    }
+}
+
+/* The older world's tables start to be copied on the workers; nothing may
+ * change them until world_fill_end.
+ */
+static void world_fill_begin(void)
+{
     s_world_slot ^= 1;
     struct move_world *world = &s_worlds[s_world_slot];
-
-    G_Snapshot_Release(s_world_snaps[s_world_slot]);
-    struct world_snapshot *snap = G_Snapshot_Publish(MOVE_SNAP_SECTIONS);
-    s_world_snaps[s_world_slot] = snap;
-
-    struct world_gens *gens = &s_world_gens[s_world_slot];
+    const struct world_gens *gens = &s_world_gens[s_world_slot];
     struct world_gens curr = (struct world_gens){
         .flags = G_FlagsGen(),
         .radiuses = G_SelectionRadiusGen(),
         .factions = G_FactionIDGen()
     };
-    if(!gens->valid || gens->flags != curr.flags) {
-        world->flags = G_FlagsCopyTableInto(world->flags);
-    }
-    world->positions = G_Pos_CopyTableInto(world->positions);
-    world->postree = G_Pos_CopyBitmapGridInto(world->postree);
-    if(!gens->valid || gens->radiuses != curr.radiuses) {
-        world->sel_radiuses =
-            G_SelectionRadiusCopyTableInto(world->sel_radiuses);
-    }
-    if(!gens->valid || gens->factions != curr.factions) {
-        world->faction_ids =
-            G_FactionIDCopyTableInto(world->faction_ids);
-    }
-    curr.valid = world->flags && world->sel_radiuses && world->faction_ids;
-    *gens = curr;
+    s_world_copy = (struct world_copy){
+        .world = world,
+        .gens = curr,
+        .flags = !gens->valid || gens->flags != curr.flags,
+        .radiuses = !gens->valid || gens->radiuses != curr.radiuses,
+        .factions = !gens->valid || gens->factions != curr.factions
+    };
+    G_Pos_PackBitmapGrid();
+    world_copy_start(&s_world_copy, world_copy_grid_task, world);
+    world_copy_start(&s_world_copy, world_copy_tables_task, &s_world_copy);
+}
+
+static const struct move_world *world_fill_end(void)
+{
+    PERF_ENTER();
+    struct move_world *world = &s_worlds[s_world_slot];
+
+    G_Snapshot_Release(s_world_snaps[s_world_slot]);
+    struct world_snapshot *snap = G_Snapshot_Publish(MOVE_SNAP_SECTIONS);
+    s_world_snaps[s_world_slot] = snap;
+    Sched_AwaitAll(s_world_copy.tids, s_world_copy.futures, s_world_copy.ntasks);
+
+    s_world_gens[s_world_slot] = s_world_copy.gens;
+    s_world_gens[s_world_slot].valid = world->flags && world->sel_radiuses && world->faction_ids;
     world->transforms = G_Snapshot_TransformTable(snap);
     world->aabbs = world_update_aabbs(world->aabbs, &s_aabb_cursors[s_world_slot]);
     world->footprints = G_Snapshot_FootprintTable(snap);
@@ -547,6 +595,12 @@ static const struct move_world *world_fill(void)
     world->player_controllable = G_Snapshot_PlayerFactions(snap);
 
     PERF_RETURN(world);
+}
+
+static const struct move_world *world_fill(void)
+{
+    world_fill_begin();
+    return world_fill_end();
 }
 
 static void world_destroy(int slot)
@@ -854,7 +908,7 @@ static void output_apply(const struct move_output *out)
 /* The results of the tick that ran enter the game, and the orders given since
  * are taken up.
  */
-static void tick_consume(enum eventtype curr_event, enum movement_hz hz)
+static void tick_consume(enum eventtype curr_event)
 {
     ASSERT_IN_MAIN_THREAD();
     PERF_PUSH("movement::tick");
@@ -892,33 +946,26 @@ static void tick_consume(enum eventtype curr_event, enum movement_hz hz)
     stats->cmds_us = ticks_to_us(SDL_GetPerformanceCounter() - phase_start);
 
     stats->main_us = ticks_to_us(SDL_GetPerformanceCounter() - tick_start);
-
-    s_move_split_pending = true;
-    s_split_frame = g_frame_idx;
-    s_split_hz = hz;
     PERF_POP();
-}
-
-static void tick_prepare(void)
-{
-    struct move_output out;
-    Move_TickPrepare();
-    Move_Output(&out);
-    output_apply(&out);
-    s_submit_prepared = true;
 }
 
 static void tick_submit(enum movement_hz hz)
 {
-    if(!s_submit_prepared)
-        tick_prepare();
-    s_submit_prepared = false;
-
-    uint64_t fill_start = SDL_GetPerformanceCounter();
-    const struct move_world *world = world_fill();
-    uint32_t fill_us = ticks_to_us(SDL_GetPerformanceCounter() - fill_start);
-
     struct move_output out;
+    Move_TickRelease();
+    /* The tables are copied on the workers alongside the rest of the prepare */
+    uint64_t fill_start = SDL_GetPerformanceCounter();
+    world_fill_begin();
+    uint64_t fill_ticks = SDL_GetPerformanceCounter() - fill_start;
+
+    Move_TickPrepare();
+    Move_Output(&out);
+    output_apply(&out);
+
+    fill_start = SDL_GetPerformanceCounter();
+    const struct move_world *world = world_fill_end();
+    uint32_t fill_us = ticks_to_us(fill_ticks + SDL_GetPerformanceCounter() - fill_start);
+
     Move_TickSubmit(world, hz);
     Move_Output(&out);
     output_apply(&out);
@@ -991,7 +1038,7 @@ static void move_tick(void *user, void *event)
 {
     /* A tick that cannot start this frame runs on the first frame that
      * allows it; at most one is kept, so a backlog never builds. */
-    if(g_frame_idx == s_last_tick || s_move_split_pending) {
+    if(g_frame_idx == s_last_tick) {
         s_move_tick_queued = true;
         return;
     }
@@ -999,22 +1046,25 @@ static void move_tick(void *user, void *event)
     enum eventtype curr_event = (uintptr_t)user;
     enum movement_hz hz = event_to_hz(curr_event);
 
-    if(!Move_TickFinished()) {
+    /* The tick's results enter the game on its own event; one not done is
+     * waited for, for at most a period, before it is left to a later frame
+     */
+    if(!Move_TickAwait(1000000 / Move_HzCount(hz))) {
         s_move_tick_queued = true;
         Move_TickStats()->nlate++;
         return;
     }
 
     s_move_tick_queued = false;
-    tick_consume(curr_event, hz);
-    handle_split_submit();
+    tick_consume(curr_event);
+    tick_submit(hz);
 }
 
 static void handle_queued_tick(void)
 {
     if(!s_move_tick_queued)
         return;
-    if(g_frame_idx == s_last_tick || s_move_split_pending)
+    if(g_frame_idx == s_last_tick)
         return;
 
     if(!Move_TickFinished()) {
@@ -1026,54 +1076,8 @@ static void handle_queued_tick(void)
     enum eventtype curr_event = event_for_hz(hz);
 
     s_move_tick_queued = false;
-    tick_consume(curr_event, hz);
-    handle_split_submit();
-}
-
-/* Below 20 Hz the tick's period leaves room to put the map update and the
- * snapshot with the submit on frames of their own, so no one frame carries
- * both.
- */
-#define SPLIT_FRAME_BUDGET_US   (0.85 * 1e6 / CONFIG_SCHED_TARGET_FPS)
-
-static bool frame_has_room_for(double cost_us)
-{
-    double elapsed_us = (SDL_GetPerformanceCounter() - Perf_FrameStartTicks())
-                      * 1e6 / SDL_GetPerformanceFrequency();
-    return elapsed_us + cost_us < SPLIT_FRAME_BUDGET_US;
-}
-
-static void ema_note(double *ema, uint64_t t0)
-{
-    double us = (SDL_GetPerformanceCounter() - t0) * 1e6 / SDL_GetPerformanceFrequency();
-    *ema = 0.8 * *ema + 0.2 * us;
-}
-
-/* Each submit half runs on the frame that consumed the tick when it fits
- * the frame's budget, and on the next frame regardless. */
-static void handle_split_submit(void)
-{
-    if(!s_move_split_pending)
-        return;
-    bool same_frame = (g_frame_idx == s_split_frame);
-
-    if(!s_submit_prepared) {
-        if(same_frame && !frame_has_room_for(s_prepare_ema_us))
-            return;
-        uint64_t t0 = SDL_GetPerformanceCounter();
-        tick_prepare();
-        ema_note(&s_prepare_ema_us, t0);
-        s_split_frame = g_frame_idx;
-        if(!frame_has_room_for(s_submit_ema_us))
-            return;
-    }else if(same_frame && !frame_has_room_for(s_submit_ema_us)) {
-        return;
-    }
-
-    s_move_split_pending = false;
-    uint64_t t0 = SDL_GetPerformanceCounter();
-    tick_submit(s_split_hz);
-    ema_note(&s_submit_ema_us, t0);
+    tick_consume(curr_event);
+    tick_submit(hz);
 }
 
 static void on_update(void *user, void *event)
@@ -1081,7 +1085,6 @@ static void on_update(void *user, void *event)
     Move_FrameStart();
     move_interpolate_frame();
     handle_queued_tick();
-    handle_split_submit();
 }
 
 /*****************************************************************************/
@@ -1130,8 +1133,6 @@ void G_Move_Shutdown(void)
 {
     Move_FinishTick();
     s_move_tick_queued = false;
-    s_move_split_pending = false;
-    s_submit_prepared = false;
 
     unregister_callback_for_hz(s_move_hz);
     interp_reset();
@@ -1165,14 +1166,7 @@ void G_Move_FlushWork(void)
         return;
 
     Move_FinishTick();
-    s_move_split_pending = false;
-
-    const struct move_world *world = NULL;
-    if(s_submit_prepared) {
-        world = world_fill();
-        s_submit_prepared = false;
-    }
-    Move_FlushWork(world);
+    Move_FlushWork();
 
     struct move_output out;
     Move_Output(&out);
