@@ -212,6 +212,7 @@ struct LF_ALIGNED task{
     uint64_t       ready_ts;
     int            last_thread;
     uint64_t       rt_pass;
+    uint64_t       slice_est;   /* its longest recent slice on the script thread, in counter ticks, an eighth forgotten a slice */
 #if SCHED_PERF
     char           perf_name[48];
 #endif
@@ -299,6 +300,12 @@ struct ev_waiters{
  * tail is allowed for: most frames' tails, not just the average one
  */
 #define TAIL_DEVIATIONS         (1.0)
+/* The hardware threads kept from the workers: the main, script and render threads' */
+#define RESERVED_CPUS           (3)
+/* The least time before the deadline that the main thread takes a general task
+ * in: the workers serve them too, and one taken later would end past it
+ */
+#define GENERAL_ROOM_US         (1000.0)
 /* How long a worker out of work keeps looking before it sleeps */
 #define WORKER_SPIN_US          (30.0)
 /* How long a parallel-for submitter waits on the last ranges before it blocks */
@@ -412,10 +419,11 @@ static struct batch            s_batches[MAX_BATCHES];
 static uint64_t                s_tick_task_ticks;
 static uint64_t                s_tick_quiesce_ticks;
 static uint64_t                s_tick_rt_ticks;
-/* End of the last task loop, and the smoothed time from there to the next
- * frame's worker start and its smoothed deviation: the part of the frame the
- * loop's deadline leaves for. */
-static uint64_t                s_loop_end_pc;
+/* The deadline of the last task loop that ran to it, and the smoothed time
+ * from there to the next frame's worker start and its smoothed deviation: the
+ * part of the frame the loop's deadline leaves for, a slice past it included.
+ */
+static uint64_t                s_tail_start_pc;
 static double                  s_frame_tail_ema_us = 2000.0;
 static double                  s_frame_tail_dev_us = 0.0;
 static uint64_t                s_worker_spin_ticks;
@@ -1468,6 +1476,7 @@ static uint32_t sched_create(int prio, task_func_t code, void *arg, const char *
     task->code = (void*)code;
     task->last_thread = -1;
     task->rt_pass = 0;
+    task->slice_est = 0;
     task->mbox_first = LF_NIL;
     task->mbox_last = LF_NIL;
     LF_STORE(&task->reply_to, NULL_TID, LF_RLX);
@@ -1536,10 +1545,16 @@ static void task_switch_in(struct sched_thread *self, struct task *task)
     SchedStats_SetRunning(task->code);
     SchedStats_Set(SS_TASK);
     uint64_t t0 = SchedStats_Now();
+    uint64_t begin = (self->idx == SCRIPT_IDX) ? SDL_GetPerformanceCounter() : 0;
 
     sched_switch(&self->ctx, &task->ctx, task->retval, task->arg, thread_fake_slot(self),
         task->stackmem, SCHED_TASK_STACK_SZ(task), task_fiber(task));
 
+    if(self->idx == SCRIPT_IDX) {
+        uint64_t ticks = SDL_GetPerformanceCounter() - begin;
+        uint64_t decayed = task->slice_est - task->slice_est / 8;
+        task->slice_est = (ticks > decayed) ? ticks : decayed;
+    }
     uint64_t slice = SchedStats_Now() - t0;
     SchedStats_Set(SS_SCHED);
     SchedStats_SetRunning(NULL);
@@ -1920,6 +1935,12 @@ static bool pop_runnable(pq_task_t *heap, struct task **out, bool pred(void*))
     return pq_task_remove(heap, tasks_compare, *out);
 }
 
+static bool general_fits(const struct home *home)
+{
+    uint64_t room = (uint64_t)(GENERAL_ROOM_US * SDL_GetPerformanceFrequency() / 1e6);
+    return SDL_GetPerformanceCounter() + room <= home->deadline;
+}
+
 /* Realtime tasks come first, then the ones only the main thread can run, and
  * the general ones last: the workers serve those too. */
 static struct task *home_pick(struct home *home)
@@ -1933,9 +1954,17 @@ static struct task *home_pick(struct home *home)
         task_publish(ret, TK_ACTIVE);
         return ret;
     }
-    if(home == MAIN_HOME && (running || s_nworkers == 0))
+    if(home == MAIN_HOME && (s_nworkers == 0 || (running && general_fits(home))))
         return take_general();
     return NULL;
+}
+
+/* Puts a picked task back, unrun */
+static void home_unpick(struct task *task)
+{
+    struct home *home = task_home(task);
+    task_publish(task, TK_READY_MAIN);
+    pq_task_push((task->flags & TASK_REALTIME) ? &home->rt_heap : &home->heap, (float)task->prio, task);
 }
 
 static struct task *next_rt_pass_task(struct home *home)
@@ -2142,8 +2171,12 @@ bool Sched_Init(void)
     s_worker_spin_ticks = ticks_for_us(WORKER_SPIN_US);
     s_batch_spin_ticks = ticks_for_us(BATCH_SPIN_US);
 
-    /* On a single-core system, all the tasks will just be run on the main thread */
-    s_nworkers = SDL_GetCPUCount() - 1;
+    /* The workers leave a hardware thread each to the main, script and render
+     * threads, which the frame waits on. On a single-core system, all the tasks
+     * will just be run on the main thread.
+     */
+    int ncpus = SDL_GetCPUCount();
+    s_nworkers = (ncpus > RESERVED_CPUS + 1) ? ncpus - RESERVED_CPUS : ((ncpus > 1) ? 1 : 0);
     if(s_nworkers > MAX_WORKER_THREADS)
         s_nworkers = MAX_WORKER_THREADS;
     SchedStats_Init(s_nworkers + 1);
@@ -2397,13 +2430,14 @@ void Sched_StartBackgroundTasks(void)
     ASSERT_IN_MAIN_THREAD();
     SchedStats_FrameReport();
 
-    if(s_loop_end_pc) {
-        double tail_us = (SDL_GetPerformanceCounter() - s_loop_end_pc)
+    if(s_tail_start_pc) {
+        double tail_us = (SDL_GetPerformanceCounter() - s_tail_start_pc)
                        * 1e6 / SDL_GetPerformanceFrequency();
         double dev_us = (tail_us > s_frame_tail_ema_us) ? (tail_us - s_frame_tail_ema_us)
                                                         : (s_frame_tail_ema_us - tail_us);
         s_frame_tail_dev_us = 0.8 * s_frame_tail_dev_us + 0.2 * dev_us;
         s_frame_tail_ema_us = 0.8 * s_frame_tail_ema_us + 0.2 * tail_us;
+        s_tail_start_pc = 0;
     }
 
     LF_STORE(&s_sync.quiesce, 0, LF_SC);
@@ -2422,6 +2456,7 @@ struct script_tick{
     uint64_t deadline;
     bool     realtime;
     bool     ran;
+    bool     started;   /* a task slice ran in the frame's loop */
 };
 
 /* The script thread's share of the frame's task loop, run while the main
@@ -2460,6 +2495,16 @@ static void script_tick(void *arg)
     struct task *curr;
     while(SDL_GetPerformanceCounter() < deadline
     && ((curr = home_pick(SCRIPT_HOME)) || (!view && (curr = home_pick(VIEW_HOME))))) {
+        /* A slice its task's last ones say would end past the deadline waits
+         * for the next frame; the frame's first slice
+         * runs whatever its length, so that every task gets on
+         */
+        if(tick->started && !(curr->flags & TASK_REALTIME)
+        && SDL_GetPerformanceCounter() + curr->slice_est > deadline) {
+            home_unpick(curr);
+            break;
+        }
+        tick->started = true;
         /* A view task that reached the world runs this slice here; its next
          * one is a view slice again
          */
@@ -2489,6 +2534,7 @@ void Sched_Tick(void)
         loop_us = SCHED_MIN_LOOP_US;
     uint64_t deadline = Perf_FrameStartTicks() + (uint64_t)(loop_us * freq / 1e6);
     const uint64_t min_deadline = SDL_GetPerformanceCounter() + (uint64_t)(SCHED_MIN_SLICE_US * freq / 1e6);
+    const bool own_deadline = (deadline >= min_deadline);
     if(deadline < min_deadline)
         deadline = min_deadline;
 
@@ -2497,7 +2543,7 @@ void Sched_Tick(void)
     SchedStats_Set(SS_SCHED);
     sched_run_realtime(self);
 
-    struct script_tick tick = {deadline, true, false};
+    struct script_tick tick = {deadline, true, false, false};
     S_Thread_Call(script_tick, &tick);
     tick.realtime = false;
 
@@ -2543,7 +2589,10 @@ void Sched_Tick(void)
 
     MAIN_HOME->deadline = 0;
     SchedStats_Set(SS_OUTSIDE);
-    s_loop_end_pc = SDL_GetPerformanceCounter();
+    /* A loop that ran out of work, or started past its deadline, says nothing
+     * of the tail of a frame that fills its budget
+     */
+    s_tail_start_pc = (own_deadline && SDL_GetPerformanceCounter() >= deadline) ? deadline : 0;
     PERF_RETURN_VOID();
 }
 
