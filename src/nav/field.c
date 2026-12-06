@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -648,18 +648,24 @@ static bool field_build_integration_region(
             Sched_TryYield();
         }
 
+        float prio;
         struct tile_desc curr;
+        pq_td_top_prio(frontier, &prio);
         pq_td_pop(frontier, &curr);
-
-        struct tile_desc neighbours[8];
-        float neighbour_costs[8];
-        int num_neighbours = field_neighbours_grid_global(priv, layer, curr, true, enemies, 
-            neighbours, neighbour_costs);
 
         int dr, dc;
         M_Tile_Distance(res, &region.base, &curr, &dr, &dc);
         assert(dr >= 0 && dr < region.r);
         assert(dc >= 0 && dc < region.c);
+
+        /* An entry pushed before the tile's cost fell would only relax its neighbours again */
+        if(prio > inout[dr * region.r + dc])
+            continue;
+
+        struct tile_desc neighbours[8];
+        float neighbour_costs[8];
+        int num_neighbours = field_neighbours_grid_global(priv, layer, curr, true, enemies, 
+            neighbours, neighbour_costs);
 
         for(int i = 0; i < num_neighbours; i++) {
 
