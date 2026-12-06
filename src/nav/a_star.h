@@ -133,16 +133,28 @@ bool AStar_PortalGraphPath(struct tile_desc start_tile, struct tile_desc end_til
                            float *out_cost, vec_coord_t *out_skipped);
 
 /* ------------------------------------------------------------------------
- * Finds the portal graph nodes reachable from a tile. Returns false if they
- * could not all be recorded. After it, AStar_PortalGraphReached tells, for a
- * node and tile, whether AStar_PortalGraphPath from the same tile would find
- * a path to them, as long as the graph has not changed in between.
+ * Finds, for each node in 'finishes' (a portal and the island of the end
+ * tile of the same index), the cost AStar_PortalGraphPath finds from the
+ * start tile to that portal and end tile, or FLT_MAX where it finds no path.
+ * All are found in one search.
  * ------------------------------------------------------------------------
  */
-bool AStar_PortalGraphFlood(struct tile_desc start_tile, const struct nav_private *priv,
-                            enum nav_layer layer, bool roads);
-bool AStar_PortalGraphReached(struct tile_desc end_tile, const struct portal *finish,
-                              const struct nav_private *priv, enum nav_layer layer);
+void AStar_PortalGraphCosts(struct tile_desc start_tile, const struct portal_hop *finishes,
+                            const struct tile_desc *end_tiles, size_t nfinish,
+                            const struct nav_private *priv, enum nav_layer layer, bool roads,
+                            float *out_costs);
+
+/* ------------------------------------------------------------------------
+ * Tells which of the nodes a path from the tile reaches, with or without the
+ * roads, when the last AStar_PortalGraphPath found no path from the same start
+ * tile, context and layer and the graph has not changed since: that search
+ * went over all the graph the tile reaches. Returns false, telling nothing,
+ * otherwise.
+ * ------------------------------------------------------------------------
+ */
+bool AStar_PortalGraphLastReached(struct tile_desc start_tile, const struct portal_hop *finishes,
+                                  size_t nfinish, const struct nav_private *priv, enum nav_layer layer,
+                                  bool *out_reached);
 
 /* ------------------------------------------------------------------------
  * For a goal no portal path reaches, finds the portal reachable from the

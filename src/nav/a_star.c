@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <float.h>
+#include <limits.h>
 
 #include "../perf/public/mem.h"
 
@@ -68,7 +69,6 @@ PQUEUE_IMPL(static, portal, struct portal_hop)
 KHASH_MAP_INIT_INT64(key_coord, struct coord)
 KHASH_MAP_INIT_INT64(key_portal, struct portal_hop)
 KHASH_MAP_INIT_INT64(key_float, float)
-KHASH_SET_INIT_INT64(hop)
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
 #define ARR_SIZE(a)         (sizeof(a)/sizeof(a[0]))
@@ -86,8 +86,16 @@ KHASH_SET_INIT_INT64(hop)
 /* STATIC VARIABLES                                                          */
 /*****************************************************************************/
 
-/* The portal hops the last flood reached: path requests, its users, are serial */
-static khash_t(hop) *s_reached;
+/* The last portal graph path search, when it found no path: having searched
+ * all the graph its start tile reaches, it left a cost for every node reached.
+ */
+static struct exhausted_search{
+    bool                       valid;
+    const struct nav_private  *priv;
+    enum nav_layer             layer;
+    struct tile_desc           start_tile;
+    khash_t(key_float)        *costs;
+}s_exhausted;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -560,6 +568,7 @@ bool AStar_PortalGraphPath(struct tile_desc start_tile, struct tile_desc end_til
     
     pq_portal_t frontier;
     pq_portal_init(&frontier);
+    s_exhausted.valid = false;
     if(!came_from) {
         if(NULL == (came_from = kh_init(key_portal)))
             goto fail_came_from;
@@ -634,8 +643,11 @@ bool AStar_PortalGraphPath(struct tile_desc start_tile, struct tile_desc end_til
     }
     
     struct portal_hop last;
-    if(!portal_path_found(priv, layer, came_from, running_cost, finish, end_liid, &last))
+    if(!portal_path_found(priv, layer, came_from, running_cost, finish, end_liid, &last)) {
+
+        s_exhausted = (struct exhausted_search){true, priv, layer, start_tile, running_cost};
         goto fail_find_path;
+    }
 
     vec_portal_reset(out_path);
 
@@ -673,44 +685,112 @@ fail_came_from:
     PERF_RETURN(false);
 }
 
-static bool flood_visit(vec_portal_t *stack, struct portal_hop hop)
+bool AStar_PortalGraphLastReached(struct tile_desc start_tile, const struct portal_hop *finishes,
+                                  size_t nfinish, const struct nav_private *priv, enum nav_layer layer,
+                                  bool *out_reached)
 {
-    int status;
-    kh_put(hop, s_reached, phop_to_key(&hop), &status);
-    if(status == -1)
+    if(!s_exhausted.valid || s_exhausted.priv != priv || s_exhausted.layer != layer
+    || memcmp(&s_exhausted.start_tile, &start_tile, sizeof(start_tile)))
         return false;
-    if(status > 0 && !vec_portal_push(stack, hop))
-        return false;
+
+    for(size_t i = 0; i < nfinish; i++) {
+        khiter_t k = kh_get(key_float, s_exhausted.costs, phop_to_key(&finishes[i]));
+        out_reached[i] = (k != kh_end(s_exhausted.costs));
+    }
     return true;
 }
 
-bool AStar_PortalGraphFlood(struct tile_desc start_tile, const struct nav_private *priv,
-                            enum nav_layer layer, bool roads)
+/* Admissible octile estimate from a portal's midpoint to the nearest tile of a
+ * rectangle, in tile units of the whole map.
+ */
+static float portal_rect_estimate(const struct portal *port, int rmin, int cmin, int rmax, int cmax)
+{
+    int pr = port->chunk.r * FIELD_RES_R
+           + (port->endpoints[0].r + port->endpoints[1].r) / 2;
+    int pc = port->chunk.c * FIELD_RES_C
+           + (port->endpoints[0].c + port->endpoints[1].c) / 2;
+    int dr = (pr < rmin) ? rmin - pr : ((pr > rmax) ? pr - rmax : 0);
+    int dc = (pc < cmin) ? cmin - pc : ((pc > cmax) ? pc - cmax : 0);
+    int dmin = (dr < dc) ? dr : dc;
+    int dmax = (dr > dc) ? dr : dc;
+    return (dmax - dmin) + dmin * 1.41421356f;
+}
+
+void AStar_PortalGraphCosts(struct tile_desc start_tile, const struct portal_hop *finishes,
+                            const struct tile_desc *end_tiles, size_t nfinish,
+                            const struct nav_private *priv, enum nav_layer layer, bool roads,
+                            float *out_costs)
 {
     PERF_ENTER();
 
-    if(!s_reached && NULL == (s_reached = kh_init(hop)))
-        PERF_RETURN(false);
-    kh_clear(hop, s_reached);
+    /* Serial navigation-fiber only, like the path search above */
+    static khash_t(key_float) *running_cost;
+    pq_portal_t frontier;
+    pq_portal_init(&frontier);
 
-    vec_portal_t stack;
-    vec_portal_init(&stack);
-    bool ret = true;
+    for(size_t i = 0; i < nfinish; i++) {
+        out_costs[i] = FLT_MAX;
+    }
+    if(nfinish == 0)
+        goto out;
+
+    if(!running_cost) {
+        if(NULL == (running_cost = kh_init(key_float)))
+            goto out;
+        kh_resize(key_float, running_cost, 512);
+    }
+    kh_clear(key_float, running_cost);
 
     const struct nav_chunk *bchunk = &priv->chunks[layer][start_tile.chunk_r * priv->width + start_tile.chunk_c];
     uint16_t start_liid = N_ClosestPathableLocalIsland(priv, bchunk, start_tile);
+    if(start_liid == ISLAND_NONE)
+        goto out;
+    const float min_cell_cost = roads ? N_MinCellCost() : 1.0f;
 
-    for(int i = 0; start_liid != ISLAND_NONE && i < bchunk->num_portals; i++) {
+    int rmin = INT_MAX, cmin = INT_MAX, rmax = INT_MIN, cmax = INT_MIN;
+    for(size_t i = 0; i < nfinish; i++) {
+        int r = end_tiles[i].chunk_r * FIELD_RES_R + end_tiles[i].tile_r;
+        int c = end_tiles[i].chunk_c * FIELD_RES_C + end_tiles[i].tile_c;
+        rmin = (r < rmin) ? r : rmin;
+        cmin = (c < cmin) ? c : cmin;
+        rmax = (r > rmax) ? r : rmax;
+        cmax = (c > cmax) ? c : cmax;
+    }
+
+    for(int i = 0; i < bchunk->num_portals; i++) {
 
         float cost;
         if(!start_portal_cost(bchunk, i, start_tile, start_liid, roads, &cost))
             continue;
-        ret = ret && flood_visit(&stack, (struct portal_hop){&bchunk->portals[i], start_liid});
+        const struct portal *port = &bchunk->portals[i];
+        struct portal_hop hop = (struct portal_hop){port, start_liid};
+        kh_put_val(key_float, running_cost, phop_to_key(&hop), cost);
+        pq_portal_push(&frontier, cost + min_cell_cost * portal_rect_estimate(port, rmin, cmin, rmax, cmax), hop);
     }
 
-    while(ret && vec_size(&stack) > 0) {
+    size_t nleft = nfinish;
+    while(nleft > 0 && pq_size(&frontier) > 0) {
 
-        struct portal_hop curr = vec_portal_pop(&stack);
+        float prio;
+        struct portal_hop curr;
+        pq_portal_top_prio(&frontier, &prio);
+        pq_portal_pop(&frontier, &curr);
+
+        khiter_t k = kh_get(key_float, running_cost, phop_to_key(&curr));
+        assert(k != kh_end(running_cost));
+        float curr_cost = kh_value(running_cost, k);
+
+        /* An entry pushed before its node's cost fell would only expand it again */
+        if(prio > curr_cost + min_cell_cost * portal_rect_estimate(curr.portal, rmin, cmin, rmax, cmax))
+            continue;
+
+        for(size_t i = 0; i < nfinish; i++) {
+            if(out_costs[i] == FLT_MAX && finishes[i].portal == curr.portal && finishes[i].liid == curr.liid) {
+                out_costs[i] = curr_cost;
+                nleft--;
+            }
+        }
+
         const struct portal *neighbours[MAX_PORTAL_NEIGHBS];
         float neighbour_costs[MAX_PORTAL_NEIGHBS];
         uint16_t neighb_enter_liids[MAX_PORTAL_NEIGHBS];
@@ -718,25 +798,25 @@ bool AStar_PortalGraphFlood(struct tile_desc start_tile, const struct nav_privat
         int num_neighbours = neighbours_portal_graph(priv, layer, curr.portal, curr.liid, roads,
             neighbours, neighbour_costs, neighb_enter_liids, ARR_SIZE(neighbours), NULL);
 
-        for(int i = 0; ret && i < num_neighbours; i++) {
-            ret = flood_visit(&stack, (struct portal_hop){neighbours[i], neighb_enter_liids[i]});
+        for(int i = 0; i < num_neighbours; i++) {
+
+            const struct portal *next = neighbours[i];
+            struct portal_hop next_hop = (struct portal_hop){next, neighb_enter_liids[i]};
+            float new_cost = curr_cost + neighbour_costs[i] + min_cell_cost * portal_node_penalty();
+
+            if((k = kh_get(key_float, running_cost, phop_to_key(&next_hop))) == kh_end(running_cost)
+            || new_cost < kh_value(running_cost, k)) {
+
+                kh_put_val(key_float, running_cost, phop_to_key(&next_hop), new_cost);
+                float priority = new_cost + min_cell_cost * portal_rect_estimate(next, rmin, cmin, rmax, cmax);
+                pq_portal_push(&frontier, priority, next_hop);
+            }
         }
     }
 
-    vec_portal_destroy(&stack);
-    PERF_RETURN(ret);
-}
-
-bool AStar_PortalGraphReached(struct tile_desc end_tile, const struct portal *finish,
-                              const struct nav_private *priv, enum nav_layer layer)
-{
-    const struct nav_chunk *echunk = &priv->chunks[layer][end_tile.chunk_r * priv->width + end_tile.chunk_c];
-    uint16_t end_liid = N_ClosestPathableLocalIsland(priv, echunk, end_tile);
-    if(end_liid == ISLAND_NONE)
-        return false;
-
-    struct portal_hop hop = (struct portal_hop){finish, end_liid};
-    return kh_get(hop, s_reached, phop_to_key(&hop)) != kh_end(s_reached);
+out:
+    pq_portal_destroy(&frontier);
+    PERF_RETURN_VOID();
 }
 
 bool AStar_NearestReachablePortal(struct tile_desc start_tile, struct tile_desc goal_tile,
