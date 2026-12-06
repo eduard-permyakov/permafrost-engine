@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2018-2023 Eduard Permyakov 
+ *  Copyright (C) 2018-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -41,6 +41,8 @@
 
 bool E_Timer_Init(void);
 void E_Timer_Shutdown(void);
+/* The 60 Hz ticks handled so far, the one being handled counted */
+unsigned long long E_Timer_NumTicks(void);
 
 #endif
 

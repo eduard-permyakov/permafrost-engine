@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2024 Eduard Permyakov 
+ *  Copyright (C) 2024-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -50,6 +50,7 @@
 #include "resource.h"
 #include "command.h"
 #include "../event/public/event.h"
+#include "../event/public/timer.h"
 #include "../entity.h"
 #include "../settings.h"
 #include "../camera/public/camera.h"
@@ -6435,9 +6436,11 @@ static void log_tick_prof(uint64_t t0, uint64_t t0b, uint64_t t1, uint64_t t2, u
     }
 }
 
-/* The automation's tick is due on the sixtieth after the twentieth's own, so that
- * its work and the movement's do not fall to the same frame, and the judging
- * pass's share on the sixtieth after that
+/* The 20 Hz tick reaches its handlers, the movement's among them, on the frame
+ * after its own sixtieth, and the two sixtieths after it may share that frame
+ * or the next with the movement's tick: the automation's tick is due on the
+ * third, the next 20 Hz tick's own, so that its work and the movement's do not
+ * fall to the same frame, and the judging pass's share on the sixtieth after
  */
 static void on_20hz_tick(void *user, void *event)
 {
@@ -6455,7 +6458,7 @@ static void on_60hz_tick(void *user, void *event)
         uint64_t t1 = SDL_GetPerformanceCounter();
         log_tick_prof(t0, t0, t0, t0, t0, t1);
     }
-    if(!s_tick_due)
+    if(!s_tick_due || E_Timer_NumTicks() % 3 != 0)
         return;
     s_tick_due = false;
     s_judging_due = s_judging.active;
