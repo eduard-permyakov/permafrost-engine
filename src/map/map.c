@@ -234,18 +234,18 @@ static bool nav_obj_adjacent(const struct map *map, vec2_t ent_xz, float ent_rad
 
 static bool nav_closest_reachable_adjacent_pos(const struct map *map, enum nav_layer layer,
                                                vec2_t xz_src, const struct nav_target_geom *tgt,
-                                               vec2_t *out)
+                                               bool yields, vec2_t *out)
 {
     if(tgt->movable) {
         return N_ClosestReachableAdjacentPosDynamic(map->nav_private, layer, map->pos,
-            xz_src, tgt->xz, tgt->radius, out);
+            xz_src, tgt->xz, tgt->radius, yields, out);
     }
     bool found = false;
     float best = INFINITY;
     for(int i = 0; i < tgt->nobb; i++) {
         vec2_t pos;
         if(!N_ClosestReachableAdjacentPosStatic(map->nav_private, layer, map->pos,
-            xz_src, &tgt->obbs[i], &pos))
+            xz_src, &tgt->obbs[i], yields, &pos))
             continue;
         vec2_t delta;
         PFM_Vec2_Sub(&pos, &xz_src, &delta);
@@ -989,7 +989,7 @@ bool M_NavClosestReachableAdjacentPos(const struct map *map, enum nav_layer laye
                                       vec2_t *out)
 {
     struct nav_target_geom tgt = nav_target_geom_live(target_uid, footprint);
-    return nav_closest_reachable_adjacent_pos(map, layer, xz_src, &tgt, out);
+    return nav_closest_reachable_adjacent_pos(map, layer, xz_src, &tgt, false, out);
 }
 
 bool M_NavClosestReachableAdjacentPosFrom(const struct map *map, enum nav_layer layer,
@@ -997,7 +997,7 @@ bool M_NavClosestReachableAdjacentPosFrom(const struct map *map, enum nav_layer 
                                           const struct nav_unit_query_ctx *ctx, vec2_t *out)
 {
     struct nav_target_geom tgt = nav_target_geom_from(target_uid, footprint, ctx);
-    return nav_closest_reachable_adjacent_pos(map, layer, xz_src, &tgt, out);
+    return nav_closest_reachable_adjacent_pos(map, layer, xz_src, &tgt, true, out);
 }
 
 bool M_NavClosestPathable(const struct map *map, enum nav_layer layer, vec2_t xz_src, vec2_t *out)

@@ -2581,7 +2581,7 @@ done:
 }
 
 bool n_closest_adjacent_pos(void *nav_private, enum nav_layer layer, vec3_t map_pos, vec2_t xz_src, 
-                            size_t ntiles, const struct tile_desc tds[], vec2_t *out)
+                            size_t ntiles, const struct tile_desc tds[], bool yields, vec2_t *out)
 {
     struct nav_private *priv = nav_private;
     struct map_resolution res;
@@ -2631,6 +2631,8 @@ bool n_closest_adjacent_pos(void *nav_private, enum nav_layer layer, vec3_t map_
 
         struct tile_desc td;
         int ntd = n_closest_island_tiles(priv, layer, tds[i], src_iid, false, footprint, &td, 1);
+        if(yields)
+            Sched_TryYield();
         if(!ntd)
             continue;
 
@@ -2661,6 +2663,8 @@ bool n_closest_adjacent_pos(void *nav_private, enum nav_layer layer, vec3_t map_
             struct tile_desc td;
             any = n_closest_island_tiles(priv, layer, tds[i], src_iid, true, footprint, &td, 1)
                && chebyshev_dist(td, tds[i]) <= 1;
+            if(yields)
+                Sched_TryYield();
         }
         found = any;
     }
@@ -7361,7 +7365,8 @@ bool N_LocationsReachable(void *nav_private, enum nav_layer layer,
 }
 
 bool N_ClosestReachableAdjacentPosStatic(void *nav_private, enum nav_layer layer, vec3_t map_pos, 
-                                         vec2_t xz_src, const struct obb *target, vec2_t *out)
+                                         vec2_t xz_src, const struct obb *target, bool yields,
+                                         vec2_t *out)
 {
     PERF_ENTER();
     assert(Sched_UsingBigStack());
@@ -7373,11 +7378,12 @@ bool N_ClosestReachableAdjacentPosStatic(void *nav_private, enum nav_layer layer
     struct tile_desc tds[2048];
     size_t ntiles = M_Tile_AllUnderObj(map_pos, res, target, tds, ARR_SIZE(tds));
 
-    PERF_RETURN(n_closest_adjacent_pos(nav_private, layer, map_pos, xz_src, ntiles, tds, out));
+    PERF_RETURN(n_closest_adjacent_pos(nav_private, layer, map_pos, xz_src, ntiles, tds, yields, out));
 }
 
 bool N_ClosestReachableAdjacentPosDynamic(void *nav_private, enum nav_layer layer, vec3_t map_pos, 
-                                          vec2_t xz_src, vec2_t xz_pos, float radius, vec2_t *out)
+                                          vec2_t xz_src, vec2_t xz_pos, float radius, bool yields,
+                                          vec2_t *out)
 {
     PERF_ENTER();
     assert(Sched_UsingBigStack());
@@ -7389,7 +7395,7 @@ bool N_ClosestReachableAdjacentPosDynamic(void *nav_private, enum nav_layer laye
     struct tile_desc tds[2048];
     size_t ntiles = M_Tile_AllUnderCircle(n_res(priv), xz_pos, radius, map_pos, tds, ARR_SIZE(tds));
 
-    PERF_RETURN(n_closest_adjacent_pos(nav_private, layer, map_pos, xz_src, ntiles, tds, out));
+    PERF_RETURN(n_closest_adjacent_pos(nav_private, layer, map_pos, xz_src, ntiles, tds, yields, out));
 }
 
 vec2_t N_TileDims(void)

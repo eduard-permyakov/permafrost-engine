@@ -618,15 +618,17 @@ vec2_t    N_ClosestReachableDest(void *nav_private, enum nav_layer layer,
 /* ------------------------------------------------------------------------
  * If true is returned, 'out' is set to the worldspace XZ position of the 
  * closest reachable point on the map that is adjacent to the specified entity.
+ * With 'yields', the calling task may give up its thread between the searches
+ * from the target's tiles, so the nav data must not change meanwhile.
  * ------------------------------------------------------------------------
  */
 bool N_ClosestReachableAdjacentPosStatic(void *nav_private, enum nav_layer layer, 
                                          vec3_t map_pos, vec2_t xz_src, 
-                                         const struct obb *target, vec2_t *out);
+                                         const struct obb *target, bool yields, vec2_t *out);
 
 bool N_ClosestReachableAdjacentPosDynamic(void *nav_private, enum nav_layer layer, 
                                           vec3_t map_pos, vec2_t xz_src, vec2_t xz_pos, 
-                                          float radius, vec2_t *out);
+                                          float radius, bool yields, vec2_t *out);
 
 /* ------------------------------------------------------------------------
  * If true is returned, 'out' is set to the worldspace XZ position of the 

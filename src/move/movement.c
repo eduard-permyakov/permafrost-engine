@@ -499,6 +499,17 @@ struct move_task_arg{
     size_t end_idx;
 };
 
+/* A unit's surround query, put off by its state update to a task of its own */
+struct surround_ask{
+    bool           answered;
+    bool           hasdest;
+    bool           footprint;
+    enum nav_layer layer;
+    uint32_t       target_uid;
+    vec2_t         xz_src;
+    vec2_t         found;
+};
+
 enum move_work_type{
     WORK_TYPE_CPU,
     WORK_TYPE_GPU
@@ -541,6 +552,10 @@ struct move_work{
     struct flock_snap        *flock_snaps;
     /* Parallel to in/out, NULL unless tracing */
     struct move_trace        *trace;
+    /* Parallel to in/out, and the indices of the units that put off a query */
+    struct surround_ask      *asks;
+    uint32_t                 *ask_items;
+    int                       nasks;    /* atomic */
     /* Largest movable radius seen, for the centre-based neighbour queries */
     float                     max_radius;
     /* Widest ordinary (<= LARGE_MOVABLE_RADIUS) movable per class, indexed by
@@ -3620,12 +3635,24 @@ static enum settle_verdict mover_settle_verdict(uint32_t uid, vec2_t new_pos_xz,
     return SETTLE_NONE;
 }
 
+static void surround_ask_defer(struct surround_ask *ask, enum nav_layer layer, vec2_t xz_src,
+                               uint32_t target_uid, bool footprint)
+{
+    ask->layer = layer;
+    ask->xz_src = xz_src;
+    ask->target_uid = target_uid;
+    ask->footprint = footprint;
+    int k = LF_FADD(&s_move_work.nasks, 1, LF_RLX);
+    s_move_work.ask_items[k] = (uint32_t)(ask - s_move_work.asks);
+}
+
 /* Derive the patch that should be applied onto the movestate 
  * as a result of the current navigation tick. The patch can be
  * generated asynchronously, but applied synchronously.
  */
 static void entity_compute_update(enum movement_hz hz, uint32_t uid, vec2_t new_vel, vec2_t vdes,
-                                  const struct move_work_in *in, struct movestate_patch *out)
+                                  const struct move_work_in *in, struct movestate_patch *out,
+                                  struct surround_ask *ask)
 {
     struct movestate *ms = movestate_get(uid);
     assert(ms);
@@ -3915,10 +3942,17 @@ static void entity_compute_update(enum movement_hz hz, uint32_t uid, vec2_t new_
 
         if(target_moved || (held_up && requery_due)) {
 
-            vec2_t found;
-            bool hasdest = M_NavClosestReachableAdjacentPosFrom(s_move_work.gamestate.map, layer,
-                new_pos_xz, ms->surround_target_uid, surround_footprint(uid, ms),
-                &s_move_work.unit_query_ctx, &found);
+            /* The query can take milliseconds and cannot be stopped in a
+             * range: it runs as a task, which gives up its thread at the
+             * frame's end, and this update runs again with its answer.
+             */
+            if(!ask->answered) {
+                surround_ask_defer(ask, layer, new_pos_xz, ms->surround_target_uid,
+                    surround_footprint(uid, ms));
+                return;
+            }
+            vec2_t found = ask->found;
+            bool hasdest = ask->hasdest;
             aux->surround_requery_tick = s_move_trace_tick + SURROUND_REQUERY_TICKS
                                        + uid % SURROUND_REQUERY_SPREAD;
 
@@ -5803,8 +5837,9 @@ static void move_update_work(int begin_idx, int end_idx)
         struct move_work_in *in = &s_move_work.in[i];
         struct move_work_out *out = &s_move_work.out[i];
 
+        s_move_work.asks[i].answered = false;
         entity_compute_update(s_move_work.hz, out->ent_uid, out->ent_vel, 
-            out->ent_des_v, in, &out->patch);
+            out->ent_des_v, in, &out->patch, &s_move_work.asks[i]);
     }
 }
 
@@ -5894,6 +5929,62 @@ static void move_update_range(int begin, int end, void *arg)
     uint64_t t0 = SDL_GetPerformanceCounter();
     move_update_work(begin, end);
     Perf_NavParallelAddSince(t0);
+}
+
+static struct result surround_ask_task(void *arg)
+{
+    uint64_t t0 = SDL_GetPerformanceCounter();
+    struct surround_ask *ask = arg;
+    ask->hasdest = M_NavClosestReachableAdjacentPosFrom(s_move_work.gamestate.map, ask->layer,
+        ask->xz_src, ask->target_uid, ask->footprint, &s_move_work.unit_query_ctx, &ask->found);
+    ask->answered = true;
+    Perf_NavParallelAddSince(t0);
+    return NULL_RESULT;
+}
+
+static void move_update_asked_range(int begin, int end, void *arg)
+{
+    (void)arg;
+    uint64_t t0 = SDL_GetPerformanceCounter();
+    for(int k = begin; k <= end; k++) {
+
+        uint32_t i = s_move_work.ask_items[k];
+        struct move_work_out *out = &s_move_work.out[i];
+
+        entity_compute_update(s_move_work.hz, out->ent_uid, out->ent_vel,
+            out->ent_des_v, &s_move_work.in[i], &out->patch, &s_move_work.asks[i]);
+    }
+    Perf_NavParallelAddSince(t0);
+}
+
+/* The surround queries the state updates put off run as tasks, then the units
+ * that asked them update again with the answers.
+ */
+static void answer_surround_asks(void)
+{
+    int nasks = LF_LOAD(&s_move_work.nasks, LF_ACQ);
+    if(nasks == 0)
+        return;
+
+    uint32_t *tids = stalloc(&s_move_work.mem, nasks * sizeof(uint32_t));
+    struct future *futures = stalloc(&s_move_work.mem, nasks * sizeof(struct future));
+    size_t ntasks = 0;
+
+    for(int k = 0; k < nasks; k++) {
+
+        struct surround_ask *ask = &s_move_work.asks[s_move_work.ask_items[k]];
+        LF_STORE(&futures[ntasks].status, FUTURE_INCOMPLETE, LF_SC);
+        tids[ntasks] = Sched_Create(0, surround_ask_task, ask, "move::surround_ask",
+            &futures[ntasks], TASK_BIG_STACK);
+
+        if(tids[ntasks] == NULL_TID) {
+            surround_ask_task(ask);
+        }else{
+            ntasks++;
+        }
+    }
+    Sched_AwaitAll(tids, futures, ntasks);
+    Sched_ParallelFor(move_update_asked_range, NULL, nasks, 1);
 }
 
 static void move_complete_cpu_work(void)
@@ -6092,6 +6183,8 @@ static void move_prepare_work(enum movement_hz hz)
         nmax * CLEARPATH_MAX_TILE_OBS * sizeof(vec2_t));
     s_move_work.link_mem = stalloc(&s_move_work.mem,
         nmax * MAX_WAY_LINKS * sizeof(uint32_t));
+    s_move_work.asks = stalloc(&s_move_work.mem, nmax * sizeof(struct surround_ask));
+    s_move_work.ask_items = stalloc(&s_move_work.mem, nmax * sizeof(uint32_t));
     s_move_work.trace = (s_move_trace_min_radius >= 0.0f)
                       ? stalloc(&s_move_work.mem, nmax * sizeof(struct move_trace))
                       : NULL;
@@ -7125,9 +7218,11 @@ static void fork_join_velocity_computations(void)
 static void fork_join_state_updates(void)
 {
     PERF_ENTER();
+    LF_STORE(&s_move_work.nasks, 0, LF_RLX);
     if(s_move_parallel_executor) {
         PERF_PUSH("move::state updates");
-        Sched_ParallelFor(move_update_range, NULL, s_move_work.nwork, 256);
+        Sched_ParallelFor(move_update_range, NULL, s_move_work.nwork, 16);
+        answer_surround_asks();
         PERF_POP();
         PERF_RETURN_VOID();
     }
@@ -7138,6 +7233,7 @@ static void fork_join_state_updates(void)
 
     PERF_PUSH("move::complete state updates");
     move_complete_cpu_work();
+    answer_surround_asks();
     PERF_POP();
 
     PERF_RETURN_VOID();

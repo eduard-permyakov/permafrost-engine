@@ -539,6 +539,8 @@ bool   M_NavClosestReachableAdjacentPos(const struct map *map, enum nav_layer la
 
 /* Like M_NavClosestReachableAdjacentPos, but resolving the target from a
  * snapshot query context instead of live state (safe off the main thread).
+ * Called from a task, it may give up the task's thread on the way, so the map
+ * is to be a snapshot.
  */
 bool   M_NavClosestReachableAdjacentPosFrom(const struct map *map, enum nav_layer layer,
                                             vec2_t xz_src, uint32_t target_uid, bool footprint,
