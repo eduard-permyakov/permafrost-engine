@@ -299,7 +299,7 @@ struct ev_waiters{
 /* How many of its smoothed deviations above its smoothed mean the frame's
  * tail is allowed for: most frames' tails, not just the average one
  */
-#define TAIL_DEVIATIONS         (1.0)
+#define TAIL_DEVIATIONS         (2.0)
 /* The hardware threads kept from the workers: the main, script and render threads' */
 #define RESERVED_CPUS           (3)
 /* The least time before the deadline that the main thread takes a general task
