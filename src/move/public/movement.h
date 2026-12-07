@@ -144,8 +144,10 @@ struct move_output{
  * first four follow a finished tick; the last three start the next.
  */
 bool Move_TickFinished(void);
-/* Wait up to 'max_us' for the tick in flight to finish */
-bool Move_TickAwait(uint32_t max_us);
+/* Wait for the tick in flight to finish, helping it along: false only when it
+ * waits on the GPU's solve
+ */
+bool Move_TickJoin(void);
 /* Join the tick in flight, which reads the other subsystems' state */
 void Move_FinishTick(void);
 bool Move_TickConsume(void);

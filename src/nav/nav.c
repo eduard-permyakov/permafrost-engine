@@ -270,7 +270,6 @@ struct field_work{
     size_t          high;
 };
 
-static bool     s_field_carry = true;
 static uint32_t s_field_tick;
 
 /* A deferred LOS field build. The LOS wavefront is carried across chunk borders,
@@ -6300,11 +6299,6 @@ bool N_DesiredGroupArrivalVelocity(vec2_t curr_pos, void *nav_private, enum nav_
     return true;
 }
 
-void N_SetAsyncFieldCarry(bool on)
-{
-    s_field_carry = on;
-}
-
 /* Floods carried before the current tick: the movement gamestate ring
  * refills their copies next. The tick's own join already waited for them,
  * so this finds nothing in steady state. */
@@ -6490,20 +6484,10 @@ void N_AwaitAsyncFields(void)
         struct field_work_in *in = &vec_AT(&s_field_work.in, i);
         struct field_work_out *out = &vec_AT(&s_field_work.out, i);
 
+        /* Every field is waited for at the join: one left running past it
+         * would be taken up when a later join found it done.
+         */
         if(!Sched_FutureIsReady(&s_field_work.futures[i])) {
-            /* A rebuild whose stale copy is still served runs on through this
-             * tick's joins; a missing field is waited for, as is a rebuild
-             * carried from an earlier tick. */
-            if(s_field_work.carried[i] && s_field_work.carried_tick[i] == s_field_tick)
-                continue;
-            /* A merge is a fresh build that a chained merge may read: never carried. */
-            if(s_field_carry && !s_field_work.carried[i] && !in->merge
-            && N_FC_ContainsFlowField(N_FC_GetSingleton(), in->id)) {
-                s_field_work.carried[i] = true;
-                s_field_work.carried_tick[i] = s_field_tick;
-                s_tick_diag.ncarried++;
-                continue;
-            }
             Sched_AwaitAll(&s_field_work.tids[i], &s_field_work.futures[i], 1);
         }
         N_FC_PutFlowField(N_FC_GetSingleton(), in->id, &out->field);

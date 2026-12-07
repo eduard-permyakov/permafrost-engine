@@ -73,6 +73,13 @@ uint32_t  G_Pos_NearestWithPredFrom(bg_ent_t *tree, khash_t(pos) *positions,
                                     khash_t(id) *flags, vec2_t xz_point,
                                     bool (*predicate)(uint32_t ent, void *arg), void *arg,
                                     float max_range);
+/* As G_Pos_NearestWithPredFrom, for a caller with its own copy of the entities:
+ * 'xz_of' gives a candidate's position, or turns it down
+ */
+uint32_t  G_Pos_NearestWithPredVia(bg_ent_t *tree, vec2_t xz_point,
+                                   bool (*xz_of)(uint32_t ent, void *arg, vec2_t *out),
+                                   bool (*predicate)(uint32_t ent, void *arg), void *arg,
+                                   float max_range);
 
 khash_t(pos) *G_Pos_CopyTable(void);
 khash_t(pos) *G_Pos_CopyTableInto(khash_t(pos) *dst);

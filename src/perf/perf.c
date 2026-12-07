@@ -53,6 +53,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <inttypes.h>
 
 #if defined(__linux__) && !defined(NDEBUG)
 #include <linux/perf_event.h>
@@ -187,6 +188,8 @@ static struct nav_tick_sample s_nav_tick_hist[PERF_NAV_TICK_HISTORY];
 static size_t                 s_nav_tick_head;
 static size_t                 s_nav_tick_count;
 static uint32_t               s_nav_tick_seq;
+/* Whether the join slack log is written, as read at the last tick's start */
+static bool                   s_join_log;
 
 static struct frame_time_sample s_frame_time_hist[PERF_FRAME_HISTORY];
 static size_t                   s_frame_time_head;
@@ -1036,6 +1039,40 @@ void Perf_RecordNavTick(const struct nav_tick_sample *sample)
     s_nav_tick_head = (s_nav_tick_head + 1) % PERF_NAV_TICK_HISTORY;
     if(s_nav_tick_count < PERF_NAV_TICK_HISTORY)
         s_nav_tick_count++;
+}
+
+static uint64_t pc_to_us(uint64_t pc)
+{
+    uint64_t freq = SDL_GetPerformanceFrequency();
+    return freq ? (uint64_t)((double)pc * 1e6 / (double)freq) : 0;
+}
+
+void Perf_RecordSimTick(uint64_t tick)
+{
+    ASSERT_IN_MAIN_THREAD();
+    struct sval csv_setting;
+    s_join_log = (Settings_Get("pf.debug.log_perf_csv", &csv_setting) == SS_OKAY)
+              && csv_setting.as_bool;
+    if(s_join_log) {
+        fprintf(stdout, "[tick-pc] %" PRIu64 ",%" PRIu64 "\n", tick,
+            pc_to_us(SDL_GetPerformanceCounter()));
+    }
+}
+
+bool Perf_JoinLogOn(void)
+{
+    return s_join_log;
+}
+
+void Perf_RecordJoin(const char *producer, uint64_t submit_tick, uint64_t join_tick,
+                     uint64_t done_pc, uint64_t wait_ticks)
+{
+    ASSERT_IN_MAIN_THREAD();
+    if(!s_join_log)
+        return;
+    fprintf(stdout, "[join-csv] %s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+        producer, submit_tick, join_tick, done_pc ? pc_to_us(done_pc) : 0,
+        pc_to_us(SDL_GetPerformanceCounter()), pc_to_us(wait_ticks));
 }
 
 void Perf_NavParallelReset(void)

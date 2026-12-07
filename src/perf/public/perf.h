@@ -231,6 +231,7 @@ struct nav_tick_sample{
     uint32_t req_total_us;
     uint32_t nreq;
     uint32_t req_walk_us;
+    uint64_t done_pc;        /* the counter reading at which the tick task finished */
 };
 
 struct perf_info{
@@ -304,6 +305,15 @@ uint64_t Perf_LastFrameAllocdBytes(void);
  */
 void     Perf_RecordNavTick(const struct nav_tick_sample *sample);
 size_t   Perf_GetNavTickTimes(size_t maxout, struct nav_tick_sample *out);
+
+/* The join slack log (pf.debug.log_perf_csv): each simulation tick's start, and
+ * each async result's submit tick, consuming tick, the counter reading at which
+ * its work was done and how long the consumer waited for it.
+ */
+void     Perf_RecordSimTick(uint64_t tick);
+bool     Perf_JoinLogOn(void);
+void     Perf_RecordJoin(const char *producer, uint64_t submit_tick, uint64_t join_tick,
+                         uint64_t done_pc, uint64_t wait_ticks);
 
 /* Frame duration history (one entry per frame). Deep enough that a script task
  * draining it at 1Hz cannot miss frames even when the scheduler is saturated.

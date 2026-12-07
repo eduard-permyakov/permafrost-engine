@@ -954,7 +954,6 @@ struct nav_tick_diag{
 void N_GetTickDiag(struct nav_tick_diag *out);
 /* Rebuilds of fields the cache still holds may run past the tick's join;
  * the carried ones are waited for before the tables they read are reused. */
-void N_SetAsyncFieldCarry(bool on);
 void N_JoinCarriedAsyncFields(void);
 void N_JoinStaleCarriedAsyncFields(void);
 

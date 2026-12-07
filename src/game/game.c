@@ -1772,6 +1772,7 @@ static void g_create_settings(void)
     });
     assert(status == SS_OKAY);
 
+    /* Retired: kept so that the configs and tools that still set it load */
     status = Settings_Create((struct setting){
         .name = "pf.debug.nav_field_carry",
         .val = (struct sval) {
@@ -3007,6 +3008,7 @@ void G_SimTickAdvance(void)
 void G_SimTickBegin(void)
 {
     ASSERT_IN_MAIN_THREAD();
+    Perf_RecordSimTick(G_SimTick());
 
     uint64_t st0 = SDL_GetPerformanceCounter();
     A_Tick();

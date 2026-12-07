@@ -2698,6 +2698,37 @@ void Sched_AwaitAll(const uint32_t *tids, const struct future *futures, size_t n
         PF_FREE(nodes);
 }
 
+bool Sched_AwaitHelping(uint32_t tid, const struct future *future)
+{
+    ASSERT_IN_MAIN_THREAD();
+    struct sched_thread *self = sched_self();
+    assert(!self->curr);
+
+    int prev = SchedStats_Set(SS_JOIN);
+    bool ret = true;
+    while(!Sched_FutureIsReady(future)) {
+        if(Sched_RunSync(tid))
+            continue;
+        int slot;
+        if(batch_claimable(NULL, &slot)) {
+            batch_claim_one(&s_batches[slot], false);
+            continue;
+        }
+        struct task *task = take_general();
+        if(task) {
+            run_slice(self, task);
+            continue;
+        }
+        if(Sched_IsEventBlocked(tid)) {
+            ret = false;
+            break;
+        }
+        SDL_Delay(0);
+    }
+    SchedStats_Set(prev);
+    return ret;
+}
+
 void Sched_ParallelFor(void (*fn)(int begin, int end, void *arg), void *arg,
                        size_t nitems, size_t chunk)
 {

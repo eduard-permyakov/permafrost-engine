@@ -5938,14 +5938,22 @@ static void move_update_asked_range(int begin, int end, void *arg)
     Perf_NavParallelAddSince(t0);
 }
 
+static int compare_items(const void *a, const void *b)
+{
+    uint32_t ia = *(const uint32_t*)a, ib = *(const uint32_t*)b;
+    return (ia > ib) - (ia < ib);
+}
+
 /* The surround queries the state updates put off run as tasks, then the units
- * that asked them update again with the answers.
+ * that asked them update again with the answers. The asks are taken in their
+ * items' order, not the order the workers put them off in.
  */
 static void answer_surround_asks(void)
 {
     int nasks = LF_LOAD(&s_move_work.nasks, LF_ACQ);
     if(nasks == 0)
         return;
+    qsort(s_move_work.ask_items, nasks, sizeof(uint32_t), compare_items);
 
     uint32_t *tids = stalloc(&s_move_work.mem, nasks * sizeof(uint32_t));
     struct future *futures = stalloc(&s_move_work.mem, nasks * sizeof(struct future));
@@ -7221,6 +7229,7 @@ static struct result navigation_tick_task(void *arg)
     s_last_nav_tick_stats.dur_us    = perf_ticks_to_us(SDL_GetPerformanceCounter() - nav_start);
     s_last_nav_tick_stats.serial_us = perf_ticks_to_us(serial_ticks);
     s_last_nav_tick_stats.total_us  = s_last_nav_tick_stats.serial_us + Perf_NavParallelGet();
+    s_last_nav_tick_stats.done_pc   = SDL_GetPerformanceCounter();
     return NULL_RESULT;
 }
 
@@ -7746,16 +7755,12 @@ bool Move_TickFinished(void)
     return nav_tick_finish_work(false) == WORK_COMPLETE;
 }
 
-bool Move_TickAwait(uint32_t max_us)
+bool Move_TickJoin(void)
 {
     ASSERT_IN_MAIN_THREAD();
-    uint64_t end = SDL_GetPerformanceCounter() + (uint64_t)max_us * SDL_GetPerformanceFrequency() / 1000000;
-    while(nav_tick_finish_work(false) != WORK_COMPLETE) {
-        if(Sched_IsEventBlocked(s_tick_task_tid) || SDL_GetPerformanceCounter() > end)
-            return false;
-        SDL_Delay(0);
-    }
-    return true;
+    if(s_tick_task_tid != NULL_TID && !Sched_AwaitHelping(s_tick_task_tid, &s_tick_task_future))
+        return false;
+    return (nav_tick_finish_work(false) == WORK_COMPLETE);
 }
 
 bool Move_TickConsume(void)
@@ -7788,9 +7793,6 @@ bool Move_TickConsume(void)
     s_gpu_parity = (Settings_Get("pf.debug.gpu_move_parity", &parity_setting) == SS_OKAY)
                 && parity_setting.as_bool;
 
-    struct sval carry_setting;
-    N_SetAsyncFieldCarry((Settings_Get("pf.debug.nav_field_carry", &carry_setting) == SS_OKAY)
-                      && carry_setting.as_bool);
     enum selection_type seltype;
     s_move_trace_sel = G_Sel_Get(&seltype);
 

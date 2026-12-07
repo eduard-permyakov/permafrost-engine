@@ -101,6 +101,14 @@
 #define EPSILON                  (1.0f/1024)
 #define FIELD_RECOMPUTE_INTERVAL (3.0f) /* seconds */
 #define MAX_CELL_ASSIGNMENT_WORK (256)
+/* A cell assignment is taken up from two ticks after its dispatch on. A cell
+ * field is taken up a fixed number of ticks after its dispatch, or later when
+ * more are due by then than the workers get through in a tick. Either is
+ * waited for if it is not done by then.
+ */
+#define ASSIGNMENT_JOIN_TICKS    (2)
+#define CELL_FIELD_JOIN_TICKS    (12)
+#define CELL_FIELDS_PER_TICK     (300)
 /* A formation blocks its units' tiles only once this fraction of them stands
  * on its cell, so that the ones still crossing the formation are not walled
  * out. The timeout releases a formation whose stragglers never make it.
@@ -219,12 +227,20 @@ struct cell_field_work{
     uint32_t                     tid;
     uint32_t                     uid;
     struct future                future;
+    /* The tick it was dispatched at, the tick it is due at, and when it was
+     * done (join slack log)
+     */
+    uint64_t                     dispatch_tick;
+    uint64_t                     due_tick;
+    uint64_t                     done_pc;
     struct cell_field_work_input input;
     struct nav_cell_overlay      overlay;
-    /* 4-bit-packed cell arrival flow field, pointing into the owning
-     * subformation's cell_rasters block.
+    /* 4-bit-packed cell arrival flow fields, the latest written and the two
+     * it alternates between, pointing into the owning subformation's
+     * cell_rasters block. The one published is never written.
      */
     uint8_t                     *result;
+    uint8_t                     *rasters[2];
 };
 
 VEC_TYPE(work, struct cell_field_work)
@@ -328,6 +344,9 @@ struct cell_assignment_work{
     /* Job data */
     uint32_t             tid;
     struct future        future;
+    /* The tick it was dispatched at, and when it was done (join slack log) */
+    uint64_t             dispatch_tick;
+    uint64_t             done_pc;
 };
 
 VEC_TYPE(assignment_work, struct cell_assignment_work)
@@ -398,6 +417,7 @@ static void collect_cell_assignment_result(const struct cell_assignment_work *wo
                                            struct formation *formation, struct subformation *out);
 
 static void complete_cell_field_work(struct subformation *formation, bool yield);
+static uint64_t cell_field_due_tick(void);
 static void layout_arriving_formations(void);
 static bool inside_arrival_field_bounds(struct formation *formation, vec2_t pos);
 static size_t formation_layers(vec_subformation_t *subformations, enum nav_layer *out_layers);
@@ -439,6 +459,9 @@ static khash_t(type)         *s_preferred;
 static formation_id_t         s_next_id;
 static queue_event_t          s_events;
 static queue_cell_recompute_t s_requests;
+/* The tick the latest cell field dispatched is due at, and how many are due then */
+static uint64_t               s_field_due_tick;
+static int                    s_field_due_count;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -2083,6 +2106,7 @@ static void init_subformation(vec2_t target, struct subformation *formation,
     formation->layer = layer;
     formation->faction_id = G_GetFactionID(ents[0]);
     formation->reachable_target = reachable_target;
+    formation->blocked = 0;
     formation->assignment = kh_init(assignment);
     formation->reverse = kh_init(reverse);
     kh_resize(assignment, formation->assignment, nents);
@@ -3687,6 +3711,7 @@ static struct result cell_field_task(void *arg)
 
     PF_FREE(workspace);
     sp_release(map);
+    work->done_pc = SDL_GetPerformanceCounter();
     PERF_RETURN(NULL_RESULT);
 }
 
@@ -3718,6 +3743,7 @@ static struct result cell_field_fixup_task(void *arg)
 
     PF_FREE(workspace);
     sp_release(map);
+    work->done_pc = SDL_GetPerformanceCounter();
     PERF_RETURN(NULL_RESULT);
 }
 
@@ -3782,6 +3808,13 @@ static void dispatch_cell_task(struct formation *parent, vec2_t center, uint32_t
     work->input.cell_tile = cell_td;
     work->input.center_tile = center_td;
 
+    khiter_t k = kh_get(result, formation->results, uid);
+    const uint8_t *published = (k != kh_end(formation->results)) ? kh_val(formation->results, k) : NULL;
+    work->result = (published == work->rasters[0]) ? work->rasters[1] : work->rasters[0];
+
+    work->dispatch_tick = G_SimTick();
+    work->due_tick = cell_field_due_tick();
+    work->done_pc = 0;
     LF_STORE(&work->future.status, FUTURE_INCOMPLETE, LF_SC);
     work->tid = Sched_Create(31, func, work, "formation::work", &work->future, 0);
     if(work->tid == NULL_TID) {
@@ -3827,7 +3860,7 @@ static void dispatch_cell_field_work(struct formation *parent, vec2_t center,
     size_t arrival_res = parent->field_res + 1;
     size_t raster_size = arrival_res * arrival_res / 2;
     PF_FREE(formation->cell_rasters);
-    formation->cell_rasters = PF_MALLOC(nents * raster_size);
+    formation->cell_rasters = PF_MALLOC(2 * nents * raster_size);
     kh_clear(result, formation->results);
     if(!formation->cell_rasters)
         return;
@@ -3838,7 +3871,8 @@ static void dispatch_cell_field_work(struct formation *parent, vec2_t center,
     uint32_t uid;
     kh_foreach_key(formation->ents, uid, {
         struct cell_field_work *curr = &vec_AT(&formation->futures, i);
-        curr->result = formation->cell_rasters + i * raster_size;
+        curr->rasters[0] = formation->cell_rasters + i * raster_size;
+        curr->rasters[1] = formation->cell_rasters + (nents + i) * raster_size;
 
         khiter_t k = kh_get(assignment, formation->assignment, uid);
         assert(k != kh_end(formation->assignment));
@@ -3869,6 +3903,42 @@ static void complete_cell_field_work(struct subformation *formation, bool yield)
     }
 }
 
+static uint64_t cell_field_due_tick(void)
+{
+    uint64_t due = MAX(G_SimTick() + CELL_FIELD_JOIN_TICKS, s_field_due_tick);
+    if(due == s_field_due_tick && s_field_due_count >= CELL_FIELDS_PER_TICK)
+        due++;
+    if(due != s_field_due_tick) {
+        s_field_due_tick = due;
+        s_field_due_count = 0;
+    }
+    s_field_due_count++;
+    return due;
+}
+
+/* Waits for a task's work, helping it along; the wait is logged as the producer's */
+static void join_work(const char *producer, uint32_t tid, const struct future *future,
+                      uint64_t dispatch_tick, const uint64_t *done_pc)
+{
+    uint64_t wait_start = SDL_GetPerformanceCounter();
+    if(!Sched_FutureIsReady(future))
+        Sched_AwaitHelping(tid, future);
+    Perf_RecordJoin(producer, dispatch_tick, G_SimTick(), *done_pc,
+        SDL_GetPerformanceCounter() - wait_start);
+}
+
+/* Whether the field's work is taken up this tick: from its due tick on */
+static bool cell_field_joined(struct cell_field_work *work)
+{
+    if(G_SimTick() < work->due_tick)
+        return false;
+    /* One whose dispatch was turned down has no task to wait for */
+    if(work->tid == NULL_TID && !Sched_FutureIsReady(&work->future))
+        return false;
+    join_work("fcell", work->tid, &work->future, work->dispatch_tick, &work->done_pc);
+    return true;
+}
+
 static void on_60hz_tick(void *user, void *event)
 {
     layout_arriving_formations();
@@ -3885,7 +3955,8 @@ static void on_60hz_tick(void *user, void *event)
             if(work->destroyed)
                 continue;
             struct subformation *sub = &vec_AT(&formation->subformations, i);
-            if(Sched_FutureIsReady(&work->future)) {
+            if(G_SimTick() >= work->dispatch_tick + ASSIGNMENT_JOIN_TICKS) {
+                join_work("fasg", work->tid, &work->future, work->dispatch_tick, &work->done_pc);
                 collect_cell_assignment_result(work, formation, sub);
                 cell_assignment_work_destroy(work);
 
@@ -3904,7 +3975,7 @@ static void on_60hz_tick(void *user, void *event)
             for(int j = 0; j < vec_size(&sub->futures); j++) {
                 struct cell_field_work *curr = &vec_AT(&sub->futures, j);
                 uint32_t uid = curr->uid;
-                if(curr->recompute_pending && Sched_FutureIsReady(&curr->future)) {
+                if(curr->recompute_pending && cell_field_joined(curr)) {
                     /* The unit may have been removed from the subformation
                      * while its recompute was pending.
                      */
@@ -3919,7 +3990,7 @@ static void on_60hz_tick(void *user, void *event)
                             cell_field_task);
                     }
                 }
-                if(!curr->consumed && Sched_FutureIsReady(&curr->future)) {
+                if(!curr->consumed && cell_field_joined(curr)) {
                     /* Publish the result */
                     int ret;
                     khiter_t k = kh_put(result, sub->results, curr->uid, &ret);
@@ -4946,6 +5017,7 @@ static struct result cell_assignment_task(void *arg)
 
     struct cell_assignment_work *work = arg;
     compute_cell_assignment(work);
+    work->done_pc = SDL_GetPerformanceCounter();
 
     PERF_RETURN(NULL_RESULT);
 }
@@ -4971,6 +5043,8 @@ static void dispatch_cell_assignment_task(struct cell_assignment_work *work)
 {
     ASSERT_IN_MAIN_THREAD();
 
+    work->dispatch_tick = G_SimTick();
+    work->done_pc = 0;
     LF_STORE(&work->future.status, FUTURE_INCOMPLETE, LF_SC);
     work->tid = Sched_Create(16, cell_assignment_task, work, "cell_assignment_task",
         &work->future, 0);
@@ -5012,6 +5086,8 @@ bool Move_Formation_Init(const struct map *map)
 
     s_map = map;
     s_next_id = 0;
+    s_field_due_tick = 0;
+    s_field_due_count = 0;
 
     E_Global_Register(EVENT_RENDER_3D_POST, on_render_3d, NULL, 
         G_RUNNING | G_PAUSED_FULL | G_PAUSED_UI_RUNNING);
@@ -5810,7 +5886,8 @@ static vec2_t drag_force(uint32_t uid, struct subformation *sub, vec2_t orientat
     vec2_t anchor, heading;
     subformation_anchor_and_heading(leader, orientation, &anchor, &heading);
 
-    int col_offset;
+    /* A unit behind the front row is judged against the leader's own line */
+    int col_offset = 0;
     bool front_row = in_front_row(uid, leader, sub, &col_offset);
 
     if((uid == leader) && !leader_should_slow_dowm(leader, sub, orientation)) {
@@ -6165,6 +6242,8 @@ bool Move_Formation_LoadState(struct SDL_RWops *stream)
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     s_next_id = attr.val.as_int;
+    s_field_due_tick = 0;
+    s_field_due_count = 0;
 
     /* Load entity:formation map */
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));

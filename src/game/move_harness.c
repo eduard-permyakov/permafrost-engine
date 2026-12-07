@@ -162,10 +162,12 @@ static enum movement_hz        s_move_hz = MOVE_HZ_20;
 static bool                    s_move_hz_dirty = false;
 /* The rate of the tick last submitted */
 static enum movement_hz        s_work_hz = MOVE_HZ_20;
-/* The ticks due whose last one was not done in time: each still runs */
+/* The ticks due whose last one waited on the GPU's solve: each still runs */
 static int                     s_move_ticks_owed = 0;
 /* The tick of the latest movement event */
 static uint64_t                s_move_due_tick;
+/* The tick the work in flight was submitted at */
+static uint64_t                s_submit_tick;
 
 static uint32_t                s_interp_nunits;
 static uint32_t                s_interp_us;
@@ -809,6 +811,7 @@ static void tick_submit(enum movement_hz hz)
     stats->copy_gs_us += fill_us;
     stats->main_us += fill_us;
     s_work_hz = hz;
+    s_submit_tick = G_SimTick();
 }
 
 static enum movement_hz event_to_hz(enum eventtype event)
@@ -872,11 +875,14 @@ static void run_owed_ticks(enum eventtype curr_event, bool wait)
 
     while(s_move_ticks_owed > 0) {
 
-        bool done = wait ? Move_TickAwait(1000000 / Move_HzCount(hz)) : Move_TickFinished();
+        uint64_t wait_start = SDL_GetPerformanceCounter();
+        bool done = wait ? Move_TickJoin() : Move_TickFinished();
         if(!done) {
             Move_TickStats()->nlate++;
             return;
         }
+        Perf_RecordJoin("move", s_submit_tick, G_SimTick(), Move_TickStats()->done_pc,
+            SDL_GetPerformanceCounter() - wait_start);
         s_move_ticks_owed--;
         tick_consume(curr_event);
         tick_submit(hz);
@@ -885,8 +891,9 @@ static void run_owed_ticks(enum eventtype curr_event, bool wait)
 
 static void move_tick(void *user, void *event)
 {
-    /* The tick's results enter the game on its own event; one not done is
-     * waited for, for at most a period, before it is left to the next frame
+    /* The results of the tick submitted a period ago enter the game on this
+     * event, however long they take: only the GPU's solve may be left to the
+     * next frame
      */
     enum eventtype curr_event = (uintptr_t)user;
     s_move_due_tick = G_SimTick();

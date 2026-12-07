@@ -151,6 +151,12 @@ uint32_t Sched_CreateBlocking(int prio, task_func_t code, void *arg, const char 
                               struct future *result, int flags);
 bool     Sched_RunSync(uint32_t tid);
 void     Sched_AwaitAll(const uint32_t *tids, const struct future *futures, size_t n);
+/* From outside any task: waits for a task's future, running meanwhile the task
+ * if no thread holds it, the open ParallelFor ranges and the tasks queued for
+ * any thread, so that a wait costs no more than the work left. Script tasks
+ * are left to their thread. False when the task waits on an event instead.
+ */
+bool     Sched_AwaitHelping(uint32_t tid, const struct future *future);
 
 /* Run fn over every index in [0, nitems) on the worker pool, the calling
  * thread claiming chunk-sized ranges alongside the workers. Returns once every

@@ -137,8 +137,6 @@
             return false;           \
     }while(0)
 
-KHASH_MAP_INIT_INT(aabb, struct aabb)
-
 /*
  *                    Start
  *                      |
@@ -264,8 +262,9 @@ struct combat_work_out{
 };
 
 struct combat_task_arg{
-    size_t begin_idx;
-    size_t end_idx;
+    size_t    begin_idx;
+    size_t    end_idx;
+    uint64_t *done_pc;
 };
 
 /* The substet of the gamestate necessary
@@ -273,13 +272,11 @@ struct combat_task_arg{
  * each entity.
  */
 struct combat_gamestate{
-    /* What the tables below are read from, but the flags */
+    /* What the tables below are read from */
     struct world_snapshot *snap;
     uint16_t               factions;
     uint16_t               player_factions;
     bool                   fog_enabled;
-    /* Combat's own copy: the units it zombifies are marked in it */
-    khash_t(id)           *flags;
     khash_t(pos)          *positions;
     bg_ent_t              *postree;
     void                  *transforms;
@@ -287,8 +284,45 @@ struct combat_gamestate{
     khash_t(id)           *faction_ids;
     enum diplomacy_state (*diptable)[MAX_FACTIONS];
     void                  *buildstate;
-    khash_t(aabb)         *aabbs;
     uint32_t              *fog_state;
+};
+
+enum{
+    VIEW_FOUNDED   = 1 << 0,
+    VIEW_COMPLETED = 1 << 1,
+};
+
+/* What the work reads of an entity with a combat state, as it was at the tick
+ * the work was submitted
+ */
+struct view_ent{
+    vec2_t              xz;
+    uint32_t            flags;
+    uint8_t             faction_id;
+    uint8_t             bstate;
+    float               y;
+    float               sel_radius;
+    quat_t              rot;
+    vec3_t              scale;
+    struct aabb         aabb;
+    /* A copy of the combat state, in the view's own array */
+    struct combatstate *cs;
+    uint32_t            uid;
+};
+
+/* The entities of the combat state table in the order the work is pushed, and
+ * the slot of each by uid
+ */
+struct combat_view{
+    struct view_ent    *ents;
+    struct combatstate *states;
+    size_t              nents, cap;
+    /* One past the uid's slot, 0 for none */
+    uint32_t           *slot_by_uid;
+    size_t              uid_cap;
+    /* Copies of the factions' bin counts, for the factions in the game */
+    uint16_t           *fac_refcnts[MAX_FACTIONS];
+    size_t              nbins;
 };
 
 struct combat_work{
@@ -300,8 +334,11 @@ struct combat_work{
     size_t                  ntasks;
     /* The game's clock at the tick that submitted the work, its 'now' */
     uint32_t                ticks;
+    uint64_t                submit_tick;
     uint32_t                tids[MAX_COMBAT_TASKS];
     struct future           futures[MAX_COMBAT_TASKS];
+    /* When each task finished, for the join slack log */
+    uint64_t                done_pcs[MAX_COMBAT_TASKS];
 };
 
 enum combat_cmd_type{
@@ -510,6 +547,7 @@ static void group_bonuses_remove_ent(uint32_t uid);
 static float target_distance(uint32_t uid, uint32_t target);
 static uint16_t retarget_hold_for_dist(float dist);
 static uint32_t seek_pin_for(const struct combatstate *cs, uint32_t uid, uint32_t enemy);
+static const struct view_ent *view_get(uint32_t uid);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -544,13 +582,11 @@ static const struct map  *s_map;
 static uint16_t          *s_fac_refcnts[MAX_FACTIONS];
 
 static struct combat_work s_combat_work;
-/* uid -> identity aabb, persistent across ticks; referenced directly by the
- * gamestate snapshot. Entries for removed entities linger until the periodic
- * clear.
- */
-static khash_t(aabb)          *s_aabb_cache;
-/* How far into the record of added entities the aabb cache has been taken */
-static uint64_t                s_aabb_cursor;
+static struct combat_view s_view;
+/* Set while this thread computes a work item: the entity reads go to the view */
+static __thread bool      t_view_reads;
+/* The 1 Hz modifier ticks due, run once the work in flight is joined */
+static int                s_mods_ticks_due;
 static queue_cmd_t        s_combat_commands;
 static enum combat_hz     s_combat_hz = COMBAT_HZ_1;
 static bool               s_combat_hz_dirty = false;
@@ -577,6 +613,9 @@ static vec_gbonus_t       s_gbonuses;
  * is a case that a 'realloc' might take place. */
 static struct combatstate *combatstate_get(uint32_t uid)
 {
+    if(t_view_reads)
+        return view_get(uid)->cs;
+
     khiter_t k = kh_get(state, s_entity_state_table, uid);
     if(k == kh_end(s_entity_state_table))
         return NULL;
@@ -769,6 +808,14 @@ static void combat_mods_tick(void)
     });
 }
 
+/* The modifiers' 1 Hz ticks are kept from the work in flight, which reads them */
+static void run_due_mods_ticks(void)
+{
+    for(; s_mods_ticks_due > 0; s_mods_ticks_due--) {
+        combat_mods_tick();
+    }
+}
+
 static struct proj_desc combat_default_proj(void)
 {
     return (struct proj_desc){
@@ -825,7 +872,7 @@ static bool enemies_in_bin(int faction_id, struct map_resolution binres, struct 
         if(ds != DIPLOMACY_STATE_WAR)
             continue;
 
-        if(s_fac_refcnts[i][idx] > 0)
+        if(s_view.fac_refcnts[i][idx] > 0)
             return true;
     }
     return false;
@@ -834,9 +881,9 @@ static bool enemies_in_bin(int faction_id, struct map_resolution binres, struct 
 static bool maybe_enemy_near(uint32_t uid)
 {
     PERF_ENTER();
-    struct combat_gamestate *gs = &s_combat_work.gamestate;
-    const struct combatstate *cs = combatstate_get(uid);
-    vec2_t pos = G_Pos_GetXZFrom(gs->positions, uid);
+    const struct view_ent *ent = view_get(uid);
+    const struct combatstate *cs = ent->cs;
+    vec2_t pos = ent->xz;
     float range = MAX(TARGET_ACQUISITION_RANGE, combat_effective_range(cs));
     int binlen = MAX(
         (float)(X_COORDS_PER_TILE * TILES_PER_CHUNK_WIDTH)  / X_BINS_PER_CHUNK,
@@ -866,8 +913,7 @@ static bool maybe_enemy_near(uint32_t uid)
         struct tile_desc bin = td;
         if(!M_Tile_RelativeDesc(binres, &bin, dc, dr))
             continue;
-        int faction_id = G_GetFactionIDFrom(gs->faction_ids, uid);
-        if(enemies_in_bin(faction_id, binres, bin))
+        if(enemies_in_bin(ent->faction_id, binres, bin))
             PERF_RETURN(true);
     }}
     PERF_RETURN(false);
@@ -893,65 +939,150 @@ static void entity_move_in_range(uint32_t uid, uint32_t target)
     }
 }
 
-static void current_obb_from_gamestate(uint32_t uid, struct obb *out)
+static const struct view_ent *view_get(uint32_t uid)
 {
-    struct combat_gamestate *gs = &s_combat_work.gamestate;
-
-    vec3_t pos = G_Pos_GetFrom(gs->positions, uid);
-    vec3_t scale = Entity_GetScaleFrom(gs->transforms, uid);
-    quat_t rot = Entity_GetRotFrom(gs->transforms, uid);
-
-    mat4x4_t model;
-    Entity_ModelMatrixFrom(pos, rot, scale, &model);
-
-    khiter_t k = kh_get(aabb, gs->aabbs, uid);
-    assert(k != kh_end(gs->aabbs));
-    struct aabb *aabb = &kh_value(gs->aabbs, k);
-
-    Entity_CurrentOBBFrom(aabb, model, scale, out);
+    static const struct view_ent s_none = {0};
+    if(uid >= s_view.uid_cap || !s_view.slot_by_uid[uid])
+        return &s_none;
+    return &s_view.ents[s_view.slot_by_uid[uid] - 1];
 }
 
-/* Workers read the gamestate snapshot; the main thread reads live state. */
-static bool on_main_thread(void)
+static bool view_grow(size_t nents, uint32_t max_uid)
 {
-    return (Engine_OwnsWorld());
+    if(nents > s_view.cap) {
+        size_t cap = MAX(nents, s_view.cap * 2);
+        struct view_ent *ents = PF_REALLOC(s_view.ents, cap * sizeof(struct view_ent));
+        if(!ents)
+            return false;
+        s_view.ents = ents;
+        struct combatstate *states = PF_REALLOC(s_view.states, cap * sizeof(struct combatstate));
+        if(!states)
+            return false;
+        s_view.states = states;
+        s_view.cap = cap;
+    }
+    if(max_uid >= s_view.uid_cap) {
+        size_t cap = MAX((size_t)max_uid + 1, s_view.uid_cap * 2);
+        uint32_t *slots = PF_REALLOC(s_view.slot_by_uid, cap * sizeof(uint32_t));
+        if(!slots)
+            return false;
+        memset(slots + s_view.uid_cap, 0, (cap - s_view.uid_cap) * sizeof(uint32_t));
+        s_view.slot_by_uid = slots;
+        s_view.uid_cap = cap;
+    }
+    return true;
+}
+
+/* The view of the work about to be submitted, from the live state that the
+ * snapshot was just published from
+ */
+static void view_build(void)
+{
+    PERF_ENTER();
+    for(size_t i = 0; i < s_view.nents; i++) {
+        s_view.slot_by_uid[s_view.ents[i].uid] = 0;
+    }
+    s_view.nents = 0;
+
+    for(khiter_t k = kh_begin(s_entity_state_table); k != kh_end(s_entity_state_table); k++) {
+        if(!kh_exist(s_entity_state_table, k))
+            continue;
+        uint32_t uid = kh_key(s_entity_state_table, k);
+        if(!view_grow(s_view.nents + 1, uid))
+            break;
+
+        vec3_t pos = G_Pos_Get(uid);
+        uint32_t flags = G_FlagsGet(uid);
+        uint8_t bstate = 0;
+        if(flags & ENTITY_FLAG_BUILDING) {
+            bstate |= G_Building_IsFounded(uid) ? VIEW_FOUNDED : 0;
+            bstate |= G_Building_IsCompleted(uid) ? VIEW_COMPLETED : 0;
+        }
+        s_view.ents[s_view.nents++] = (struct view_ent){
+            .xz = (vec2_t){pos.x, pos.z},
+            .flags = flags,
+            .faction_id = G_GetFactionID(uid),
+            .bstate = bstate,
+            .y = pos.y,
+            .sel_radius = G_GetSelectionRadius(uid),
+            .rot = Entity_GetRot(uid),
+            .scale = Entity_GetScale(uid),
+            .aabb = AL_EntityGet(uid)->identity_aabb,
+            .uid = uid,
+        };
+        s_view.slot_by_uid[uid] = s_view.nents;
+    }
+    /* Pointed at once the array has stopped growing */
+    for(size_t i = 0; i < s_view.nents; i++) {
+        uint32_t uid = s_view.ents[i].uid;
+        s_view.states[i] = kh_value(s_entity_state_table, kh_get(state, s_entity_state_table, uid));
+        s_view.ents[i].cs = &s_view.states[i];
+    }
+
+    uint16_t facs = s_combat_work.gamestate.factions;
+    for(int i = 0; facs; facs >>= 1, i++) {
+        if(facs & 0x1)
+            memcpy(s_view.fac_refcnts[i], s_fac_refcnts[i], s_view.nbins * sizeof(uint16_t));
+    }
+    PERF_RETURN_VOID();
+}
+
+static void view_destroy(void)
+{
+    PF_FREE(s_view.ents);
+    PF_FREE(s_view.states);
+    PF_FREE(s_view.slot_by_uid);
+    s_view.ents = NULL;
+    s_view.states = NULL;
+    s_view.slot_by_uid = NULL;
+    s_view.nents = s_view.cap = s_view.uid_cap = 0;
+}
+
+static void entity_obb_from_view(uint32_t uid, struct obb *out)
+{
+    const struct view_ent *ent = view_get(uid);
+    vec3_t pos = (vec3_t){ent->xz.x, ent->y, ent->xz.z};
+
+    mat4x4_t model;
+    Entity_ModelMatrixFrom(pos, ent->rot, ent->scale, &model);
+    Entity_CurrentOBBFrom(&ent->aabb, model, ent->scale, out);
 }
 
 static vec2_t entity_xz(uint32_t uid)
 {
-    if(on_main_thread())
+    if(!t_view_reads)
         return G_Pos_GetXZ(uid);
-    return G_Pos_GetXZFrom(s_combat_work.gamestate.positions, uid);
+    return view_get(uid)->xz;
 }
 
 static uint32_t entity_flags(uint32_t uid)
 {
-    if(on_main_thread())
+    if(!t_view_reads)
         return G_FlagsGet(uid);
-    return G_FlagsGetFrom(s_combat_work.gamestate.flags, uid);
+    return view_get(uid)->flags;
 }
 
 static float entity_sel_radius(uint32_t uid)
 {
-    if(on_main_thread())
+    if(!t_view_reads)
         return G_GetSelectionRadius(uid);
-    return G_GetSelectionRadiusFrom(s_combat_work.gamestate.sel_radiuses, uid);
+    return view_get(uid)->sel_radius;
 }
 
 static quat_t entity_rot(uint32_t uid)
 {
-    if(on_main_thread())
+    if(!t_view_reads)
         return Entity_GetRot(uid);
-    return Entity_GetRotFrom(s_combat_work.gamestate.transforms, uid);
+    return view_get(uid)->rot;
 }
 
 static void entity_obb(uint32_t uid, struct obb *out)
 {
-    if(on_main_thread()) {
+    if(!t_view_reads) {
         Entity_CurrentOBB(uid, out, false);
         return;
     }
-    current_obb_from_gamestate(uid, out);
+    entity_obb_from_view(uid, out);
 }
 
 static bool entities_adjacent(uint32_t ent, uint32_t target)
@@ -1007,14 +1138,39 @@ static bool entity_can_attack(uint32_t uid, uint32_t target)
     return (PFM_Vec2_Len(&delta) <= combat_effective_range(cs));
 }
 
+static bool view_enemies(const struct view_ent *a, const struct view_ent *b)
+{
+    struct combat_gamestate *gs = &s_combat_work.gamestate;
+    if(a->faction_id == b->faction_id)
+        return false;
+
+    enum diplomacy_state ds;
+    bool result = G_GetDiplomacyStateFrom(gs->diptable, a->faction_id, b->faction_id, &ds);
+
+    assert(result);
+    return (ds == DIPLOMACY_STATE_WAR);
+}
+
+/* A candidate's position, if it has a combat state and is not garrisoned */
+static bool view_candidate_xz(uint32_t uid, void *arg, vec2_t *out)
+{
+    const struct view_ent *ent = view_get(uid);
+    if(!ent->cs || (ent->flags & ENTITY_FLAG_GARRISONED))
+        return false;
+    *out = ent->xz;
+    return true;
+}
+
 static bool valid_enemy(uint32_t curr, void *arg)
 {
     struct combat_gamestate *gs = &s_combat_work.gamestate;
     uint32_t ent = (uintptr_t)arg;
-    uint32_t ent_flags = G_FlagsGetFrom(gs->flags, ent);
-    uint32_t curr_flags = G_FlagsGetFrom(gs->flags, curr);
+    const struct view_ent *ent_view = view_get(ent);
+    const struct view_ent *curr_view = view_get(curr);
+    uint32_t ent_flags = ent_view->flags;
+    uint32_t curr_flags = curr_view->flags;
 
-    struct combatstate *ent_cs = combatstate_get(ent);
+    struct combatstate *ent_cs = ent_view->cs;
     assert(ent_cs);
 
     if(curr == ent)
@@ -1022,23 +1178,23 @@ static bool valid_enemy(uint32_t curr, void *arg)
     if(!(curr_flags & ENTITY_FLAG_COMBATABLE))
         return false;
     if((curr_flags & ENTITY_FLAG_BUILDING) 
-    && !G_Building_IsFoundedFrom(gs->buildstate, curr))
+    && !(curr_view->bstate & VIEW_FOUNDED))
         return false;
-    if(!enemies(ent, curr))
+    if(!view_enemies(ent_view, curr_view))
         return false;
     if(!(ent_flags & ENTITY_FLAG_AIR)
     && (curr_flags & ENTITY_FLAG_AIR)
     && (ent_cs->stats.attack_range == 0.0f))
         return false;
 
-    struct combatstate *cs = combatstate_get(curr);
+    struct combatstate *cs = curr_view->cs;
     if(!cs)
         return false;
     if(cs->state == STATE_DEATH_ANIM_PLAYING)
         return false;
 
     struct obb obb;
-    current_obb_from_gamestate(curr, &obb);
+    entity_obb_from_view(curr, &obb);
 
     uint16_t pmask = gs->player_factions;
     if(!G_Fog_ObjVisibleFrom(gs->fog_state, gs->fog_enabled, pmask, &obb))
@@ -1220,11 +1376,6 @@ static void entity_die(uint32_t uid)
 
     }else{
 
-        khash_t(id) *flags = s_combat_work.gamestate.flags;
-        khiter_t k = kh_get(id, flags, uid);
-        assert(k != kh_end(flags));
-        kh_value(flags, k) = kh_value(flags, k) | ENTITY_FLAG_ZOMBIE;
-
         G_Zombiefy(uid, false);
         Entity_DisappearAnimated(uid, s_map, on_disappear_finish, (void*)((uintptr_t)uid));
     }
@@ -1386,11 +1537,6 @@ static void on_death_anim_finish(void *user, void *event)
     uint32_t self = (uintptr_t)user;
     struct combatstate *cs = combatstate_get(self);
     assert(cs);
-
-    khash_t(id) *flags = s_combat_work.gamestate.flags;
-    khiter_t k = kh_get(id, flags, self);
-    assert(k != kh_end(flags));
-    kh_value(flags, k) = kh_value(flags, k) | ENTITY_FLAG_ZOMBIE;
 
     E_Entity_Unregister(EVENT_ANIM_CYCLE_FINISHED, self, on_death_anim_finish);
     G_Zombiefy(self, true);
@@ -2170,14 +2316,14 @@ static void entity_hold_ground(uint32_t uid, uint32_t threat)
 static uint32_t closest_eligible_entity_range(uint32_t uid, float range)
 {
     struct combat_gamestate *gs = &s_combat_work.gamestate;
-    vec2_t pos = G_Pos_GetXZFrom(gs->positions, uid);
+    vec2_t pos = view_get(uid)->xz;
 
-    uint32_t ret = G_Pos_NearestWithPredFrom(gs->postree, gs->positions, gs->flags,
-        pos, valid_enemy, (void*)((uintptr_t)uid), range);
+    uint32_t ret = G_Pos_NearestWithPredVia(gs->postree, pos, view_candidate_xz,
+        valid_enemy, (void*)((uintptr_t)uid), range);
     if(ret == NULL_UID)
         return NULL_UID;
 
-    vec2_t delta, target_pos = G_Pos_GetXZFrom(gs->positions, ret);
+    vec2_t delta, target_pos = view_get(ret)->xz;
     PFM_Vec2_Sub(&target_pos, &pos, &delta);
     return (PFM_Vec2_Len(&delta) <= range) ? ret : NULL_UID;
 }
@@ -2191,9 +2337,8 @@ uint32_t closest_eligible_entity(uint32_t uid)
 
 static float target_distance(uint32_t uid, uint32_t target)
 {
-    struct combat_gamestate *gs = &s_combat_work.gamestate;
-    vec2_t pos = G_Pos_GetXZFrom(gs->positions, uid);
-    vec2_t tpos = G_Pos_GetXZFrom(gs->positions, target);
+    vec2_t pos = view_get(uid)->xz;
+    vec2_t tpos = view_get(target)->xz;
     vec2_t delta;
     PFM_Vec2_Sub(&tpos, &pos, &delta);
     return PFM_Vec2_Len(&delta);
@@ -2226,9 +2371,10 @@ static uint32_t seek_pin_for(const struct combatstate *cs, uint32_t uid, uint32_
 static void entity_compute_update(uint32_t uid, struct combat_work_out *out)
 {
     struct combat_gamestate *gs = &s_combat_work.gamestate;
-    uint32_t flags = G_FlagsGetFrom(gs->flags, uid);
+    const struct view_ent *view = view_get(uid);
+    uint32_t flags = view->flags;
 
-    const struct combatstate *old = combatstate_get(uid);
+    const struct combatstate *old = view->cs;
     struct combatstate *curr = &out->next_state;
     *curr = *old;
 
@@ -2249,7 +2395,7 @@ static void entity_compute_update(uint32_t uid, struct combat_work_out *out)
             break;
 
         if(flags & ENTITY_FLAG_BUILDING 
-        && !G_Building_IsCompletedFrom(gs->buildstate, uid))
+        && !(view->bstate & VIEW_COMPLETED))
             break;
 
         if(harmless(curr)) {
@@ -2360,7 +2506,7 @@ static void entity_compute_update(uint32_t uid, struct combat_work_out *out)
         }
 
         struct obb obb;
-        current_obb_from_gamestate(curr->target_uid, &obb);
+        entity_obb_from_view(curr->target_uid, &obb);
 
         uint16_t pmask = gs->player_factions;
         if(!G_Fog_ObjVisibleFrom(gs->fog_state, gs->fog_enabled, pmask, &obb)) {
@@ -2548,8 +2694,8 @@ static void entity_compute_update(uint32_t uid, struct combat_work_out *out)
         }
         curr->target_uid = threat;
 
-        vec2_t pos = G_Pos_GetXZFrom(gs->positions, uid);
-        vec2_t threat_pos = G_Pos_GetXZFrom(gs->positions, threat);
+        vec2_t pos = view->xz;
+        vec2_t threat_pos = view_get(threat)->xz;
         vec2_t delta;
         PFM_Vec2_Sub(&threat_pos, &pos, &delta);
 
@@ -2604,7 +2750,7 @@ static void entity_compute_update(uint32_t uid, struct combat_work_out *out)
         };
         out->action_args[1] = (struct attr){
             .type = TYPE_VEC2,
-            .val.as_vec2 = G_Pos_GetXZFrom(gs->positions, threat)
+            .val.as_vec2 = view_get(threat)->xz
         };
         break;
     }
@@ -3033,7 +3179,9 @@ static void combat_work(int begin_idx, int end_idx)
     
         struct combat_work_in *in = &s_combat_work.in[i];
         struct combat_work_out *out = &s_combat_work.out[i];
+        t_view_reads = true;
         entity_compute_update(in->ent_uid, out);
+        t_view_reads = false;
     }
 }
 
@@ -3050,50 +3198,22 @@ static struct result combat_task(void *arg)
         if(ncomputed % 16 == 0)
             Task_Yield();
     }
+    *combat_arg->done_pc = SDL_GetPerformanceCounter();
     return NULL_RESULT;
 }
 
 static void combat_complete_work(void)
 {
+    uint64_t wait_start = SDL_GetPerformanceCounter();
     Sched_AwaitAll(s_combat_work.tids, s_combat_work.futures, s_combat_work.ntasks);
-}
-
-static void combat_aabb_add(uint32_t uid)
-{
-    khiter_t k = kh_get(aabb, s_aabb_cache, uid);
-    if(k == kh_end(s_aabb_cache)) {
-        int ret;
-        k = kh_put(aabb, s_aabb_cache, uid, &ret);
-        assert(ret != -1);
-        kh_value(s_aabb_cache, k) = AL_EntityGet(uid)->identity_aabb;
+    if(!Perf_JoinLogOn())
+        return;
+    uint64_t done_pc = 0;
+    for(size_t i = 0; i < s_combat_work.ntasks; i++) {
+        done_pc = MAX(done_pc, s_combat_work.done_pcs[i]);
     }
-}
-
-static khash_t(aabb) *combat_update_aabb_cache(void)
-{
-    PERF_ENTER();
-    const khash_t(entity) *ents = G_GetAllEntsSet();
-    const uint32_t *added;
-    size_t nadded;
-    bool all = !G_EntsAddedSince(&s_aabb_cursor, &added, &nadded);
-
-    if(kh_size(s_aabb_cache) > 2 * kh_size(ents) + 1024) {
-        kh_clear(aabb, s_aabb_cache);
-        all = true;
-    }
-
-    if(all) {
-        uint32_t uid;
-        kh_foreach_key(ents, uid, {
-            combat_aabb_add(uid);
-        });
-    }else{
-        for(size_t i = 0; i < nadded; i++) {
-            if(kh_get(entity, ents, added[i]) != kh_end(ents))
-                combat_aabb_add(added[i]);
-        }
-    }
-    PERF_RETURN(s_aabb_cache);
+    Perf_RecordJoin("combat", s_combat_work.submit_tick, G_SimTick(), done_pc,
+        SDL_GetPerformanceCounter() - wait_start);
 }
 
 static void combat_copy_gamestate(void)
@@ -3107,7 +3227,6 @@ static void combat_copy_gamestate(void)
     gs->factions = G_Snapshot_Factions(snap);
     gs->player_factions = G_Snapshot_PlayerFactions(snap);
     gs->fog_enabled = G_Snapshot_FogEnabled(snap);
-    gs->flags = G_FlagsCopyTableInto(gs->flags);
     gs->positions = G_Snapshot_PosTable(snap);
     gs->postree = G_Snapshot_PosGrid(snap);
     gs->transforms = G_Snapshot_TransformTable(snap);
@@ -3115,31 +3234,23 @@ static void combat_copy_gamestate(void)
     gs->faction_ids = G_Snapshot_FactionIDTable(snap);
     gs->diptable = G_Snapshot_DiplomacyTable(snap);
     gs->buildstate = G_Snapshot_BuildingTable(snap);
-    gs->aabbs = combat_update_aabb_cache();
     gs->fog_state = G_Snapshot_FogState(snap, &fog_ntiles);
+    view_build();
     PERF_RETURN_VOID();
 }
 
-/* The snapshot is let go of; the copied flags are kept to be refilled by the
- * next tick's copy, and the aabbs alias the persistent cache.
- */
 static void combat_release_gamestate(void)
 {
     PERF_ENTER();
     G_Snapshot_Release(s_combat_work.gamestate.snap);
-    s_combat_work.gamestate = (struct combat_gamestate){
-        .flags = s_combat_work.gamestate.flags
-    };
+    s_combat_work.gamestate = (struct combat_gamestate){0};
     PERF_RETURN_VOID();
 }
 
 static void combat_destroy_gamestate(void)
 {
     combat_release_gamestate();
-    if(s_combat_work.gamestate.flags) {
-        kh_destroy(id, s_combat_work.gamestate.flags);
-        s_combat_work.gamestate.flags = NULL;
-    }
+    view_destroy();
 }
 
 static void combat_update_gamestate(void)
@@ -3154,6 +3265,7 @@ static void combat_prepare_work(void)
     s_combat_work.in = stalloc(&s_combat_work.mem, nents * sizeof(struct combat_work_in));
     s_combat_work.out = stalloc(&s_combat_work.mem, nents * sizeof(struct combat_work_out));
     s_combat_work.ticks = G_ClockTicks();
+    s_combat_work.submit_tick = G_SimTick();
 }
 
 static void combat_finish_work(void)
@@ -3203,6 +3315,8 @@ static void combat_submit_work(void)
 
         arg->begin_idx = nitems * i;
         arg->end_idx = MIN(nitems * (i + 1) - 1, s_combat_work.nwork-1);
+        arg->done_pc = &s_combat_work.done_pcs[s_combat_work.ntasks];
+        *arg->done_pc = 0;
 
         LF_STORE(&s_combat_work.futures[s_combat_work.ntasks].status, FUTURE_INCOMPLETE, LF_SC);
         s_combat_work.tids[s_combat_work.ntasks] = Sched_Create(4, combat_task, arg, 
@@ -3306,6 +3420,7 @@ static void combat_tick(void *user, void *event)
     enum eventtype curr_event = (uintptr_t)user;
 
     combat_finish_work();
+    run_due_mods_ticks();
 
     struct sval diag_setting;
     s_log_combat_diag = (Settings_Get("pf.debug.log_combat_diag", &diag_setting) == SS_OKAY)
@@ -3331,7 +3446,7 @@ static void combat_tick(void *user, void *event)
 
 static void on_1hz_tick(void *user, void *event)
 {
-    combat_mods_tick();
+    s_mods_ticks_due++;
 
     size_t ncorpses = vec_size(&s_corpses);
     for(int i = 0; i < ncorpses; i++) {
@@ -3626,14 +3741,8 @@ bool G_Combat_Init(const struct map *map)
         return false;
     }
 
-    if(NULL == (s_aabb_cache = kh_init(aabb))) {
-        kh_destroy(animpend, s_attack_anim_pending);
-        kh_destroy(state, s_entity_state_table);
-        return false;
-    }
-    s_aabb_cursor = UINT64_MAX;
-
     memset(&s_combat_work, 0, sizeof(s_combat_work));
+    s_mods_ticks_due = 0;
     if(!stalloc_init(&s_combat_work.mem))
         goto fail_stack;
 
@@ -3646,11 +3755,13 @@ bool G_Combat_Init(const struct map *map)
     struct map_resolution res;
     M_GetResolution(map, &res);
 
+    s_view.nbins = (res.chunk_w * X_BINS_PER_CHUNK) * (res.chunk_h * Z_BINS_PER_CHUNK);
     for(int i = 0; i < MAX_FACTIONS; i++) {
         s_fac_refcnts[i] = PF_CALLOC((res.chunk_w * X_BINS_PER_CHUNK) 
                                 * (res.chunk_h * Z_BINS_PER_CHUNK) 
                                 * sizeof(uint16_t), 1);
-        if(!s_fac_refcnts[i])
+        s_view.fac_refcnts[i] = PF_CALLOC(s_view.nbins * sizeof(uint16_t), 1);
+        if(!s_fac_refcnts[i] || !s_view.fac_refcnts[i])
             goto fail_refcnts;
     }
 
@@ -3669,8 +3780,10 @@ bool G_Combat_Init(const struct map *map)
     return true;
 
 fail_refcnts:
-    for(int i = 0; i < MAX_FACTIONS; i++)
+    for(int i = 0; i < MAX_FACTIONS; i++) {
         PF_FREE(s_fac_refcnts[i]);
+        PF_FREE(s_view.fac_refcnts[i]);
+    }
     si_shutdown(&s_stringpool, s_stridx);
 fail_strintern:
     queue_cmd_destroy(&s_combat_commands);
@@ -3703,10 +3816,10 @@ void G_Combat_Shutdown(void)
     vec_entity_destroy(&s_dying_ents);
     for(int i = 0; i < MAX_FACTIONS; i++) {
         PF_FREE(s_fac_refcnts[i]);
+        PF_FREE(s_view.fac_refcnts[i]);
     }
     queue_cmd_destroy(&s_combat_commands);
     stalloc_destroy(&s_combat_work.mem);
-    kh_destroy(aabb, s_aabb_cache);
     kh_destroy(animpend, s_attack_anim_pending);
     kh_destroy(state, s_entity_state_table);
 
@@ -3746,6 +3859,7 @@ void G_Combat_FlushWork(void)
     if(!s_map)
         return;
     combat_finish_work();
+    run_due_mods_ticks();
     combat_process_cmds();
 }
 
