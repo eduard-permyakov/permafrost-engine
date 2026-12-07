@@ -37,6 +37,7 @@
 #define EVENT_H
 
 #include "../../script/public/script.h"
+#include "../../lib/public/stalloc.h"
 
 #include <SDL_events.h>
 #include <stdbool.h>
@@ -209,6 +210,20 @@ const char *E_EngineEventString(enum eventtype event);
 bool        E_EventsQueued(void);
 bool        E_InImmediateDispatch(void);
 bool        E_QueuedThisFrame(enum eventtype event);
+
+/* The arguments of events raised by one module, each kept until the queue its
+ * event went into has been served: a memstack per taking of the queue, two
+ * takings apart.
+ */
+struct event_args{
+    struct memstack mem[2];
+    uint64_t        take[2];
+};
+
+bool        E_Args_Init(struct event_args *args);
+void        E_Args_Destroy(struct event_args *args);
+void       *E_Args_Alloc(struct event_args *args, size_t size);
+void        E_Args_Clear(struct event_args *args);
 
 /*###########################################################################*/
 /* EVENT GLOBAL                                                              */

@@ -133,15 +133,12 @@ static vec_proj_t       s_back;  /* the last tick projectiles currently being pr
 static vec_proj_t       s_added;
 static vec_proj_t       s_deleted;
 struct proj_work        s_work;
-static struct memstack  s_eventargs;
+static struct event_args s_eventargs;
 /* The entities whose boxes can touch the segment being swept, complete however
  * crowded the ground is: a sweep that drops its own target lets a unit shoot
  * at it forever.
  */
 static vec_entity_t     s_sweep_cands;
-
-static unsigned long    s_last_tick = ULONG_MAX;
-static unsigned         s_simticks = 0;
 
 static khash_t(stridx) *s_stridx;
 static mp_strbuff_t     s_stringpool;
@@ -289,28 +286,17 @@ static void phys_sweep_test(int front_idx)
 {
     const struct projectile *proj = &vec_AT(&s_front, front_idx);
 
-    /* No physics tick since the last sweep: the projectile has not moved, and
-     * the next sweep's segment ends at this very point.
-     */
-    if(s_simticks == 0)
-        return;
-
-
-    /* The collision test gets performed every frame (variable FPS) while, 
-     * actual projectile motion is performed at fixed frequency of PHYS_HZ. 
-     * Hence, when we perform the collision check, we must account for all
-     * the motion since the last update - this is 's_simticks' worth of fixed
-     * frequency physics ticks.
-     *
-     * Though the projectile travels in the shape of a parabola, we approximate 
-     * its' motion with a straight line that is tangential to the motion parabola
-     * at the projent moment. We perform the sweep test with a line segment
-     * from the projent location of the projectile to the location it would
-     * have been in 's_simticks' ago had its' velocity been constant.
+    /* The collision test is performed at each physics tick, over the motion
+     * of that one tick. Though the projectile travels in the shape of a
+     * parabola, we approximate its' motion with a straight line that is
+     * tangential to the motion parabola at the present moment. We perform the
+     * sweep test with a line segment from the present location of the
+     * projectile to the location it would have been in a tick ago had its'
+     * velocity been constant.
      */
     vec3_t begin = proj->pos;
     vec3_t end, delta = proj->vel;
-    PFM_Vec3_Scale(&delta, -1.0f * s_simticks, &delta);
+    PFM_Vec3_Scale(&delta, -1.0f, &delta);
     PFM_Vec3_Add(&begin, &delta, &end);
 
     size_t nents = G_Pos_EntsNearSegment((vec2_t){begin.x, begin.z}, (vec2_t){end.x, end.z},
@@ -352,12 +338,12 @@ static void phys_sweep_test(int front_idx)
     if(proj->flags & PROJ_TRACE) {
         fprintf(stdout, "[proj-trace] %lu,%u,%u,%.1f,%.1f,%.1f,%.3f,%.3f,%.3f,%u,%zu,%u\n",
             g_frame_idx, proj->uid, proj->ent_parent, proj->pos.x, proj->pos.y, proj->pos.z,
-            proj->vel.x, proj->vel.y, proj->vel.z, s_simticks, nents, hit_ent);
+            proj->vel.x, proj->vel.y, proj->vel.z, 1u, nents, hit_ent);
     }
 
     if(hit_ent != NULL_UID) {
 
-        struct proj_hit *hit = stalloc(&s_eventargs, sizeof(struct proj_hit));
+        struct proj_hit *hit = E_Args_Alloc(&s_eventargs, sizeof(struct proj_hit));
         hit->ent_uid = hit_ent;
         hit->proj_uid = proj->uid;
         hit->parent_uid = proj->ent_parent;
@@ -379,6 +365,14 @@ static void on_30hz_tick(void *user, void *event)
     PERF_PUSH("projectile::on_30hz_tick");
 
     phys_proj_finish_work();
+
+    PERF_PUSH("projectile::sweep");
+    for(int i = vec_size(&s_front)-1; i >= 0; i--) {
+        phys_sweep_test(i);
+    }
+    phys_filter_out_of_bounds();
+    PERF_POP();
+
     phys_proj_spawn_trails();
 
     vec_proj_copy(&s_back, &s_front);
@@ -416,8 +410,6 @@ static void on_30hz_tick(void *user, void *event)
     }
 
 done:
-    s_last_tick = g_frame_idx;
-    s_simticks++;
     PERF_POP();
 }
 
@@ -545,20 +537,6 @@ uint32_t P_Projectile_Add(vec3_t origin, vec3_t velocity, uint32_t ent_parent, i
     return ret;
 }
 
-void P_Projectile_Update(void)
-{
-    PERF_ENTER();
-    stalloc_clear(&s_eventargs);
-
-    for(int i = vec_size(&s_front)-1; i >= 0; i--) {
-        phys_sweep_test(i);
-    }
-    phys_filter_out_of_bounds();
-    s_simticks = 0;
-
-    PERF_RETURN_VOID();
-}
-
 bool P_Projectile_Init(void)
 {
     if(!si_init(&s_stringpool, &s_stridx, 2048))
@@ -577,7 +555,7 @@ bool P_Projectile_Init(void)
         goto fail_deleted;
     if(!stalloc_init(&s_work.mem))
         goto fail_mem;
-    if(!stalloc_init(&s_eventargs))
+    if(!E_Args_Init(&s_eventargs))
         goto fail_eventargs;
     vec_entity_init(&s_sweep_cands);
 
@@ -607,7 +585,7 @@ void P_Projectile_Shutdown(void)
     E_Global_Unregister(EVENT_30HZ_TICK, on_30hz_tick);
     E_Global_Unregister(EVENT_RENDER_3D_POST, on_render_3d);
     vec_entity_destroy(&s_sweep_cands);
-    stalloc_destroy(&s_eventargs);
+    E_Args_Destroy(&s_eventargs);
     stalloc_destroy(&s_work.mem);
     vec_proj_destroy(&s_front);
     vec_proj_destroy(&s_back);
@@ -950,7 +928,7 @@ bool P_Projectile_LoadState(struct SDL_RWops *stream)
 void P_Projectile_ClearState(void)
 {
     s_work.ntasks = 0;
-    stalloc_clear(&s_eventargs);
+    E_Args_Clear(&s_eventargs);
     stalloc_clear(&s_work.mem);
     vec_proj_reset(&s_front);
     vec_proj_reset(&s_back);

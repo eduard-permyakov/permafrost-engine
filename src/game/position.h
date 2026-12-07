@@ -46,12 +46,13 @@ struct map;
 bool      G_Pos_Init(const struct map *map);
 void      G_Pos_Shutdown(void);
 void      G_Pos_Delete(uint32_t uid);
-/* The per-frame interpolation write: position, grid and rotation only; the
- * position-dependent refs follow on G_Pos_SyncRefs. */
-bool      G_Pos_SetInterpolated(uint32_t uid, vec3_t pos, quat_t rot, bool drawn);
-void      G_Pos_SyncRefs(uint32_t uid);
-void      G_Pos_SetInterpCandidates(const uint32_t *uids, size_t n, uint32_t frame);
-bool      G_Pos_IsInterpCandidate(uint32_t uid);
+/* The movement step's write of a unit's position or rotation, returning where
+ * it stood before. The movement knows of the step already.
+ */
+bool      G_Pos_SetStep(uint32_t uid, const vec3_t *pos, const quat_t *rot,
+                        vec3_t *out_from_pos, quat_t *out_from_rot);
+/* Packs the grids written since they were last packed */
+void      G_Pos_Cleanup(void);
 /* Records how far from its position the entity's box can reach. */
 void      G_Pos_SetReach(uint32_t uid, float reach);
 uint64_t  G_Pos_DetHash(const char *dump);

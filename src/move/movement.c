@@ -170,7 +170,6 @@ struct movestate{
     quat_t             prev_rot;    /* The rotation at the start of the previous tick */
     float              step;        /* The fraction of the distance covered in a single step 
                                      * (nsteps = 1.0/step) */
-    int                left;        /* The number of interpolation steps left (0 means the entity is at next_pos) */
     /* Flag to track whether the entiy is currently acting as a 
      * navigation blocker, and the last position where it became a blocker. 
      */
@@ -531,13 +530,6 @@ struct large_movable{
     uint32_t uid;
 };
 
-/* A unit simulated from the end of its step while drawn short of it. */
-struct step_end{
-    uint32_t uid;
-    vec2_t   drawn;
-    vec2_t   end;
-};
-
 struct move_work{
     struct memstack           mem;
     struct move_world         gamestate;
@@ -549,8 +541,6 @@ struct move_work{
     struct cp_ent            *neighb_mem;
     vec2_t                   *tile_mem;
     uint32_t                 *link_mem;
-    struct step_end          *step_ends;
-    size_t                    nstep_ends;
     struct flock_snap        *flock_snaps;
     /* Parallel to in/out, NULL unless tracing */
     struct move_trace        *trace;
@@ -769,12 +759,6 @@ VEC_IMPL(static inline, step, struct move_step)
 VEC_TYPE(facing, struct move_facing)
 VEC_IMPL(static inline, facing, struct move_facing)
 
-VEC_TYPE(reset, struct move_reset)
-VEC_IMPL(static inline, reset, struct move_reset)
-
-VEC_TYPE(msptr, struct movestate*)
-VEC_IMPL(static inline, msptr, struct movestate*)
-
 SHARED_PTR_ASSERT_LAYOUT(struct refcounted_map, sp);
 
 static void move_push_cmd(struct move_cmd cmd);
@@ -794,8 +778,6 @@ static void do_update_pos(uint32_t uid, vec2_t pos);
 static void entity_follow_own_move(uint32_t uid, struct movestate *ms);
 static void settle_own_moves(void);
 static void settle_own_move(uint32_t uid, struct movestate *ms);
-static void snapshot_step_ends(void);
-static void snapshot_step_ends_grid(void);
 static void resume_waiting_units(void);
 static void settle_reset(struct movestate_aux *aux);
 static float cell_closing_radius(float radius);
@@ -1043,7 +1025,7 @@ static dest_id_t               s_last_cmd_dest;
 
 static struct move_work        s_move_work;
 static queue_cmd_t             s_move_commands;
-static struct memstack         s_eventargs;
+static struct event_args       s_eventargs;
 
 /* pf.debug.log_cp_captures, hoisted once per tick for the worker phase */
 static bool                    s_log_cp_captures;
@@ -1114,11 +1096,9 @@ static unsigned long           s_submit_frame;
 
 /* What the last pass left for the game to change */
 static vec_step_t              s_out_steps;
-static vec_msptr_t             s_out_step_states;
 static vec_entity_t            s_out_stopped;
 static vec_entity_t            s_out_held_still;
 static vec_facing_t            s_out_facings;
-static vec_reset_t             s_out_resets;
 
 static const char *s_state_str[] = {
     [STATE_MOVING]              = STR(STATE_MOVING),
@@ -1310,7 +1290,7 @@ static void entity_block(uint32_t uid)
     ms->blocking = true;
     ms->last_stop_pos = pos;
     ms->last_stop_radius = sel_radius;
-    struct entity_block_desc *desc = stalloc(&s_eventargs, sizeof(struct entity_block_desc));
+    struct entity_block_desc *desc = E_Args_Alloc(&s_eventargs, sizeof(struct entity_block_desc));
     *desc = (struct entity_block_desc){
         .uid = uid,
         .radius = sel_radius,
@@ -1333,7 +1313,7 @@ static void entity_unblock(uint32_t uid)
         Entity_NavLayerWithRadius(ref.flags, ms->last_stop_radius));
     ms->blocking = false;
 
-    struct entity_block_desc *desc = stalloc(&s_eventargs, sizeof(struct entity_block_desc));
+    struct entity_block_desc *desc = E_Args_Alloc(&s_eventargs, sizeof(struct entity_block_desc));
     *desc = (struct entity_block_desc){
         .uid = uid,
         .radius = ms->last_stop_radius,
@@ -4237,7 +4217,6 @@ static void entity_apply_update(uint32_t uid, struct movestate *ms,
             .pos = patch->next_npos,
             .rot = patch->next_nrot,
         });
-        vec_msptr_push(&s_out_step_states, ms);
     }
 
     if(patch->flags & UPDATE_SET_PREV_POS)
@@ -4601,7 +4580,6 @@ static void do_add_entity(uint32_t uid, vec3_t pos, float selection_radius, int 
         .max_speed = 0.0f,
         .base_speed = 0.0f,
         .speed_bonus = 0.0f,
-        .left = 0,
         .prev_pos = pos,
         .next_pos = pos,
         .prev_rot = Entity_GetRot(uid),
@@ -4621,7 +4599,6 @@ static void do_add_entity(uint32_t uid, vec3_t pos, float selection_radius, int 
     };
     memset(new_aux.vel_hist, 0, sizeof(new_aux.vel_hist));
 
-    vec_reset_push(&s_out_resets, (struct move_reset){uid, false});
     k = kh_put(state, s_entity_state_table, uid, &ret);
     assert(ret != -1 && ret != 0);
     kh_value(s_entity_state_table, k) = new_ms;
@@ -5104,8 +5081,6 @@ static void do_update_pos(uint32_t uid, vec2_t pos)
     ms->last_stop_pos = pos;
     ms->prev_pos = newpos;
     ms->next_pos = newpos;
-    ms->left = 0;
-    vec_reset_push(&s_out_resets, (struct move_reset){uid, true});
 }
 
 static void do_update_faction_id(uint32_t uid, int oldfac, int newfac)
@@ -6060,52 +6035,6 @@ static void move_take_world(const struct move_world *world)
     M_NavSetNavUnitQueryCtx(s_move_work.gamestate.map, &s_unit_query_ctx_ring[s_gs_slot]);
 
     PERF_RETURN_VOID();
-}
-
-/* A unit part way along its interpolated step is simulated from where the
- * step ends, not from where it is drawn: integrating from the drawn point
- * would cut every step short by the part still to be drawn. The positions
- * are patched here and the grid copy, which only the tick task reads, at the
- * task's start.
- */
-static void snapshot_step_ends(void)
-{
-    size_t nmax = kh_size(s_entity_state_table);
-    s_move_work.step_ends = stalloc(&s_move_work.mem, nmax * sizeof(struct step_end));
-    s_move_work.nstep_ends = 0;
-
-    for(khiter_t it = kh_begin(s_entity_state_table); it != kh_end(s_entity_state_table); it++) {
-
-        if(!kh_exist(s_entity_state_table, it))
-            continue;
-        const struct movestate *ms = &kh_value(s_entity_state_table, it);
-        if(ms->left == 0)
-            continue;
-        uint32_t uid = kh_key(s_entity_state_table, it);
-        khiter_t k = kh_get(pos, s_move_work.gamestate.positions, uid);
-        if(k == kh_end(s_move_work.gamestate.positions))
-            continue;
-        if(G_FlagsGetFrom(s_move_work.gamestate.flags, uid) & ENTITY_FLAG_GARRISONED)
-            continue;
-
-        vec3_t drawn = kh_val(s_move_work.gamestate.positions, k);
-        kh_val(s_move_work.gamestate.positions, k) = ms->next_pos;
-        s_move_work.step_ends[s_move_work.nstep_ends++] = (struct step_end){
-            uid, (vec2_t){drawn.x, drawn.z}, (vec2_t){ms->next_pos.x, ms->next_pos.z}
-        };
-    }
-}
-
-static void snapshot_step_ends_grid(void)
-{
-    for(size_t i = 0; i < s_move_work.nstep_ends; i++) {
-        const struct step_end *se = &s_move_work.step_ends[i];
-        bg_ent_update(s_move_work.gamestate.postree, se->drawn.x, se->drawn.z,
-            se->end.x, se->end.z, se->uid);
-    }
-    /* Keep the copy packed, as the live grid was when it was copied. */
-    if(s_move_work.nstep_ends > 0)
-        bg_ent_cleanup(s_move_work.gamestate.postree);
 }
 
 static void move_destroy_gamestate(void)
@@ -7251,7 +7180,6 @@ static struct result navigation_tick_task(void *arg)
     uint64_t nav_start = SDL_GetPerformanceCounter();
 
     Perf_NavParallelReset();
-    snapshot_step_ends_grid();
     s_rebuild_budget = MAX_REBUILDS_PER_TICK;
     s_first_starved = (size_t)-1;
     N_ApplyDeferredInvalidations();
@@ -7438,11 +7366,9 @@ static void resume_waiting_units(void)
 static void output_reset(void)
 {
     vec_step_reset(&s_out_steps);
-    vec_msptr_reset(&s_out_step_states);
     vec_entity_reset(&s_out_stopped);
     vec_entity_reset(&s_out_held_still);
     vec_facing_reset(&s_out_facings);
-    vec_reset_reset(&s_out_resets);
 }
 
 /* Stopped held units aren't in the per-tick work; they are turned toward their combat facing. */
@@ -7587,7 +7513,6 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
     uint64_t phase_start = SDL_GetPerformanceCounter();
     move_prepare_work(hz);
     move_take_world(world);
-    snapshot_step_ends();
     copy_ticks += SDL_GetPerformanceCounter() - phase_start;
     s_last_nav_tick_stats.copy_gs_us = perf_ticks_to_us(copy_ticks);
 
@@ -7904,42 +7829,9 @@ void Move_Output(struct move_output *out)
         .nsteps = vec_size(&s_out_steps),
         .stopped = s_out_stopped.array,
         .nstopped = vec_size(&s_out_stopped),
-        .held_still = s_out_held_still.array,
-        .nheld_still = vec_size(&s_out_held_still),
         .facings = s_out_facings.array,
         .nfacings = vec_size(&s_out_facings),
-        .resets = s_out_resets.array,
-        .nresets = vec_size(&s_out_resets),
     };
-}
-
-void Move_StepsBegun(const struct move_step *steps, size_t nsteps)
-{
-    ASSERT_IN_MAIN_THREAD();
-    assert(steps == s_out_steps.array && nsteps == vec_size(&s_out_steps));
-
-    for(size_t i = 0; i < nsteps; i++) {
-        vec_AT(&s_out_step_states, i)->left = steps[i].owed ? 1 : 0;
-    }
-}
-
-bool Move_StepDone(uint32_t uid)
-{
-    struct movestate *ms = movestate_get(uid);
-    if(!ms)
-        return false;
-    ms->left = 0;
-    return true;
-}
-
-bool Move_Tracks(uint32_t uid)
-{
-    return (movestate_get(uid) != NULL);
-}
-
-void Move_FrameStart(void)
-{
-    stalloc_clear(&s_eventargs);
 }
 
 struct nav_tick_sample *Move_TickStats(void)
@@ -8007,7 +7899,7 @@ bool Move_Init(const struct map *map, const struct move_world *world)
         return NULL;
     }
 
-    if(!stalloc_init(&s_eventargs)) {
+    if(!E_Args_Init(&s_eventargs)) {
         stalloc_destroy(&s_move_work.mem);
         kh_destroy(queued, s_queued);
         kh_destroy(findex, s_ent_flock);
@@ -8019,7 +7911,7 @@ bool Move_Init(const struct map *map, const struct move_world *world)
     }
 
     if(NULL == (s_block_refs = kh_init(blockref))) {
-        stalloc_destroy(&s_eventargs);
+        E_Args_Destroy(&s_eventargs);
         stalloc_destroy(&s_move_work.mem);
         kh_destroy(queued, s_queued);
         kh_destroy(findex, s_ent_flock);
@@ -8033,11 +7925,9 @@ bool Move_Init(const struct map *map, const struct move_world *world)
     vec_entity_init(&s_own_moves);
     vec_flock_init(&s_flocks);
     vec_step_init(&s_out_steps);
-    vec_msptr_init(&s_out_step_states);
     vec_entity_init(&s_out_stopped);
     vec_entity_init(&s_out_held_still);
     vec_facing_init(&s_out_facings);
-    vec_reset_init(&s_out_resets);
 
     N_FC_SetNavTaskTIDProvider(Move_GetNavTID);
 
@@ -8074,13 +7964,11 @@ void Move_Shutdown(void)
     move_destroy_gamestate();
     vec_flock_destroy(&s_flocks);
     vec_step_destroy(&s_out_steps);
-    vec_msptr_destroy(&s_out_step_states);
     vec_entity_destroy(&s_out_stopped);
     vec_entity_destroy(&s_out_held_still);
     vec_facing_destroy(&s_out_facings);
-    vec_reset_destroy(&s_out_resets);
     vec_entity_destroy(&s_own_moves);
-    stalloc_destroy(&s_eventargs);
+    E_Args_Destroy(&s_eventargs);
     queue_cmd_destroy(&s_move_commands);
     stalloc_destroy(&s_move_work.mem);
     kh_destroy(queued, s_queued);
@@ -8668,12 +8556,6 @@ bool Move_SaveState(struct SDL_RWops *stream)
         };
         CHK_TRUE_RET(Attr_Write(stream, &step, "step"));
 
-        struct attr left = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr.left
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &left, "left"));
-
         struct attr blocking = (struct attr){
             .type = TYPE_BOOL,
             .val.as_bool = curr.blocking
@@ -8796,7 +8678,6 @@ uint64_t Move_DetHash(const char *dump)
         h = h64_mix_quat(h, ms->next_rot);
         h = h64_mix_quat(h, ms->prev_rot);
         h = h64_mix_f(h, ms->step);
-        h = h64_mix(h, (uint32_t)ms->left);
         h = h64_mix(h, ms->blocking | (ms->using_surround_field << 1));
         h = h64_mix_vec2(h, ms->last_stop_pos);
         h = h64_mix_f(h, ms->last_stop_radius);
@@ -8817,12 +8698,12 @@ uint64_t Move_DetHash(const char *dump)
 
         if(dump) {
             printf("%s %u state %d vel %a %a next %a %a %a prev %a %a %a rot %a %a %a %a "
-                "step %a left %d blocking %d stop %a %a %a surround %u %d", dump, uid,
+                "step %a blocking %d stop %a %a %a surround %u %d", dump, uid,
                 (int)ms->state, ms->velocity.x, ms->velocity.z,
                 ms->next_pos.x, ms->next_pos.y, ms->next_pos.z,
                 ms->prev_pos.x, ms->prev_pos.y, ms->prev_pos.z,
                 ms->next_rot.x, ms->next_rot.y, ms->next_rot.z, ms->next_rot.w,
-                ms->step, ms->left, (int)ms->blocking, ms->last_stop_pos.x, ms->last_stop_pos.z,
+                ms->step, (int)ms->blocking, ms->last_stop_pos.x, ms->last_stop_pos.z,
                 ms->last_stop_radius, ms->surround_target_uid, (int)ms->using_surround_field);
             if(aux) {
                 printf(" wait %d %d target_dir %a %a facing %a %a pin %u standing %u",
@@ -8897,11 +8778,6 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
     CHK_TRUE_RET(attr.type == TYPE_INT);
     const int num_ents = attr.val.as_int;
     Sched_TryYield();
-    for(khiter_t k = kh_begin(s_entity_state_table); k != kh_end(s_entity_state_table); k++) {
-        if(!kh_exist(s_entity_state_table, k))
-            continue;
-        kh_value(s_entity_state_table, k).left = 0;
-    }
 
     for(int i = 0; i < num_ents; i++) {
 
@@ -8957,9 +8833,11 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
         CHK_TRUE_RET(attr.type == TYPE_FLOAT);
         ms->step = attr.val.as_float;
 
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        ms->left = attr.val.as_int;
+        /* Saves from before the step ends were simulated mark a unit drawn short of its step */
+        if(Attr_NextKeyIs(stream, "left")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+        }
 
         CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
         CHK_TRUE_RET(attr.type == TYPE_BOOL);

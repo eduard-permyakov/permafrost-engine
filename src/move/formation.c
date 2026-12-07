@@ -3869,7 +3869,7 @@ static void complete_cell_field_work(struct subformation *formation, bool yield)
     }
 }
 
-static void on_update_start(void *user, void *event)
+static void on_60hz_tick(void *user, void *event)
 {
     layout_arriving_formations();
 
@@ -5015,7 +5015,7 @@ bool Move_Formation_Init(const struct map *map)
 
     E_Global_Register(EVENT_RENDER_3D_POST, on_render_3d, NULL, 
         G_RUNNING | G_PAUSED_FULL | G_PAUSED_UI_RUNNING);
-    E_Global_Register(EVENT_UPDATE_START, on_update_start, NULL, G_RUNNING);
+    E_Global_Register(EVENT_60HZ_TICK, on_60hz_tick, NULL, G_RUNNING);
     E_Global_Register(EVENT_MOVABLE_ENTITY_BLOCK, on_entity_block, NULL, G_RUNNING);
     E_Global_Register(EVENT_MOVABLE_ENTITY_UNBLOCK, on_entity_unblock, NULL, G_RUNNING);
     E_Global_Register(EVENT_BUILDING_FOUNDED, on_building_found, NULL, G_RUNNING);
@@ -5049,7 +5049,7 @@ void Move_Formation_Shutdown(void)
     E_Global_Unregister(EVENT_BUILDING_REMOVED, on_building_remove);
     E_Global_Unregister(EVENT_MOVABLE_ENTITY_UNBLOCK, on_entity_unblock);
     E_Global_Unregister(EVENT_MOVABLE_ENTITY_BLOCK, on_entity_block);
-    E_Global_Unregister(EVENT_UPDATE_START, on_update_start);
+    E_Global_Unregister(EVENT_60HZ_TICK, on_60hz_tick);
     E_Global_Unregister(EVENT_RENDER_3D_POST, on_render_3d);
 
     queue_cell_recompute_destroy(&s_requests);

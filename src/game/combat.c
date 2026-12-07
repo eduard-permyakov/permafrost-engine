@@ -74,6 +74,7 @@
 #include <assert.h>
 #include <float.h>
 #include <math.h>
+#include <stdlib.h>
 #include <SDL.h>
 
 #undef PF_MALLOC
@@ -491,7 +492,6 @@ VEC_TYPE(gbonus, struct group_bonus_rec);
 VEC_IMPL(static, gbonus, struct group_bonus_rec);
 
 static void combat_push_cmd(struct combat_cmd cmd);
-static void on_attack_anim_tick(void *user, void *event);
 static void attack_anim_pending_remove(uint32_t uid);
 static void on_death_anim_finish(void *user, void *event);
 static void do_stop_attack(uint32_t uid);
@@ -2029,7 +2029,7 @@ static void attack_anim_tick(uint32_t self)
     struct combatstate *cs = combatstate_get(self);
     assert(cs);
 
-    if(curr_frame != cs->fd.frame_offset)
+    if(curr_frame != cs->fd.frame_offset && !A_FramePassed(self, cs->fd.frame_offset))
         return;
 
     attack_anim_pending_remove(self);
@@ -2042,24 +2042,10 @@ static void attack_anim_tick(uint32_t self)
     });
 }
 
-static void on_attack_anim_tick(void *user, void *event)
+static int compare_uids(const void *a, const void *b)
 {
-    /* Snapshot: attack_anim_tick removes entries as hits land. */
-    size_t npend = kh_size(s_attack_anim_pending);
-    if(npend == 0)
-        return;
-
-    STALLOC(uint32_t, pend, npend);
-    size_t n = 0;
-    uint32_t uid;
-    kh_foreach_key(s_attack_anim_pending, uid, {
-        pend[n++] = uid;
-    });
-
-    for(size_t i = 0; i < n; i++) {
-        attack_anim_tick(pend[i]);
-    }
-    STFREE(pend);
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
 }
 
 static bool entity_dead(uint32_t uid)
@@ -3601,6 +3587,29 @@ static float hz_count(enum combat_hz hz)
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
+void G_Combat_AttackAnimTick(void)
+{
+    /* Snapshot: attack_anim_tick removes entries as hits land. The hits are
+     * tried in uid order.
+     */
+    size_t npend = kh_size(s_attack_anim_pending);
+    if(npend == 0)
+        return;
+
+    STALLOC(uint32_t, pend, npend);
+    size_t n = 0;
+    uint32_t uid;
+    kh_foreach_key(s_attack_anim_pending, uid, {
+        pend[n++] = uid;
+    });
+    qsort(pend, n, sizeof(uint32_t), compare_uids);
+
+    for(size_t i = 0; i < n; i++) {
+        attack_anim_tick(pend[i]);
+    }
+    STFREE(pend);
+}
+
 bool G_Combat_Init(const struct map *map)
 {
     for(int d = 0; d < DAMAGE_TYPE_MAX; d++) {
@@ -3651,7 +3660,6 @@ bool G_Combat_Init(const struct map *map)
     E_Global_Register(SDL_MOUSEBUTTONDOWN, on_mousedown, NULL, G_RUNNING);
     E_Global_Register(EVENT_RENDER_3D_POST, on_render_3d, NULL, G_ALL);
     E_Global_Register(EVENT_PROJECTILE_HIT, on_proj_hit, NULL, G_RUNNING);
-    E_Global_Register(EVENT_UPDATE_START, on_attack_anim_tick, NULL, G_RUNNING);
     s_map = map;
     combat_copy_gamestate();
     vec_corpse_init(&s_corpses);
@@ -3684,7 +3692,6 @@ void G_Combat_Shutdown(void)
     E_Global_Unregister(SDL_MOUSEBUTTONDOWN, on_mousedown);
     E_Global_Unregister(EVENT_RENDER_3D_POST, on_render_3d);
     E_Global_Unregister(EVENT_PROJECTILE_HIT, on_proj_hit);
-    E_Global_Unregister(EVENT_UPDATE_START, on_attack_anim_tick);
 
     uint32_t uid;
     kh_foreach_key(s_entity_state_table, uid, {

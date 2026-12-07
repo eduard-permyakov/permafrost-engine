@@ -144,9 +144,8 @@ static uint32_t          s_layout_gen = 1;
 static khash_t(name)    *s_dirty;
 static uint32_t         *s_query_scratch;
 static size_t            s_query_cap;
-/* Keep the event argument strings around for one tick, so that 
- * they can be used by the event handlers safely */
-static vec_str_t         s_eventargs;
+/* The region names given with the region events */
+static struct event_args s_eventargs;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -628,10 +627,18 @@ static void regions_update_followers(void)
     });
 }
 
+/* The region's name as given with its events, kept until they are served */
+static const char *region_event_arg(const char *name)
+{
+    size_t len = strlen(name) + 1;
+    char *ret = E_Args_Alloc(&s_eventargs, len);
+    memcpy(ret, name, len);
+    return ret;
+}
+
 static void region_notify_entered(const char *name, uint32_t uid)
 {
-    const char *arg = pf_strdup(name);
-    vec_str_push(&s_eventargs, arg);
+    const char *arg = region_event_arg(name);
 
     E_Entity_Notify(EVENT_ENTERED_REGION, uid, (void*)arg, ES_ENGINE);
     E_Global_Notify(EVENT_ENTERED_REGION, (void*)arg, ES_ENGINE);
@@ -639,8 +646,7 @@ static void region_notify_entered(const char *name, uint32_t uid)
 
 static void region_notify_exited(const char *name, uint32_t uid)
 {
-    const char *arg = pf_strdup(name);
-    vec_str_push(&s_eventargs, arg);
+    const char *arg = region_event_arg(name);
 
     E_Entity_Notify(EVENT_EXITED_REGION, uid, (void*)arg, ES_ENGINE);
     E_Global_Notify(EVENT_EXITED_REGION, (void*)arg, ES_ENGINE);
@@ -810,11 +816,18 @@ bool G_Region_Init(const struct map *map)
         vec_str_init(vec);
     }
 
-    vec_str_init(&s_eventargs);
+    if(!E_Args_Init(&s_eventargs))
+        goto fail_eventargs;
     E_Global_Register(EVENT_RENDER_3D_POST, on_render_3d, NULL, G_ALL);
     s_map = map;
     return true;
 
+fail_eventargs:
+    for(int i = 0; i < res.chunk_w * res.chunk_h; i++) {
+        vec_str_t *vec = ((vec_str_t*)s_intersecting) + i;
+        vec_str_destroy(vec);
+    }
+    PF_FREE(s_chunk_regs);
 fail_chunk_regs:
     PF_FREE(s_intersecting);
 fail_intersecting:
@@ -854,10 +867,7 @@ void G_Region_Shutdown(void)
         kh_destroy(uid, reg.aura_ents);
     });
 
-    for(int i = 0; i < vec_size(&s_eventargs); i++) {
-        PF_FREE(vec_AT(&s_eventargs, i));
-    }
-    vec_str_destroy(&s_eventargs);
+    E_Args_Destroy(&s_eventargs);
 
     kh_destroy(name, s_dirty);
     kh_destroy(region, s_regions);
@@ -940,8 +950,7 @@ void G_Region_Remove(const char *name)
 
     kh_foreach_key(reg->curr_ents, member, {
 
-        const char *arg = pf_strdup(name);
-        vec_str_push(&s_eventargs, arg);
+        const char *arg = region_event_arg(name);
         E_Entity_Notify(EVENT_EXITED_REGION, member, (void*)arg, ES_ENGINE);
     });
 
@@ -1142,10 +1151,6 @@ bool G_Region_GetRender(void)
 void G_Region_Update(void)
 {
     PERF_ENTER();
-    for(int i = 0; i < vec_size(&s_eventargs); i++) {
-        PF_FREE(vec_AT(&s_eventargs, i));
-    }
-    vec_str_reset(&s_eventargs);
     regions_update_followers();
 
     vec_str_t changed;
@@ -1162,9 +1167,7 @@ void G_Region_Update(void)
         struct region *reg = &kh_value(s_regions, l);
         if(region_notify_changed(key, reg)) {
             /* A script may remove the region as it is told: the name is kept apart */
-            const char *arg = pf_strdup(key);
-            vec_str_push(&s_eventargs, arg);
-            vec_str_push(&changed, arg);
+            vec_str_push(&changed, region_event_arg(key));
         }
     }
     kh_clear(name, s_dirty);

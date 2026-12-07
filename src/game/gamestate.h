@@ -48,10 +48,13 @@
 #define DRAW_PASS_CAM   (1 << 0)
 #define DRAW_PASS_LIGHT (1 << 1)
 
-/* An entity taking part in at least one of the frame's draw passes. */
+/* An entity taking part in at least one of the frame's draw passes, and its
+ * culling result's index.
+ */
 struct draw_cand{
     uint32_t uid;
     uint32_t passes;
+    uint32_t cull_idx;
 };
 
 VEC_TYPE(drawcand, struct draw_cand)

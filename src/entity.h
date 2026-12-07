@@ -149,6 +149,8 @@ void     Entity_Shutdown(void);
 void     Entity_ClearState(void);
 
 void     Entity_ModelMatrix(uint32_t uid, mat4x4_t *out);
+/* The model matrix of where the entity is drawn this frame */
+void     Entity_RenderModelMatrix(uint32_t uid, mat4x4_t *out);
 uint32_t Entity_NewUID(void);
 /* The uid Entity_NewUID hands out next, without taking it */
 uint32_t Entity_PeekNextUID(void);
@@ -190,7 +192,7 @@ int      Entity_NavLayerWithRadius(uint32_t flags, float radius);
 
 quat_t   Entity_GetRot(uint32_t uid);
 void     Entity_SetRot(uint32_t uid, quat_t rot);
-void     Entity_SetRotInterpolated(uint32_t uid, quat_t rot);
+void     Entity_SetRotStep(uint32_t uid, quat_t rot);
 vec3_t   Entity_GetScale(uint32_t uid);
 void     Entity_SetScale(uint32_t uid, vec3_t scale);
 void     Entity_Remove(uint32_t uid);
@@ -207,7 +209,9 @@ khash_t(trans) *Entity_CopyTransformsInto(khash_t(trans) *dst);
 khash_t(trans) *Entity_CopyTransformsSince(khash_t(trans) *dst, struct kh_dirty_mark *mark);
 uint64_t        Entity_TransformsGen(void);
 void Entity_DirtyModelMatrix(uint32_t uid);
-/* Drop the per-frame OBB memo; called once the animation poses settle */
+/* Drop the entity's OBB memo, as its pose changes */
+void Entity_DirtyOBB(uint32_t uid);
+/* Drop the OBB memo; called once the animation poses step for the tick */
 void Entity_ClearOBBCache(void);
 quat_t          Entity_GetRotFrom(khash_t(trans) *table, uint32_t uid);
 vec3_t          Entity_GetScaleFrom(khash_t(trans) *table, uint32_t uid);

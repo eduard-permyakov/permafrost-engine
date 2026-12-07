@@ -66,6 +66,7 @@
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_ANIM, MEM_SUB_ANIM_DISPATCH)
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define CHK_TRUE_RET(_pred)   \
     do{                       \
         if(!(_pred))          \
@@ -83,6 +84,32 @@ static khash_t(ctx) *s_anim_ctx;
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
+
+/* How many frames of its clip a context has stepped through by 'tick': whole
+ * frames of whole ticks, so that it is the same whatever the frame rate
+ */
+static uint64_t a_phase(const struct anim_ctx *ctx, uint64_t tick)
+{
+    if(tick <= ctx->start_tick)
+        return 0;
+    return (tick - ctx->start_tick) * ctx->key_fps / SIM_TICK_HZ;
+}
+
+/* The first tick at which the context steps past 'phase' frames */
+static uint64_t a_phase_end(const struct anim_ctx *ctx, uint64_t phase)
+{
+    if(ctx->key_fps == 0)
+        return UINT64_MAX;
+    return ctx->start_tick + ((phase + 1) * SIM_TICK_HZ + ctx->key_fps - 1) / ctx->key_fps;
+}
+
+static int a_frame_for_phase(const struct anim_ctx *ctx, uint64_t phase)
+{
+    uint64_t nframes = ctx->active->num_frames;
+    if(ctx->mode == ANIM_MODE_LOOP)
+        return (int)(phase % nframes);
+    return (int)MIN(phase, nframes - 1);
+}
 
 static struct anim_ctx *a_ctx_for_uid(uint32_t uid)
 {
@@ -199,14 +226,18 @@ void A_SetActiveClip(uint32_t uid, const char *name,
     ctx->mode = mode;
     ctx->key_fps = key_fps;
     ctx->curr_frame = 0;
-    ctx->curr_frame_start_ticks = G_ClockTicks();
+    ctx->start_tick = G_SimTick();
+    ctx->next_tick = a_phase_end(ctx, 0);
+    ctx->prev_frame = 0;
+    ctx->nadvanced = 0;
+    Entity_DirtyOBB(uid);
 }
 
-void A_Update(void)
+void A_Tick(void)
 {
     PERF_ENTER();
 
-    uint32_t curr_ticks = G_ClockTicks();
+    uint64_t tick = G_SimTick();
 
     /* Direct bucket iteration: the kh_foreach value copy plus the second
      * lookup for a writable pointer doubled the per-entity cost.
@@ -215,45 +246,57 @@ void A_Update(void)
 
         if(!kh_exist(s_anim_ctx, it))
             continue;
-        uint32_t uid = kh_key(s_anim_ctx, it);
         struct anim_ctx *ctx = &kh_value(s_anim_ctx, it);
-        if(ctx->mode == ANIM_MODE_ONCE_HOLD && ctx->curr_frame == ctx->active->num_frames - 1)
+        ctx->nadvanced = 0;
+        if(tick < ctx->next_tick)
             continue;
-        float frame_period_secs = 1.0f/ctx->key_fps;
-        float elapsed_secs = (curr_ticks - ctx->curr_frame_start_ticks)/1000.0f;
 
-        if(elapsed_secs > frame_period_secs) {
+        uint32_t uid = kh_key(s_anim_ctx, it);
+        uint64_t nframes = ctx->active->num_frames;
+        uint64_t prev = a_phase(ctx, tick - 1);
+        uint64_t phase = a_phase(ctx, tick);
+        ctx->next_tick = a_phase_end(ctx, phase);
 
-            /* The time over counts toward the next frame, so that a clip plays,
-             * and what is timed by its cycles goes on, at the same pace whatever
-             * the frame rate. A stall longer than a frame is not played back.
-             */
-            float over_secs = elapsed_secs - frame_period_secs;
-            uint32_t over_ticks = (over_secs < frame_period_secs) ? (uint32_t)(over_secs * 1000.0f) : 0;
+        ctx->prev_frame = ctx->curr_frame;
+        ctx->nadvanced = (int)MIN(phase - prev, nframes);
+        ctx->curr_frame = a_frame_for_phase(ctx, phase);
 
-            ctx->curr_frame = (ctx->curr_frame + 1) % ctx->active->num_frames;
-            ctx->curr_frame_start_ticks = curr_ticks - over_ticks;
-
-            if(ctx->curr_frame == ctx->active->num_frames - 1) {
-
-                /* Skip the enqueue and dispatch overhead for the many entities
-                 * with no subscription (nothing awaits these by type).
-                 */
-                if(E_Entity_HasHandler(EVENT_ANIM_CYCLE_FINISHED, uid)) {
-                    E_Entity_Notify(EVENT_ANIM_CYCLE_FINISHED, uid, NULL, ES_ENGINE);
-                }
-                if((ctx->mode == ANIM_MODE_ONCE || ctx->mode == ANIM_MODE_ONCE_HOLD)
-                && E_Entity_HasHandler(EVENT_ANIM_FINISHED, uid)) {
-                    E_Entity_Notify(EVENT_ANIM_FINISHED, uid, NULL, ES_ENGINE);
-                }
+        /* Every time the clip steps onto its last frame. Skip the enqueue and
+         * dispatch overhead for the many entities with no subscription
+         * (nothing awaits these by type).
+         */
+        bool ended = (phase + 1) / nframes > (prev + 1) / nframes;
+        if(ended && ctx->mode == ANIM_MODE_ONCE_HOLD && prev >= nframes - 1)
+            ended = false;
+        if(ended) {
+            if(E_Entity_HasHandler(EVENT_ANIM_CYCLE_FINISHED, uid)) {
+                E_Entity_Notify(EVENT_ANIM_CYCLE_FINISHED, uid, NULL, ES_ENGINE);
             }
-
-            if(ctx->curr_frame == 0 && ctx->mode == ANIM_MODE_ONCE) {
-                A_SetActiveClip(uid, ctx->idle->name, ANIM_MODE_LOOP, ctx->key_fps);
+            if((ctx->mode == ANIM_MODE_ONCE || ctx->mode == ANIM_MODE_ONCE_HOLD)
+            && E_Entity_HasHandler(EVENT_ANIM_FINISHED, uid)) {
+                E_Entity_Notify(EVENT_ANIM_FINISHED, uid, NULL, ES_ENGINE);
             }
+        }
+
+        /* A clip played once goes back to idle as it would wrap */
+        if(ctx->mode == ANIM_MODE_ONCE && phase >= nframes) {
+            A_SetActiveClip(uid, ctx->idle->name, ANIM_MODE_LOOP, ctx->key_fps);
+        }
+        if(ctx->mode == ANIM_MODE_ONCE_HOLD && phase >= nframes - 1) {
+            ctx->next_tick = UINT64_MAX;
         }
     }
     PERF_RETURN_VOID();
+}
+
+bool A_FramePassed(uint32_t uid, int frame)
+{
+    struct anim_ctx *ctx = a_ctx_for_uid(uid);
+    int nframes = ctx->active->num_frames;
+    if(ctx->nadvanced >= nframes)
+        return true;
+    int ahead = ((frame - ctx->prev_frame - 1) % nframes + nframes) % nframes;
+    return ahead < ctx->nadvanced;
 }
 
 void A_GetRenderState(uint32_t uid, struct anim_pose_data_desc *out_desc)
@@ -495,11 +538,20 @@ bool A_SaveState(struct SDL_RWops *stream, uint32_t uid)
     };
     CHK_TRUE_RET(Attr_Write(stream, &curr_frame, "curr_frame"));
 
+    uint64_t frame_start = a_phase_end(ctx, a_phase(ctx, G_SimTick()) - 1);
+    if(a_phase(ctx, G_SimTick()) == 0)
+        frame_start = ctx->start_tick;
     struct attr curr_frame_ticks_elapsed = (struct attr){
         .type = TYPE_INT,
-        .val.as_int = G_ClockTicks() - ctx->curr_frame_start_ticks
+        .val.as_int = (int)((G_SimTick() - frame_start) * 1000 / SIM_TICK_HZ)
     };
     CHK_TRUE_RET(Attr_Write(stream, &curr_frame_ticks_elapsed, "curr_frame_ticks_elapsed"));
+
+    struct attr clip_ticks = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = (int)(G_SimTick() - ctx->start_tick)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &clip_ticks, "clip_ticks"));
 
     return true;
 }
@@ -536,8 +588,23 @@ bool A_LoadState(struct SDL_RWops *stream, uint32_t uid)
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
-    ctx->curr_frame_start_ticks = G_ClockTicks() - attr.val.as_int;
+    /* Saves from before the clips ran on ticks give the time into the frame */
+    uint64_t clip_ticks = (uint64_t)ctx->curr_frame * SIM_TICK_HZ / MAX(ctx->key_fps, 1)
+                        + (uint64_t)MAX(attr.val.as_int, 0) * SIM_TICK_HZ / 1000;
 
+    if(Attr_NextKeyIs(stream, "clip_ticks")) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        clip_ticks = (uint64_t)MAX(attr.val.as_int, 0);
+    }
+
+    uint64_t tick = G_SimTick();
+    ctx->start_tick = tick - MIN(clip_ticks, tick);
+    ctx->next_tick = a_phase_end(ctx, a_phase(ctx, tick));
+    ctx->prev_frame = ctx->curr_frame;
+    ctx->nadvanced = 0;
+    if(ctx->mode == ANIM_MODE_ONCE_HOLD && ctx->curr_frame == ctx->active->num_frames - 1)
+        ctx->next_tick = UINT64_MAX;
     return true;
 }
 
@@ -548,6 +615,10 @@ bool A_SkipState(struct SDL_RWops *stream)
     for(int i = 0; i < 6; i++) {
         CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
         CHK_TRUE_RET(attr.type == (i < 2 ? TYPE_STRING : TYPE_INT));
+    }
+    if(Attr_NextKeyIs(stream, "clip_ticks")) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
     }
     return true;
 }

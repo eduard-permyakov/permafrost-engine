@@ -138,9 +138,9 @@ static kh_icons_t       *s_ent_icons_map;
  * the same matrix several times per visible entity per frame.
  */
 static khash_t(matrix)  *s_ent_matrix_cache;
-/* Per-frame memo of the current-pose OBBs, cleared once the animation poses
- * settle for the frame; projectile sweeps and the UI rebuild the same OBB
- * several times per entity per frame.
+/* Memo of the current-pose OBBs where the entities are simulated, cleared
+ * as the animation poses step each tick; projectile sweeps and the UI rebuild
+ * the same OBB several times per entity per tick.
  */
 static khash_t(obb)     *s_ent_obb_cache;
 /* The unscaled radius of each entity's box over all of its poses, taken once:
@@ -433,6 +433,14 @@ void Entity_DirtyModelMatrix(uint32_t uid)
     }
 }
 
+void Entity_DirtyOBB(uint32_t uid)
+{
+    khiter_t k = kh_get(obb, s_ent_obb_cache, uid);
+    if(k != kh_end(s_ent_obb_cache)) {
+        kh_del(obb, s_ent_obb_cache, k);
+    }
+}
+
 void Entity_ClearOBBCache(void)
 {
     kh_clear(obb, s_ent_obb_cache);
@@ -553,6 +561,17 @@ vec3_t Entity_CenterPos(uint32_t uid)
     return obb.center;
 }
 
+void Entity_RenderModelMatrix(uint32_t uid, mat4x4_t *out)
+{
+    vec3_t pos;
+    quat_t rot;
+    if(!G_RenderTransform(uid, &pos, &rot)) {
+        Entity_ModelMatrix(uid, out);
+        return;
+    }
+    Entity_ModelMatrixFrom(pos, rot, Entity_GetScale(uid), out);
+}
+
 vec3_t Entity_TopCenterPointWS(uint32_t uid)
 {
     const struct entity *ent = AL_EntityGet(uid);
@@ -568,7 +587,7 @@ vec3_t Entity_TopCenterPointWS(uint32_t uid)
     mat4x4_t model; 
     vec4_t out_ws_homo;
 
-    Entity_ModelMatrix(uid, &model);
+    Entity_RenderModelMatrix(uid, &model);
     PFM_Mat4x4_Mult4x1(&model, &top_center_homo, &out_ws_homo);
 
     return (vec3_t) {
@@ -878,10 +897,10 @@ quat_t Entity_GetRot(uint32_t uid)
     return kh_value(s_ent_trans_map, k).rotation;
 }
 
-/* The per-frame interpolation's rotation write: the OBB cache is cleared
- * before any reader runs and a mover has no building or resource bounds, so
- * only the transform and the model matrix memo are touched. */
-void Entity_SetRotInterpolated(uint32_t uid, quat_t rot)
+/* The movement step's rotation write: a mover has no building or resource
+ * bounds, so only the transform is touched; the caller dirties the memos.
+ */
+void Entity_SetRotStep(uint32_t uid, quat_t rot)
 {
     khiter_t k = kh_get(trans, s_ent_trans_map, uid);
     if(k == kh_end(s_ent_trans_map))
@@ -890,11 +909,6 @@ void Entity_SetRotInterpolated(uint32_t uid, quat_t rot)
     kh_dirty_note(&s_trans_dirty, s_ent_trans_map->n_buckets, k);
     trans_by_uid_set(uid, k);
     s_trans_gen++;
-
-    khiter_t m = kh_get(matrix, s_ent_matrix_cache, uid);
-    if(m != kh_end(s_ent_matrix_cache)) {
-        kh_value(s_ent_matrix_cache, m).valid = false;
-    }
 }
 
 void Entity_SetRot(uint32_t uid, quat_t rot)

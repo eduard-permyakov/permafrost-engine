@@ -140,8 +140,12 @@ KHASH_COPY_DIRTY(range, static, khint32_t, float)
 struct cull_result{
     struct obb obb;
     mat4x4_t   model;
+    /* Where a unit part way along its movement step is drawn */
+    vec3_t     render_pos;
+    quat_t     render_rot;
     uint32_t   passes;
     bool       fresh;
+    bool       render;
     bool       mark_explored;
 };
 
@@ -622,10 +626,20 @@ static void g_make_draw_lists(struct render_input *out)
         }
 
         const struct entity *ent = AL_EntityGet(curr);
+        const struct cull_result *cull = &s_cull_results[cand.cull_idx];
         mat4x4_t model;
-        Entity_ModelMatrix(curr, &model);
+        vec3_t epos;
+        quat_t rot;
+        if(cull->render) {
+            model = cull->model;
+            epos = cull->render_pos;
+            rot = cull->render_rot;
+        }else{
+            Entity_ModelMatrix(curr, &model);
+            epos = G_Pos_Get(curr);
+            rot = Entity_GetRot(curr);
+        }
 
-        vec3_t epos = G_Pos_Get(curr);
         vec3_t delta;
         PFM_Vec3_Sub(&campos, &epos, &delta);
         float cam_dist = PFM_Vec3_Len(&delta);
@@ -677,7 +691,6 @@ static void g_make_draw_lists(struct render_input *out)
                         A_GetCurrMode(curr) == ANIM_MODE_LOOP, &cell, &cell_next, &blend);
                 }
 
-                quat_t rot = Entity_GetRot(curr);
                 struct ent_bill_rstate rstate = (struct ent_bill_rstate){
                     .uid = curr,
                     .desc = bb,
@@ -735,7 +748,7 @@ static void g_make_draw_lists(struct render_input *out)
 
             struct tile_desc td = {0};
             if(s_gs.map) {
-                M_Tile_DescForPoint2D(res, M_GetPos(s_gs.map), G_Pos_GetXZ(curr), &td);
+                M_Tile_DescForPoint2D(res, M_GetPos(s_gs.map), (vec2_t){epos.x, epos.z}, &td);
             }
 
             struct ent_stat_rstate rstate = (struct ent_stat_rstate){
@@ -2951,6 +2964,7 @@ static unsigned long s_clock_last_frame;
 static double        s_ticks_owed;
 static bool          s_clock_ran;
 static float         s_clock_speed = 1.0f;
+static float         s_tick_fraction;
 
 /* No more than one movement tick a frame: the game slows, rather than the
  * frames, when they cannot tick the movement through as fast as its speed asks
@@ -2988,6 +3002,30 @@ void G_SimTickAdvance(void)
 {
     ASSERT_IN_MAIN_THREAD();
     LF_STORE(&s_sim_tick, s_sim_tick + 1, LF_RLX);
+}
+
+void G_SimTickBegin(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    uint64_t st0 = SDL_GetPerformanceCounter();
+    A_Tick();
+    s_stage_us[1] += stage_us(st0);
+
+    G_Combat_AttackAnimTick();
+    /* The stepped poses move the animated entities' bounds */
+    Entity_ClearOBBCache();
+}
+
+void G_SimTickEnd(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    if(s_gs.map) {
+        G_Region_Update();
+    }
+    G_Fog_FlushUpdates();
+    G_Pos_Cleanup();
 }
 
 uint32_t G_ClockTicks(void)
@@ -3030,7 +3068,13 @@ int G_ClockTicksDue(void)
 
     int ret = clock_ticks_spread(MIN((int)s_ticks_owed, max_ticks));
     s_ticks_owed -= ret;
+    s_tick_fraction = (float)MIN(s_ticks_owed, 1.0);
     return ret;
+}
+
+float G_SimTickFraction(void)
+{
+    return s_tick_fraction;
 }
 
 uint32_t G_SimRand(void)
@@ -3057,7 +3101,28 @@ struct cull_ctx{
     struct frustum      cam;
     struct frustum      light;
     uint16_t            pm;
+    float               alpha;
 };
+
+/* The bounds of a unit where it is drawn part way along its step, never
+ * memoized: the memos hold where it is simulated
+ */
+static bool g_render_obb(uint32_t uid, float alpha, struct cull_result *res)
+{
+    if(!G_Move_RenderTransformAt(uid, alpha, &res->render_pos, &res->render_rot))
+        return false;
+
+    const struct aabb *aabb;
+    if(G_FlagsGet(uid) & ENTITY_FLAG_ANIMATED) {
+        aabb = A_GetCurrPoseAABB(uid);
+    }else {
+        aabb = &AL_EntityGet(uid)->identity_aabb;
+    }
+    vec3_t scale = Entity_GetScale(uid);
+    Entity_ModelMatrixFrom(res->render_pos, res->render_rot, scale, &res->model);
+    Entity_CurrentOBBFrom(aabb, res->model, scale, &res->obb);
+    return true;
+}
 
 /* One candidate's bounds and passes, decided without writing shared state;
  * the memos are filled and the lists pushed afterwards, in candidate order */
@@ -3068,7 +3133,8 @@ static void g_cull_range(int begin, int end, void *arg)
 
         uint32_t curr = cc->cands[i];
         struct cull_result *res = &cc->out[i];
-        res->fresh = Entity_PeekOBB(curr, &res->obb, &res->model);
+        res->render = g_render_obb(curr, cc->alpha, res);
+        res->fresh = !res->render && Entity_PeekOBB(curr, &res->obb, &res->model);
         res->mark_explored = false;
         res->passes = 0;
         bool vis_checked = false;
@@ -3123,13 +3189,6 @@ void G_Update(void)
     uint32_t curr;
 
     st0 = SDL_GetPerformanceCounter();
-    if(s_gs.ss == G_RUNNING) {
-        A_Update();
-    }
-    s_stage_us[1] = stage_us(st0);
-    st0 = SDL_GetPerformanceCounter();
-    /* The advanced poses move the animated entities' bounds */
-    Entity_ClearOBBCache();
 
     PERF_PUSH("visibility culling");
     /* Narrow to entities positioned inside the camera or light footprint
@@ -3140,10 +3199,14 @@ void G_Update(void)
     vec2_t cmin, cmax, lmin, lmax;
     g_frustum_xz_bounds(&cam_frust, &cmin, &cmax);
     g_frustum_xz_bounds(&light_frust, &lmin, &lmax);
-    vec2_t qmin = (vec2_t){MIN(cmin.x, lmin.x) - CULL_QUERY_PAD,
-                           MIN(cmin.z, lmin.z) - CULL_QUERY_PAD};
-    vec2_t qmax = (vec2_t){MAX(cmax.x, lmax.x) + CULL_QUERY_PAD,
-                           MAX(cmax.z, lmax.z) + CULL_QUERY_PAD};
+    /* The units are found where they are simulated, up to a step ahead of
+     * where they are drawn
+     */
+    float pad = CULL_QUERY_PAD + G_Move_RenderLag();
+    vec2_t qmin = (vec2_t){MIN(cmin.x, lmin.x) - pad,
+                           MIN(cmin.z, lmin.z) - pad};
+    vec2_t qmax = (vec2_t){MAX(cmax.x, lmax.x) + pad,
+                           MAX(cmax.z, lmax.z) + pad};
 
     size_t nactive = kh_size(s_gs.active);
     vec_entity_resize(&s_gs.cull_cands, nactive);
@@ -3165,7 +3228,8 @@ void G_Update(void)
         .out = s_cull_results,
         .cam = cam_frust,
         .light = light_frust,
-        .pm = pm
+        .pm = pm,
+        .alpha = G_Move_RenderAlpha()
     };
     Sched_ParallelFor(g_cull_range, &cull, ncands, 32);
 
@@ -3184,24 +3248,20 @@ void G_Update(void)
             vec_obb_push(&s_gs.visible_obbs, res->obb);
         }
         if(res->passes) {
-            vec_drawcand_push(&s_gs.draw_cands, (struct draw_cand){curr, res->passes});
+            vec_drawcand_push(&s_gs.draw_cands, (struct draw_cand){curr, res->passes, ci});
         }
     }
     PERF_POP();
 
-    vec_entity_resize(&s_gs.cull_cands, vec_size(&s_gs.draw_cands));
-    for(int i = 0; i < vec_size(&s_gs.draw_cands); i++)
-        s_gs.cull_cands.array[i] = vec_AT(&s_gs.draw_cands, i).uid;
-    G_Pos_SetInterpCandidates(s_gs.cull_cands.array, vec_size(&s_gs.draw_cands), g_frame_idx + 1);
     s_last_ndraw = vec_size(&s_gs.draw_cands);
     s_stage_us[2] = stage_us(st0);
 
-    if(s_gs.map) {
+    /* While the game runs, the regions are updated at the end of each tick */
+    if(s_gs.map && s_gs.ss != G_RUNNING) {
         G_Region_Update();
     }
 
     G_Sel_Update(s_gs.active_cam, &s_gs.visible, &s_gs.visible_obbs);
-    P_Projectile_Update();
     g_set_contextual_cursor();
 
     PERF_PUSH("UI updates");
@@ -3255,7 +3315,8 @@ static void g_scene_markers(struct render_scene *scene)
             Entity_CurrentOBB(curr, &obb, false);
             marker->box = R_PushArg(&obb, sizeof(obb));
         }else{
-            marker->xz = G_Pos_GetXZ(curr);
+            vec3_t pos = G_Pos_GetRender(curr);
+            marker->xz = (vec2_t){pos.x, pos.z};
             marker->radius = G_GetSelectionRadius(curr);
         }
     }
@@ -3572,7 +3633,7 @@ bool G_RemoveEntity(uint32_t uid)
         vec_obb_del(&s_gs.visible_obbs, idx);
     }
 
-    idx = vec_drawcand_indexof(&s_gs.draw_cands, (struct draw_cand){uid, 0},
+    idx = vec_drawcand_indexof(&s_gs.draw_cands, (struct draw_cand){uid, 0, 0},
         g_draw_cands_equal);
     if(idx != -1) {
         vec_drawcand_del(&s_gs.draw_cands, idx);
@@ -3601,7 +3662,6 @@ bool G_RemoveEntity(uint32_t uid)
     G_Group_RemoveEntity(uid);
     G_Duty_RemoveEntity(uid);
     Move_Wander_RemoveEntity(uid);
-    G_Pos_SyncRefs(uid);
     G_Region_RemoveEnt(uid);
     G_Pos_Delete(uid);
     Entity_Remove(uid);
@@ -3873,7 +3933,6 @@ void G_SetFactionID(uint32_t uid, int faction_id)
     faction_by_uid_set(uid, faction_id);
     s_faction_gen++;
 
-    G_Pos_SyncRefs(uid);
     vec2_t xz_pos = G_Pos_GetXZ(uid);
     float vrange = G_GetVisionRange(uid);
 
@@ -3948,7 +4007,6 @@ void G_SetVisionRange(uint32_t uid, float range)
     assert(k != kh_end(s_gs.ent_visrange_map));
 
     float oldrange = kh_value(s_gs.ent_visrange_map, k);
-    G_Pos_SyncRefs(uid);
     vec2_t xz_pos = G_Pos_GetXZ(uid);
 
     G_Fog_UpdateVisionRange(xz_pos, G_GetFactionID(uid), oldrange, range);
@@ -4361,7 +4419,6 @@ void G_Zombiefy(uint32_t uid, bool invis)
     G_Duty_RemoveEntity(uid);
     Move_Wander_RemoveEntity(uid);
 
-    G_Pos_SyncRefs(uid);
     G_SetVisionRange(uid, 0.0f);
     G_Region_RemoveEnt(uid);
     Entity_ClearTags(uid);

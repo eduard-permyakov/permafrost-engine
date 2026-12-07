@@ -248,6 +248,11 @@ bool            G_GetTile(const struct tile_desc *desc, struct tile *out);
 #define SIM_TICK_HZ (60)
 uint64_t        G_SimTick(void);
 void            G_SimTickAdvance(void);
+/* The simulation's own work at the start of each tick, before its handlers,
+ * and at its end, after them
+ */
+void            G_SimTickBegin(void);
+void            G_SimTickEnd(void);
 /* The simulation's clock, in milliseconds: its ticks' time, the same all through
  * a tick
  */
@@ -257,6 +262,10 @@ void            G_ClockSetSpeed(float speed);
  * game's speed, as far as the frames keep up with it
  */
 int             G_ClockTicksDue(void);
+/* How far the real time at the game's speed has gone towards the next tick, in
+ * [0, 1]: frozen while the game does not run
+ */
+float           G_SimTickFraction(void);
 /* The simulation's random stream, seeded anew with every session and saved */
 uint32_t        G_SimRand(void);
 void            G_SetSimState(enum simstate ss);
@@ -758,6 +767,12 @@ void  G_Combat_GetDamageTable(float *out_mult);
 bool           G_Pos_Set(uint32_t uid, vec3_t pos);
 vec3_t         G_Pos_Get(uint32_t uid);
 vec2_t         G_Pos_GetXZ(uint32_t uid);
+/* Where a unit is drawn this frame: part way along its last movement step,
+ * which the simulated position leads by up to a step. False for an entity
+ * drawn where it is simulated.
+ */
+bool           G_RenderTransform(uint32_t uid, vec3_t *out_pos, quat_t *out_rot);
+vec3_t         G_Pos_GetRender(uint32_t uid);
 
 vec3_t         G_Pos_GetFrom(struct kh_pos_s *table, uint32_t uid);
 vec2_t         G_Pos_GetXZFrom(struct kh_pos_s *table, uint32_t uid);

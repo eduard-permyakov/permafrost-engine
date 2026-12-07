@@ -322,6 +322,7 @@ static PyObject *PyPf_get_rts_camera_zoom_enabled(PyObject *self);
 
 static PyObject *PyPf_multiply_quaternions(PyObject *self, PyObject *args);
 static PyObject *PyPf_rand(PyObject *self, PyObject *args);
+static PyObject *PyPf_ui_rand(PyObject *self, PyObject *args);
 
 static PyObject *PyPf_pickle_object(PyObject *self, PyObject *args);
 static PyObject *PyPf_unpickle_object(PyObject *self, PyObject *args);
@@ -1326,6 +1327,11 @@ static PyMethodDef pf_module_methods[] = {
     {"rand",
     (PyCFunction)PyPf_rand, METH_VARARGS,
     "Return a pseudo-random number in the range of 0 to the integer argument."},
+
+    {"ui_rand",
+    (PyCFunction)PyPf_ui_rand, METH_VARARGS,
+    "Return a pseudo-random number in the range of 0 to the integer argument, for what is only "
+    "seen or heard: it does not take from the simulation's stream."},
 
     {"pickle_object",
     (PyCFunction)PyPf_pickle_object, METH_VARARGS,
@@ -5284,6 +5290,18 @@ static PyObject *PyPf_multiply_quaternions(PyObject *self, PyObject *args)
     PFM_Quat_Normal(&ret, &ret);
 
     return Py_BuildValue("(ffff)", ret.x, ret.y, ret.z, ret.w);
+}
+
+static PyObject *PyPf_ui_rand(PyObject *self, PyObject *args)
+{
+    int max;
+    if(!PyArg_ParseTuple(args, "i", &max)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a single integer.");
+        return NULL;
+    }
+    int ret = (((float)rand()) / RAND_MAX) * max;
+    assert(ret >= 0 && ret <= max);
+    return PyInt_FromLong(ret);
 }
 
 static PyObject *PyPf_rand(PyObject *self, PyObject *args)

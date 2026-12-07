@@ -50,6 +50,7 @@
 #include "../game/public/game.h"
 
 #include <assert.h>
+#include <stdlib.h>
 
 #undef PF_MALLOC
 #undef PF_CALLOC
@@ -202,6 +203,8 @@ static khash_t(handler_desc) *s_script_handler_table;
  * table.
  */
 static khash_t(usub)         *s_update_start_subs;
+/* The same for the per-entity EVENT_60HZ_TICK registrations */
+static khash_t(usub)         *s_tick_subs;
 /* How many script handlers each entity has for each event. The script thread
  * keeps it as handlers come and go; the main thread asks it, under the lock,
  * in place of the script thread's own table.
@@ -220,6 +223,8 @@ static int                    s_script_held;
 static int                    s_frame_upkeep_due;
 static queue(event)           s_event_queues[2];
 static int                    s_front_queue_idx = 0;
+/* How many times a queue was taken to be served */
+static uint64_t               s_queue_takes = 0;
 /* What the script side has ever listened to, by event: sticky bits, so that
  * the dispatching thread decides what to send it without reading its tables */
 #define SCRIPT_EVENT_SPACE  (0x30000)
@@ -304,24 +309,28 @@ static void e_script_keys_add(uint64_t key, int delta)
 
 static void e_update_start_subs_add(uint64_t key, int delta)
 {
-    if((uint32_t)(key & 0xffffffff) != EVENT_UPDATE_START)
-        return;
+    khash_t(usub) *subs;
+    switch((uint32_t)(key & 0xffffffff)) {
+    case EVENT_UPDATE_START:    subs = s_update_start_subs; break;
+    case EVENT_60HZ_TICK:       subs = s_tick_subs; break;
+    default: return;
+    }
     uint32_t uid = key >> 32;
     if(uid == GLOBAL_ID)
         return;
     /* The main thread walks the index every frame */
     S_View_RequireWorld();
 
-    khiter_t k = kh_get(usub, s_update_start_subs, uid);
-    if(k == kh_end(s_update_start_subs)) {
+    khiter_t k = kh_get(usub, subs, uid);
+    if(k == kh_end(subs)) {
         int ret;
-        k = kh_put(usub, s_update_start_subs, uid, &ret);
+        k = kh_put(usub, subs, uid, &ret);
         assert(ret != -1);
-        kh_value(s_update_start_subs, k) = 0;
+        kh_value(subs, k) = 0;
     }
-    kh_value(s_update_start_subs, k) += delta;
-    if(kh_value(s_update_start_subs, k) <= 0)
-        kh_del(usub, s_update_start_subs, k);
+    kh_value(subs, k) += delta;
+    if(kh_value(subs, k) <= 0)
+        kh_del(usub, subs, k);
 }
 
 static khash_t(handler_desc) *e_table(enum handler_type type)
@@ -529,6 +538,16 @@ struct script_record{
 
 /* The script tasks waiting on the event wake first, then the handlers run,
  * as on the engine's side */
+/* The receiver died between the event's raising and its script handlers' turn */
+static bool e_became_zombie(struct event event)
+{
+    if(event.receiver_id == GLOBAL_ID || e_zombie_can_receive(event.type))
+        return false;
+    if(S_ScriptTypeID(event.receiver_id) == 0)
+        return false;
+    return (G_FlagsGet(event.receiver_id) & ENTITY_FLAG_ZOMBIE);
+}
+
 static void e_dispatch_script(void *arg)
 {
     struct script_dispatch *sd = arg;
@@ -538,7 +557,7 @@ static void e_dispatch_script(void *arg)
      */
     Sched_HandleScriptEvent(sd->event.type, task_arg, sd->event.source, 
         sd->immediate && !Sched_InViewSlice());
-    if(!sd->to_zombie)
+    if(!sd->to_zombie && !e_became_zombie(sd->event))
         e_run_handlers(s_script_handler_table, sd->event, sd->immediate, &sd->sarg);
 }
 
@@ -733,6 +752,30 @@ static void e_notify_entities_update_start(uint32_t ticks, bool immediate)
     }
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
+/* The entities subscribed to the tick are told of it in the order of their uids */
+static void e_notify_entities_tick(struct event event)
+{
+    STALLOC(uint32_t, uids, kh_size(s_tick_subs));
+    size_t nuids = 0;
+    uint32_t uid;
+    kh_foreach_key(s_tick_subs, uid, {
+        uids[nuids++] = uid;
+    });
+    qsort(uids, nuids, sizeof(uint32_t), compare_uids);
+
+    for(size_t i = 0; i < nuids; i++) {
+        event.receiver_id = uids[i];
+        e_handle_event(event, false);
+    }
+    STFREE(uids);
+}
+
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
@@ -748,8 +791,9 @@ bool E_Init(void)
         goto fail_script_table;
 
     s_update_start_subs = kh_init(usub);
+    s_tick_subs = kh_init(usub);
     s_script_keys = kh_init(skey);
-    if(!s_update_start_subs)
+    if(!s_update_start_subs || !s_tick_subs)
         goto fail_front_queue;
 
     if(!queue_event_init(&s_event_queues[0], 2048))
@@ -766,6 +810,7 @@ fail_back_queue:
     queue_event_destroy(&s_event_queues[0]);
 fail_front_queue:
     kh_destroy(usub, s_update_start_subs);
+    kh_destroy(usub, s_tick_subs);
     kh_destroy(skey, s_script_keys);
     kh_destroy(handler_desc, s_script_handler_table);
 fail_script_table:
@@ -796,6 +841,7 @@ void E_Shutdown(void)
     }
 
     kh_destroy(usub, s_update_start_subs);
+    kh_destroy(usub, s_tick_subs);
     kh_destroy(skey, s_script_keys);
     kh_destroy(handler_desc, s_script_handler_table);
     kh_destroy(handler_desc, s_event_handler_table);
@@ -834,6 +880,7 @@ static queue_event_t *e_take_queue(void)
 {
     queue_event_t *queue = &s_event_queues[s_front_queue_idx];
     s_front_queue_idx = (s_front_queue_idx + 1) % 2;
+    s_queue_takes++;
     return queue;
 }
 
@@ -997,8 +1044,7 @@ void E_FlushEventQueue(void)
 
         E_ServiceScriptEvents();
 
-        queue_event_t *queue = &s_event_queues[s_front_queue_idx];
-        s_front_queue_idx = (s_front_queue_idx + 1) % 2;
+        queue_event_t *queue = e_take_queue();
 
         struct event event;
         while(queue_event_pop(queue, &event)) {
@@ -1023,6 +1069,45 @@ bool E_Entity_HasHandler(enum eventtype event, uint32_t ent_uid)
     bool ret = kh_get(skey, s_script_keys, e_key(ent_uid, event)) != kh_end(s_script_keys);
     lf_spin_unlock(&s_script_keys_lock);
     return ret;
+}
+
+bool E_Args_Init(struct event_args *args)
+{
+    if(!stalloc_init(&args->mem[0]))
+        return false;
+    if(!stalloc_init(&args->mem[1])) {
+        stalloc_destroy(&args->mem[0]);
+        return false;
+    }
+    args->take[0] = args->take[1] = 0;
+    return true;
+}
+
+void E_Args_Destroy(struct event_args *args)
+{
+    stalloc_destroy(&args->mem[0]);
+    stalloc_destroy(&args->mem[1]);
+}
+
+void *E_Args_Alloc(struct event_args *args, size_t size)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    /* The events raised since the queue's last taking are served at its next:
+     * a memstack last used two takings ago holds only served events' args
+     */
+    int i = s_queue_takes & 1;
+    if(args->take[i] != s_queue_takes) {
+        stalloc_clear(&args->mem[i]);
+        args->take[i] = s_queue_takes;
+    }
+    return stalloc(&args->mem[i], size);
+}
+
+void E_Args_Clear(struct event_args *args)
+{
+    stalloc_clear(&args->mem[0]);
+    stalloc_clear(&args->mem[1]);
 }
 
 bool E_QueuedThisFrame(enum eventtype event)
@@ -1123,6 +1208,9 @@ void E_Global_NotifyTick(enum eventtype event)
     struct event e = (struct event){event, NULL, ES_ENGINE, GLOBAL_ID, (uint32_t)G_SimTick()};
     uint64_t t0 = SDL_GetPerformanceCounter();
     e_handle_event(e, false);
+    if(event == EVENT_60HZ_TICK) {
+        e_notify_entities_tick(e);
+    }
     s_service_ticks[e_bucket(&e)] += SDL_GetPerformanceCounter() - t0;
 }
 

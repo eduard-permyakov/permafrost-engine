@@ -375,7 +375,7 @@ static mp_strbuff_t     s_stringpool;
  */
 static const char      *s_last_key;
 static const char      *s_last_name;
-static struct memstack  s_eventargs;
+static struct event_args s_eventargs;
 struct store_cand{
     float    dist2;
     uint32_t uid;
@@ -1741,11 +1741,6 @@ static void on_1hz_tick(void *user, void *event)
     }
 }
 
-static void on_update(void *user, void *event)
-{
-    stalloc_clear(&s_eventargs);
-}
-
 static bool load_color(struct nk_color *out, SDL_RWops *stream)
 {
     struct attr attr;
@@ -2040,7 +2035,7 @@ static void spill(uint32_t uid, const char *rname, int amount)
     }
 
     vec2_t pos = G_Pos_GetXZ(uid);
-    struct ss_spill_event *event = stalloc(&s_eventargs, sizeof(struct ss_spill_event));
+    struct ss_spill_event *event = E_Args_Alloc(&s_eventargs, sizeof(struct ss_spill_event));
     *event = (struct ss_spill_event){
         .x = pos.x,
         .z = pos.z,
@@ -2271,7 +2266,7 @@ bool G_StorageSite_Init(void)
     s_last_key = NULL;
     s_last_name = NULL;
 
-    if(!stalloc_init(&s_eventargs))
+    if(!E_Args_Init(&s_eventargs))
         goto fail_eventargs;
 
     if(!(s_flows = kh_init(flow)))
@@ -2309,7 +2304,6 @@ bool G_StorageSite_Init(void)
     assert(status == SS_OKAY);
 
     E_Global_Register(EVENT_UPDATE_UI, on_update_ui, NULL, G_RUNNING | G_PAUSED_UI_RUNNING | G_PAUSED_FULL);
-    E_Global_Register(EVENT_UPDATE_START, on_update, NULL, G_RUNNING);
     E_Global_Register(EVENT_1HZ_TICK, on_1hz_tick, NULL, G_RUNNING);
     s_show_ui = true;
     return true;
@@ -2327,7 +2321,7 @@ fail_made:
 fail_strips:
     kh_destroy(flow, s_flows);
 fail_flows:
-    stalloc_destroy(&s_eventargs);
+    E_Args_Destroy(&s_eventargs);
 fail_eventargs:
     si_shutdown(&s_stringpool, s_stridx);
 fail_strintern:
@@ -2349,7 +2343,6 @@ fail_mpool:
 void G_StorageSite_Shutdown(void)
 {
     E_Global_Unregister(EVENT_1HZ_TICK, on_1hz_tick);
-    E_Global_Unregister(EVENT_UPDATE_START, on_update);
     E_Global_Unregister(EVENT_UPDATE_UI, on_update_ui);
 
     for(int i = 0; i < MAX_FACTIONS; i++)
@@ -2367,7 +2360,7 @@ void G_StorageSite_Shutdown(void)
     s_strips_at = NULL;
     s_strips_at_cap = 0;
     kh_destroy(flow, s_flows);
-    stalloc_destroy(&s_eventargs);
+    E_Args_Destroy(&s_eventargs);
     si_shutdown(&s_stringpool, s_stridx);
     s_last_key = NULL;
     s_last_name = NULL;
@@ -3071,7 +3064,7 @@ bool G_StorageSite_SetCurr(uint32_t uid, const char *rname, int curr)
     }
 
     if(delta) {
-        struct ss_delta_event *event = stalloc(&s_eventargs, sizeof(struct ss_delta_event));
+        struct ss_delta_event *event = E_Args_Alloc(&s_eventargs, sizeof(struct ss_delta_event));
         *event = (struct ss_delta_event){
             .name = si_intern(rname, &s_stringpool, s_stridx),
             .delta = delta

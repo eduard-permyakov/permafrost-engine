@@ -54,6 +54,7 @@ void E_Timer_RunTick(void)
 {
     G_SimTickAdvance();
     uint64_t tick = G_SimTick();
+    G_SimTickBegin();
 
     E_Global_NotifyTick(EVENT_60HZ_TICK);
 
@@ -77,4 +78,6 @@ void E_Timer_RunTick(void)
 
     if(tick % 2 == 0)
         E_Global_NotifyTick(EVENT_30HZ_TICK);
+
+    G_SimTickEnd();
 }

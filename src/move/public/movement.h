@@ -121,21 +121,11 @@ struct move_step{
     bool     has_rot;
     vec3_t   pos;
     quat_t   rot;
-    /* Set by the game: the unit is still drawn short of the step */
-    bool     owed;
 };
 
 struct move_facing{
     uint32_t uid;
     quat_t   rot;
-};
-
-/* A unit whose drawing starts afresh; with 'drop' what was left of its step
- * is not drawn.
- */
-struct move_reset{
-    uint32_t uid;
-    bool     drop;
 };
 
 /* What a pass leaves for the game to change, good until the next pass */
@@ -145,13 +135,9 @@ struct move_output{
     /* Units whose move ended */
     uint32_t           *stopped;
     size_t              nstopped;
-    /* Held units standing, and the rotation Move_TickPivot turns each to */
-    uint32_t           *held_still;
-    size_t              nheld_still;
+    /* The rotation Move_TickPivot turns each held unit standing to */
     struct move_facing *facings;
     size_t              nfacings;
-    struct move_reset  *resets;
-    size_t              nresets;
 };
 
 /* The passes of a tick on the main thread, in the order they are run. The
@@ -171,12 +157,6 @@ void Move_TickPrepare(void);
 void Move_TickSubmit(const struct move_world *world, enum movement_hz hz);
 void Move_Output(struct move_output *out);
 
-/* How far the drawing of the steps got */
-void Move_StepsBegun(const struct move_step *steps, size_t nsteps);
-bool Move_StepDone(uint32_t uid);
-bool Move_Tracks(uint32_t uid);
-
-void Move_FrameStart(void);
 struct nav_tick_sample *Move_TickStats(void);
 
 /*###########################################################################*/

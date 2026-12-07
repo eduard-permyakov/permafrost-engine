@@ -50,6 +50,16 @@ void G_Move_FlushWork(void);
 void G_Move_SetTickHz(enum movement_hz hz);
 int  G_Move_TickRate(void);
 
+/* How far the frame is between the consume the units' display segments
+ * start at and the next, and the longest of the segments
+ */
+float G_Move_RenderAlpha(void);
+float G_Move_RenderLag(void);
+/* Where a unit is drawn at 'alpha'; false for one drawn where it is
+ * simulated. Read-only: safe beside other readers.
+ */
+bool G_Move_RenderTransformAt(uint32_t uid, float alpha, vec3_t *out_pos, quat_t *out_rot);
+
 bool G_Move_InTargetMode(void);
 bool G_Move_InOrderDrag(void);
 

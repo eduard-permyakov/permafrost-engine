@@ -234,11 +234,17 @@ bool                   A_AddEntity(uint32_t uid);
 void                   A_RemoveEntity(uint32_t uid);
 
 /* ---------------------------------------------------------------------------
- * Should be called once per render loop, prior to rendering. Will update all 
- * the animation context baseds on the current time.
+ * Should be called once per simulation tick, at its start. Steps every
+ * animation context to the tick.
  * ---------------------------------------------------------------------------
  */
-void                   A_Update(void);
+void                   A_Tick(void);
+
+/* ---------------------------------------------------------------------------
+ * Whether the last tick stepped the entity's clip onto 'frame'.
+ * ---------------------------------------------------------------------------
+ */
+bool                   A_FramePassed(uint32_t uid, int frame);
 
 /*###########################################################################*/
 /* ANIM ASSET LOADING                                                        */

@@ -56,6 +56,8 @@ bool G_Combat_Init(const struct map *map);
 void G_Combat_Shutdown(void);
 bool G_Combat_HasWork(void);
 void G_Combat_FlushWork(void);
+/* Tries the hits of the attacks whose clips reached their hit frame this tick */
+void G_Combat_AttackAnimTick(void);
 
 void G_Combat_AddEntity(uint32_t uid, enum combat_stance initial);
 void G_Combat_RemoveEntity(uint32_t uid);

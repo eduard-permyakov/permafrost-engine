@@ -179,7 +179,7 @@ static khash_t(state)       *s_entity_state_table;
 static mpa_buff_t            s_mpool;
 static khash_t(stridx)      *s_stridx;
 static mp_strbuff_t          s_stringpool;
-static struct memstack       s_eventargs;
+static struct event_args     s_eventargs;
 static bool                  s_set_rally_on_lclick = false;
 
 /*****************************************************************************/
@@ -472,11 +472,6 @@ static void on_amount_changed(void *user, void *event)
     G_Building_Supply(uid);
 }
 
-static void on_update(void *user, void *event)
-{
-    stalloc_clear(&s_eventargs);
-}
-
 static void try_place_rally_points(void)
 {
     vec3_t map_pos;
@@ -662,14 +657,13 @@ bool G_Building_Init(const struct map *map)
         goto fail_res;
     if(!si_init(&s_stringpool, &s_stridx, 512))
         goto fail_res;
-    if(!stalloc_init(&s_eventargs))
+    if(!E_Args_Init(&s_eventargs))
         goto fail_eventargs;
 
     E_Global_Register(EVENT_RENDER_3D_PRE, on_render_3d, NULL, 
         G_RUNNING | G_PAUSED_FULL | G_PAUSED_UI_RUNNING);
     E_Global_Register(EVENT_RENDER_3D_POST, on_render_3d_post, NULL, 
         G_RUNNING | G_PAUSED_FULL | G_PAUSED_UI_RUNNING);
-    E_Global_Register(EVENT_UPDATE_START, on_update, NULL, G_RUNNING);
     E_Global_Register(SDL_MOUSEBUTTONDOWN, on_mousedown, NULL, G_RUNNING);
     s_map = map;
     return true;
@@ -688,7 +682,6 @@ void G_Building_Shutdown(void)
 {
     s_map = NULL;
     E_Global_Unregister(SDL_MOUSEBUTTONDOWN, on_mousedown);
-    E_Global_Unregister(EVENT_UPDATE_START, on_update);
     E_Global_Unregister(EVENT_RENDER_3D_PRE, on_render_3d);
     E_Global_Unregister(EVENT_RENDER_3D_POST, on_render_3d_post);
 
@@ -700,7 +693,7 @@ void G_Building_Shutdown(void)
         vec_uid_destroy(&curr.markers);
     });
 
-    stalloc_destroy(&s_eventargs);
+    E_Args_Destroy(&s_eventargs);
     si_shutdown(&s_stringpool, s_stridx);
     kh_destroy(state, s_entity_state_table);
     mpa_buff_destroy(&s_mpool);
@@ -757,7 +750,7 @@ void G_Building_RemoveEntity(uint32_t uid)
     building_release(bs, uid);
     if(bs->state >= BUILDING_STATE_FOUNDED && bs->blocking) {
         M_NavBlockersDecrefOBB(s_map, G_GetFactionID(uid), G_FlagsGet(uid), &bs->obb);
-        struct entity_block_desc *desc = stalloc(&s_eventargs, sizeof(struct entity_block_desc));
+        struct entity_block_desc *desc = E_Args_Alloc(&s_eventargs, sizeof(struct entity_block_desc));
         *desc = (struct entity_block_desc){
             .uid = uid,
             .radius = G_GetSelectionRadius(uid),

@@ -83,11 +83,11 @@
 KHASH_MAP_INIT_INT(aabb, struct aabb)
 
 /* A display segment: the unit is drawn sliding from where it stood at the
- * last consume to the step the tick computed, over the measured tick period.
+ * last consume to the step the tick computed, over the ticks to the next
+ * consume. It holds while the unit is simulated at the step's end.
  */
 struct interp_seg{
     uint32_t uid;
-    bool     done;
     vec3_t   from_pos;
     vec3_t   to_pos;
     quat_t   from_rot;
@@ -164,15 +164,16 @@ static bool                    s_move_hz_dirty = false;
 static enum movement_hz        s_work_hz = MOVE_HZ_20;
 /* The ticks due whose last one was not done in time: each still runs */
 static int                     s_move_ticks_owed = 0;
+/* The tick of the latest movement event */
+static uint64_t                s_move_due_tick;
 
 static uint32_t                s_interp_nunits;
 static uint32_t                s_interp_us;
 static vec_seg_t               s_interp;
-static vec_seg_t               s_interp_next;
-static uint64_t                s_interp_t0;
-static double                  s_interp_period_us = 50000.0;
-static float                   s_interp_alpha;
-static uint64_t                s_last_consume_pc;
+/* The tick the segments start at, the ticks they span, and the longest */
+static uint64_t                s_seg_tick;
+static int                     s_seg_ticks = SIM_TICK_HZ / 20;
+static float                   s_seg_max_len;
 /* By uid: one past the unit's pending display segment, 0 for none */
 static int                    *s_seg_slot;
 static size_t                  s_seg_slot_cap;
@@ -663,214 +664,68 @@ static void seg_idx_set(uint32_t uid, int idx)
     s_seg_slot[uid] = idx + 1;
 }
 
-static vec3_t interpolate_positions(vec3_t from, vec3_t to, float fraction)
-{
-    assert(fraction >= 0.0f && fraction <= 1.0f);
-
-    if(fabs(1.0 - fraction) < EPSILON)
-        return to;
-
-    vec3_t delta;
-    PFM_Vec3_Sub(&to, &from, &delta);
-    PFM_Vec3_Scale(&delta, fraction, &delta);
-
-    vec3_t ret;
-    PFM_Vec3_Add(&from, &delta, &ret);
-    return ret;
-}
-
-static quat_t interpolate_rotations(quat_t from, quat_t to, float fraction)
-{
-    assert(fraction >= 0.0f && fraction <= 1.0f);
-
-    if(fabs(1.0 - fraction) < EPSILON)
-        return to;
-
-    return PFM_Quat_Slerp(&from, &to, fraction);
-}
-
-static void interp_begin_segment(struct move_step *step)
-{
-    ASSERT_IN_MAIN_THREAD();
-
-    uint32_t uid = step->uid;
-    const vec3_t *to_pos = step->has_pos ? &step->pos : NULL;
-    const quat_t *to_rot = step->has_rot ? &step->rot : NULL;
-
-    /* The refs catch up to where the unit is drawn once per tick. */
-    G_Pos_SyncRefs(uid);
-
-    bool pending = false;
-    vec3_t old_to = {0};
-    quat_t old_rot = {0};
-    int idx = seg_idx_get(uid);
-    if(idx >= 0 && idx < vec_size(&s_interp)) {
-        struct interp_seg *old = &vec_AT(&s_interp, idx);
-        if(old->uid == uid) {
-            pending = !old->done;
-            old_to = old->to_pos;
-            old_rot = old->to_rot;
-            old->done = true;
-        }
-    }
-
-    /* A unit not drawn may not have had its turn to snap before the tick
-     * ended; it takes the step it is owed now, else it falls behind where
-     * it is simulated a tick at a time
-     */
-    if(pending && !G_Pos_IsInterpCandidate(uid)
-    && G_Pos_SetInterpolated(uid, old_to, old_rot, false)) {
-        G_Pos_SyncRefs(uid);
-        pending = false;
-    }
-
-    vec3_t pos = G_Pos_Get(uid);
-    quat_t rot = Entity_GetRot(uid);
-    struct interp_seg seg = (struct interp_seg){
-        .uid = uid,
-        .done = false,
-        .from_pos = pos,
-        .to_pos = to_pos ? *to_pos : (pending ? old_to : pos),
-        .from_rot = rot,
-        .to_rot = to_rot ? *to_rot : rot,
-    };
-    seg_idx_set(uid, vec_size(&s_interp_next));
-    step->owed = (to_pos || pending);
-    vec_seg_push(&s_interp_next, seg);
-}
-
-/* Segments the tick did not replace keep sliding from where they are drawn;
- * then the new set becomes current and the clock restarts. */
-static void interp_consume_end(void)
-{
-    ASSERT_IN_MAIN_THREAD();
-
-    for(int i = 0; i < vec_size(&s_interp); i++) {
-        struct interp_seg *seg = &vec_AT(&s_interp, i);
-        if(seg->done)
-            continue;
-        if(!Move_Tracks(seg->uid) || seg_idx_get(seg->uid) != i)
-            continue;
-        if(!G_EntityExists(seg->uid)) {
-            seg_idx_set(seg->uid, -1);
-            Move_StepDone(seg->uid);
-            continue;
-        }
-        seg->from_pos = G_Pos_Get(seg->uid);
-        seg->from_rot = Entity_GetRot(seg->uid);
-        seg_idx_set(seg->uid, vec_size(&s_interp_next));
-        vec_seg_push(&s_interp_next, *seg);
-    }
-    vec_seg_t tmp = s_interp;
-    s_interp = s_interp_next;
-    s_interp_next = tmp;
-
-    uint64_t now = SDL_GetPerformanceCounter();
-    double nominal = 1e6 / Move_HzCount(s_work_hz);
-    if(s_last_consume_pc) {
-        double interval = (now - s_last_consume_pc) * 1e6 / SDL_GetPerformanceFrequency();
-        interval = MIN(MAX(interval, nominal), 3.0 * nominal);
-        s_interp_period_us = 0.75 * s_interp_period_us + 0.25 * interval;
-    }else{
-        s_interp_period_us = nominal;
-    }
-    s_last_consume_pc = now;
-    s_interp_t0 = now;
-    s_interp_alpha = 0.0f;
-}
-
-static void interp_drop_segment(uint32_t uid)
-{
-    int idx = seg_idx_get(uid);
-    if(idx >= 0 && idx < vec_size(&s_interp)) {
-        struct interp_seg *seg = &vec_AT(&s_interp, idx);
-        if(seg->uid == uid)
-            seg->done = true;
-    }
-    seg_idx_set(uid, -1);
-}
-
-static void interp_finish_segment(uint32_t uid)
-{
-    int idx = seg_idx_get(uid);
-    if(idx < 0 || idx >= vec_size(&s_interp))
-        return;
-    struct interp_seg *seg = &vec_AT(&s_interp, idx);
-    if(!seg->done && seg->uid == uid && G_Pos_SetInterpolated(uid, seg->to_pos, seg->to_rot, false))
-        G_Pos_SyncRefs(uid);
-    interp_drop_segment(uid);
-    Move_StepDone(uid);
-}
-
 static void interp_reset(void)
 {
     vec_seg_reset(&s_interp);
-    vec_seg_reset(&s_interp_next);
-    s_last_consume_pc = 0;
-    s_interp_alpha = 1.0f;
+    s_seg_max_len = 0.0f;
     if(s_seg_slot) {
         memset(s_seg_slot, 0, s_seg_slot_cap * sizeof(int));
     }
 }
 
-static void move_interpolate(float alpha)
+static float render_alpha(void)
 {
-    ASSERT_IN_MAIN_THREAD();
-
-    size_t nsegs = vec_size(&s_interp);
-    if(nsegs == 0 || alpha <= s_interp_alpha)
-        return;
-
-    uint64_t t0 = SDL_GetPerformanceCounter();
-    bool final = (alpha >= 1.0f);
-    /* Units not drawn lately take their step in one write; those writes are
-     * spread over the period in segment order so no frame carries them all. */
-    size_t snap_upto = final ? nsegs : (size_t)(nsegs * alpha);
-
-    PERF_ENTER();
-    uint32_t nwritten = 0;
-    for(size_t i = 0; i < nsegs; i++) {
-
-        struct interp_seg *seg = &vec_AT(&s_interp, i);
-        if(seg->done)
-            continue;
-        bool drawn = G_Pos_IsInterpCandidate(seg->uid);
-        bool snap = !drawn && (i < snap_upto);
-        if(!final && !drawn && !snap)
-            continue;
-
-        bool at_end = final || snap;
-        vec3_t pos = at_end ? seg->to_pos
-                            : interpolate_positions(seg->from_pos, seg->to_pos, alpha);
-        quat_t rot = at_end ? seg->to_rot
-                            : interpolate_rotations(seg->from_rot, seg->to_rot, alpha);
-        if(!G_Pos_SetInterpolated(seg->uid, pos, rot, drawn)) {
-            seg->done = true;
-            continue;
-        }
-        nwritten++;
-
-        if(at_end) {
-            G_Pos_SyncRefs(seg->uid);
-            seg->done = true;
-            if(Move_StepDone(seg->uid)) {
-                seg_idx_set(seg->uid, -1);
-            }
-        }
-    }
-    s_interp_alpha = alpha;
-    s_interp_nunits += nwritten;
-    s_interp_us += (SDL_GetPerformanceCounter() - t0) * 1000000 / SDL_GetPerformanceFrequency();
-    PERF_RETURN_VOID();
+    float elapsed = (float)(G_SimTick() - s_seg_tick) + G_SimTickFraction();
+    return MIN(MAX(elapsed / s_seg_ticks, 0.0f), 1.0f);
 }
 
-static void move_interpolate_frame(void)
+static const struct interp_seg *render_seg(uint32_t uid)
 {
-    if(vec_size(&s_interp) == 0 || s_interp_alpha >= 1.0f)
-        return;
+    int idx = seg_idx_get(uid);
+    if(idx < 0 || idx >= vec_size(&s_interp))
+        return NULL;
+    const struct interp_seg *seg = &vec_AT(&s_interp, idx);
+    if(seg->uid != uid)
+        return NULL;
+    return seg;
+}
 
-    double elapsed_us = (SDL_GetPerformanceCounter() - s_interp_t0) * 1e6 / SDL_GetPerformanceFrequency();
-    move_interpolate(MIN(1.0f, (float)(elapsed_us / s_interp_period_us)));
+/* The steps' ends become where the units are simulated, and the units are
+ * drawn sliding to them until the next consume.
+ */
+static void steps_begin(const struct move_output *out)
+{
+    uint64_t t0 = SDL_GetPerformanceCounter();
+    vec_seg_reset(&s_interp);
+    s_seg_max_len = 0.0f;
+
+    for(size_t i = 0; i < out->nsteps; i++) {
+
+        const struct move_step *step = &out->steps[i];
+        struct interp_seg seg = (struct interp_seg){ .uid = step->uid };
+        if(!G_Pos_SetStep(step->uid, step->has_pos ? &step->pos : NULL,
+            step->has_rot ? &step->rot : NULL, &seg.from_pos, &seg.from_rot))
+            continue;
+
+        seg.to_pos = step->has_pos ? step->pos : seg.from_pos;
+        seg.to_rot = step->has_rot ? step->rot : seg.from_rot;
+
+        vec3_t delta;
+        PFM_Vec3_Sub(&seg.to_pos, &seg.from_pos, &delta);
+        s_seg_max_len = MAX(s_seg_max_len, PFM_Vec3_Len(&delta));
+
+        seg_idx_set(step->uid, vec_size(&s_interp));
+        vec_seg_push(&s_interp, seg);
+    }
+    s_seg_tick = s_move_due_tick;
+    s_seg_ticks = MAX(SIM_TICK_HZ / Move_HzCount(s_move_hz), 1);
+
+    s_interp_nunits += out->nsteps;
+    s_interp_us += (SDL_GetPerformanceCounter() - t0) * 1000000 / SDL_GetPerformanceFrequency();
+
+    /* All this tick's position changes are enqueued; apply the batched fog
+     * vision updates in one pipelined pass before any reader runs. */
+    G_Fog_FlushUpdates();
 }
 
 static uint32_t ticks_to_us(uint64_t delta_ticks)
@@ -879,33 +734,12 @@ static uint32_t ticks_to_us(uint64_t delta_ticks)
     return freq ? (uint32_t)(delta_ticks * 1000000ull / freq) : 0;
 }
 
-static void steps_begin(struct move_output *out)
-{
-    vec_seg_reset(&s_interp_next);
-    for(size_t i = 0; i < out->nsteps; i++) {
-        interp_begin_segment(&out->steps[i]);
-    }
-    Move_StepsBegun(out->steps, out->nsteps);
-    interp_consume_end();
-
-    /* All this tick's position changes are enqueued; apply the batched fog
-     * vision updates in one pipelined pass before any reader runs. */
-    G_Fog_FlushUpdates();
-}
-
 static void output_apply(const struct move_output *out)
 {
     for(size_t i = 0; i < out->nstopped; i++) {
         uint32_t uid = out->stopped[i];
         if(G_FlagsGet(uid) & ENTITY_FLAG_COMBATABLE)
             G_Combat_SetStance(uid, COMBAT_STANCE_AGGRESSIVE);
-    }
-
-    for(size_t i = 0; i < out->nresets; i++) {
-        if(out->resets[i].drop)
-            interp_drop_segment(out->resets[i].uid);
-        else
-            seg_idx_set(out->resets[i].uid, -1);
     }
 }
 
@@ -920,11 +754,6 @@ static void tick_consume(enum eventtype curr_event)
     struct nav_tick_sample *stats = Move_TickStats();
     struct move_output out;
 
-    /* The steps the last tick began are all taken, however far the frames
-     * showed them: the next starts where its units were simulated to be
-     */
-    move_interpolate(1.0f);
-
     if(Move_TickConsume()) {
         Move_Output(&out);
         steps_begin(&out);
@@ -936,9 +765,6 @@ static void tick_consume(enum eventtype curr_event)
     Move_TickResume();
     Move_Output(&out);
     output_apply(&out);
-    for(size_t i = 0; i < out.nheld_still; i++) {
-        interp_finish_segment(out.held_still[i]);
-    }
     Move_TickPivot();
     Move_Output(&out);
     for(size_t i = 0; i < out.nfacings; i++) {
@@ -1038,8 +864,6 @@ static void handle_hz_update(enum eventtype curr)
 
     unregister_callback_for_hz(curr_hz);
     register_callback_for_hz(next_hz);
-    s_interp_period_us = 1e6 / Move_HzCount(next_hz);
-    s_last_consume_pc = 0;
 }
 
 static void run_owed_ticks(enum eventtype curr_event, bool wait)
@@ -1065,6 +889,7 @@ static void move_tick(void *user, void *event)
      * waited for, for at most a period, before it is left to the next frame
      */
     enum eventtype curr_event = (uintptr_t)user;
+    s_move_due_tick = G_SimTick();
     s_move_ticks_owed++;
     run_owed_ticks(curr_event, true);
 }
@@ -1078,8 +903,6 @@ static void handle_owed_ticks(void)
 
 static void on_update(void *user, void *event)
 {
-    Move_FrameStart();
-    move_interpolate_frame();
     handle_owed_ticks();
 }
 
@@ -1091,7 +914,6 @@ bool G_Move_Init(const struct map *map)
 {
     vec_entity_init(&s_move_markers);
     vec_seg_init(&s_interp);
-    vec_seg_init(&s_interp_next);
 
     E_Global_Register(EVENT_UPDATE_START, on_update, NULL, G_RUNNING);
     E_Global_Register(SDL_MOUSEBUTTONDOWN, on_mousedown, NULL, G_RUNNING);
@@ -1118,7 +940,6 @@ bool G_Move_Init(const struct map *map)
         world_destroy(0);
         world_destroy(1);
         vec_seg_destroy(&s_interp);
-        vec_seg_destroy(&s_interp_next);
         vec_entity_destroy(&s_move_markers);
         return false;
     }
@@ -1149,7 +970,6 @@ void G_Move_Shutdown(void)
     world_destroy(0);
     world_destroy(1);
     vec_seg_destroy(&s_interp);
-    vec_seg_destroy(&s_interp_next);
     PF_FREE(s_seg_slot);
     s_seg_slot = NULL;
     s_seg_slot_cap = 0;
@@ -1179,6 +999,49 @@ void G_Move_SetTickHz(enum movement_hz hz)
 int G_Move_TickRate(void)
 {
     return Move_HzCount(s_move_hz);
+}
+
+float G_Move_RenderAlpha(void)
+{
+    return render_alpha();
+}
+
+float G_Move_RenderLag(void)
+{
+    return s_seg_max_len;
+}
+
+bool G_Move_RenderTransformAt(uint32_t uid, float alpha, vec3_t *out_pos, quat_t *out_rot)
+{
+    const struct interp_seg *seg = render_seg(uid);
+    if(!seg)
+        return false;
+
+    vec3_t pos = G_Pos_Get(uid);
+    if(pos.x != seg->to_pos.x || pos.y != seg->to_pos.y || pos.z != seg->to_pos.z)
+        return false;
+
+    vec3_t from = seg->from_pos, to = seg->to_pos, delta;
+    PFM_Vec3_Sub(&to, &from, &delta);
+    PFM_Vec3_Scale(&delta, alpha, &delta);
+    PFM_Vec3_Add(&from, &delta, out_pos);
+
+    quat_t rot = Entity_GetRot(uid);
+    bool turned = (rot.x != seg->to_rot.x || rot.y != seg->to_rot.y
+                || rot.z != seg->to_rot.z || rot.w != seg->to_rot.w);
+    if(turned || alpha >= 1.0f) {
+        *out_rot = rot;
+    }else{
+        quat_t from_rot = seg->from_rot, to_rot = seg->to_rot;
+        *out_rot = PFM_Quat_Slerp(&from_rot, &to_rot, alpha);
+    }
+    return true;
+}
+
+bool G_RenderTransform(uint32_t uid, vec3_t *out_pos, quat_t *out_rot)
+{
+    ASSERT_IN_MAIN_THREAD();
+    return G_Move_RenderTransformAt(uid, render_alpha(), out_pos, out_rot);
 }
 
 void G_Move_InterpStats(uint32_t *out_nunits, uint32_t *out_us)

@@ -37,6 +37,7 @@
 #define ANIM_CTX_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 struct anim_ctx{
     const struct anim_clip *active;
@@ -46,7 +47,14 @@ struct anim_ctx{
     unsigned                key_fps;
     int                     curr_clip_idx;
     int                     curr_frame;
-    uint32_t                curr_frame_start_ticks;
+    /* The simulation tick the clip started at and the one its frame next
+     * changes at
+     */
+    uint64_t                start_tick;
+    uint64_t                next_tick;
+    /* The frames the last tick stepped through, after this one */
+    int                     prev_frame;
+    int                     nadvanced;
 };
 
 #endif
