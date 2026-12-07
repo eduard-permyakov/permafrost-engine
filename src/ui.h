@@ -57,7 +57,7 @@ struct rgba{
 struct ui_anchor{
     bool     entity;
     uint32_t uid;
-    /* The point, or the entity's top centre as the script saw it */
+    /* The point, of an anchor that is not an entity */
     vec3_t   pos;
     /* Where the script saw the point on the screen, in pixels */
     vec2_t   seen;

@@ -241,6 +241,30 @@ static void ui_draw_text(struct nk_context *ctx, const struct text_desc desc)
         (struct nk_color){0,0,0,255}, rgba);
 }
 
+static bool spans_overlap(float a, float alen, float b, float blen)
+{
+    return (a + alen > b) && (a < b + blen);
+}
+
+/* Whether a label's text reaches the screen, a line's height either way
+ * allowed for
+ */
+static bool label_reaches_screen(struct nk_context *ctx, const struct text_desc *desc, struct rect screen)
+{
+    const struct nk_user_font *font = ctx->style.font;
+    const float slack = font->height + 1.0f;
+    if(!spans_overlap(desc->rect.y - slack, desc->rect.h + 2 * slack, screen.y, screen.h))
+        return false;
+    if(spans_overlap(desc->rect.x - slack, desc->rect.w + 2 * slack, screen.x, screen.w))
+        return true;
+    if(!desc->centred)
+        return false;
+    /* Centred text wider than its rect reaches past both its sides */
+    float width = font->width(font->userdata, font->height, desc->text, strlen(desc->text));
+    float x = desc->rect.x + (desc->rect.w - width) / 2.0f;
+    return spans_overlap(x - slack, width + 2 * slack, screen.x, screen.w);
+}
+
 /* The labels asked for since the last frame, drawn behind every window */
 static void ui_draw_labels(struct nk_context *ctx, const vec_td_t *labels)
 {
@@ -265,8 +289,11 @@ static void ui_draw_labels(struct nk_context *ctx, const vec_td_t *labels)
         for(int i = 0; i < vec_size(labels); i++) {
             const struct text_desc *desc = &vec_AT(labels, i);
             /* The engine's own labels are drawn with the camera they are shown with */
-            bool anchored = desc->anchored && (ctx == &s_script_ctx)
-                         && UI_AnchorBegin(&desc->anchor, adj_vres);
+            bool movable = desc->anchored && (ctx == &s_script_ctx);
+            /* The margin is for labels moved on to the screen: one that is not is never seen */
+            if(!movable && !label_reaches_screen(ctx, desc, adj_bounds))
+                continue;
+            bool anchored = movable && UI_AnchorBegin(&desc->anchor, adj_vres);
             ui_draw_text(ctx, *desc);
             if(anchored)
                 UI_AnchorEnd();
@@ -908,7 +935,12 @@ static bool anchor_shift(const struct anchor_run *run, mat4x4_t *view, mat4x4_t 
                          int width, int height, vec2_t *out)
 {
     vec3_t pos = run->anchor.pos;
-    if(run->anchor.entity && G_EntityExists(run->anchor.uid)) {
+    if(run->anchor.entity) {
+        /* Widgets of an entity that is gone stay where the script laid them out */
+        if(!G_EntityExists(run->anchor.uid)) {
+            *out = (vec2_t){0.0f, 0.0f};
+            return true;
+        }
         pos = Entity_TopCenterPointWS(run->anchor.uid);
     }
 

@@ -823,7 +823,7 @@ static bool parse_anchor(PyObject *anchor, PyObject *pos, struct ui_anchor *out)
     if(S_Entity_Check(anchor) && S_Entity_UIDForObj(anchor, &uid)) {
         out->entity = true;
         out->uid = uid;
-        out->pos = Entity_TopCenterPointWS(uid);
+        out->pos = (vec3_t){0.0f, 0.0f, 0.0f};
         return true;
     }
 
