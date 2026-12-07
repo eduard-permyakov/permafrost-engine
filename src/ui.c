@@ -135,6 +135,7 @@ struct script_frame{
 
 KHASH_MAP_INIT_STR(font, struct nk_font*)
 KHASH_MAP_INIT_STR(imgsize, uint64_t)
+KHASH_MAP_INIT_INT64(label, int)
 
 static void *ui_nk_alloc(nk_handle h, void *old, nk_size n)
 {
@@ -184,6 +185,8 @@ static struct script_frame          s_script_frames[2];
 static int                          s_script_shown = -1;
 static vec_td_t                     s_script_labels;
 static vec_td_t                     s_script_labels_prev;
+/* The script labels by what they are kept to, where and how large */
+static khash_t(label)              *s_script_label_index;
 static const char                  *s_script_active_font = NULL;
 /* A font the main thread set for the scripts, as at a session's start: the
  * script thread takes it up as it next draws, unless a script set one first
@@ -769,13 +772,75 @@ static bool ui_image_size(const char *texpath, int *out_w, int *out_h)
     return true;
 }
 
+/* What a script label is kept to, where and how large: a label asked for
+ * again with the same is the one label asked for in a later frame, as when
+ * the events of two frames reach the scripts before one frame of their
+ * windows draws the labels
+ */
+static uint64_t label_key(const struct text_desc *desc)
+{
+    const struct ui_anchor *a = &desc->anchor;
+    uint32_t point;
+    if(a->entity) {
+        point = a->uid;
+    }else{
+        uint32_t bits[3];
+        memcpy(bits, &a->pos, sizeof(bits));
+        point = bits[0] ^ (bits[1] * 0x9e3779b1u) ^ (bits[2] * 0x85ebca77u);
+    }
+    uint32_t place = (uint32_t)(desc->rect.x - (int)a->seen.x) * 0x9e3779b1u
+                   ^ (uint32_t)(desc->rect.y - (int)a->seen.y) * 0x85ebca77u
+                   ^ (uint32_t)desc->rect.w * 0xc2b2ae3du ^ (uint32_t)desc->rect.h;
+    return ((uint64_t)point << 32) | place;
+}
+
+static bool label_repeats(const struct text_desc *later, const struct text_desc *earlier)
+{
+    if(!earlier->anchored || later->centred != earlier->centred)
+        return false;
+    const struct ui_anchor *a = &later->anchor, *b = &earlier->anchor;
+    if(a->entity != b->entity)
+        return false;
+    if(a->entity ? (a->uid != b->uid) : memcmp(&a->pos, &b->pos, sizeof(a->pos)))
+        return false;
+    return (later->rect.w == earlier->rect.w) && (later->rect.h == earlier->rect.h)
+        && (later->rect.x - (int)a->seen.x == earlier->rect.x - (int)b->seen.x)
+        && (later->rect.y - (int)a->seen.y == earlier->rect.y - (int)b->seen.y);
+}
+
+static void script_label_push(const struct text_desc *desc)
+{
+    if(!desc->anchored || !s_script_label_index) {
+        vec_td_push(&s_script_labels, *desc);
+        return;
+    }
+    int ret;
+    khiter_t k = kh_put(label, s_script_label_index, label_key(desc), &ret);
+    if(ret < 0) {
+        vec_td_push(&s_script_labels, *desc);
+        return;
+    }
+    if(ret == 0) {
+        int idx = kh_value(s_script_label_index, k);
+        if(label_repeats(desc, &vec_AT(&s_script_labels, idx))) {
+            vec_AT(&s_script_labels, idx) = *desc;
+            return;
+        }
+    }
+    if(vec_td_push(&s_script_labels, *desc)) {
+        kh_value(s_script_label_index, k) = vec_size(&s_script_labels) - 1;
+    }else if(ret > 0) {
+        kh_del(label, s_script_label_index, k);
+    }
+}
+
 /* A label a script asks for is drawn with the scripts' windows, the engine's
  * with the engine's
  */
 static void ui_label_push(const struct text_desc *desc)
 {
     if(S_Thread_OnScript()) {
-        vec_td_push(&s_script_labels, *desc);
+        script_label_push(desc);
         return;
     }
     SDL_LockMutex(s_lock);
@@ -1012,6 +1077,7 @@ bool UI_Init(const char *basedir, SDL_Window *win)
     vec_sdlev_init(&s_script_events);
     vec_td_init(&s_script_labels);
     vec_td_init(&s_script_labels_prev);
+    s_script_label_index = kh_init(label);
     vec_run_init(&s_script_anchors);
     s_script_anchor_open = -1;
     s_script_shown = -1;
@@ -1070,6 +1136,9 @@ void UI_Shutdown(void)
     vec_sdlev_destroy(&s_script_events);
     vec_td_destroy(&s_script_labels);
     vec_td_destroy(&s_script_labels_prev);
+    if(s_script_label_index) {
+        kh_destroy(label, s_script_label_index);
+    }
     vec_run_destroy(&s_script_anchors);
     SDL_DestroyMutex(s_script_lock);
     SDL_DestroyMutex(s_lock);
@@ -1149,6 +1218,9 @@ void UI_ScriptFrameBegin(void)
         s_script_labels = s_script_labels_prev;
         s_script_labels_prev = drawn;
         vec_td_reset(&s_script_labels);
+        if(s_script_label_index) {
+            kh_clear(label, s_script_label_index);
+        }
     }else{
         ui_draw_labels(&s_script_ctx, &s_script_labels_prev);
         vec_td_reset(&s_script_labels_prev);
