@@ -53,7 +53,6 @@ struct sprite_sheet_desc{
 bool Sprite_Init(void);
 void Sprite_Shutdown(void);
 void Sprite_Clear(void);
-void Sprite_AddTimeDelta(uint32_t dt);
 
 void Sprite_PlayAnim(size_t count, int fps, vec2_t ws_size, 
                      struct sprite_sheet_desc desc, vec3_t ws_pos);

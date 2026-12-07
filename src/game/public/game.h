@@ -244,15 +244,19 @@ void            G_MoveActiveCamera(vec2_t xz_ground_pos);
 bool            G_UpdateTile(const struct tile_desc *desc, const struct tile *tile);
 bool            G_GetTile(const struct tile_desc *desc, struct tile *out);
 
-/* The simulation's clock, in milliseconds: the real one at the game's speed 
+/* The simulation's ticks, run while the game runs and saved with it */
+#define SIM_TICK_HZ (60)
+uint64_t        G_SimTick(void);
+void            G_SimTickAdvance(void);
+/* The simulation's clock, in milliseconds: its ticks' time, the same all through
+ * a tick
  */
 uint32_t        G_ClockTicks(void);
 void            G_ClockSetSpeed(float speed);
-
-/* The speed the frames allow, which never slows the game below its normal pace 
+/* How many ticks this frame runs: the real time since the last frame at the
+ * game's speed, as far as the frames keep up with it
  */
-void            G_ClockPace(float allowed);
-float           G_ClockSpeed(void);
+int             G_ClockTicksDue(void);
 /* The simulation's random stream, seeded anew with every session and saved */
 uint32_t        G_SimRand(void);
 void            G_SetSimState(enum simstate ss);
@@ -1989,6 +1993,8 @@ typedef uint64_t (*det_module_t)(const char *dump);
 bool        G_Det_RegisterModule(const char *name, det_module_t hash);
 /* Chains an event being dispatched into the order-sensitive hash of the event stream */
 void        G_Det_NoteEvent(int type, uint32_t receiver);
+/* Takes the checkpoint due at the end of the tick being run */
+void        G_Det_TickEnd(void);
 
 #endif
 

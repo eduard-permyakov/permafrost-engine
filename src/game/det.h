@@ -41,11 +41,7 @@
 #include <stdbool.h>
 
 bool G_Det_Init(void);
-/* The next tick hashed is the session's first */
+/* The event stream's hash starts anew with the session */
 void G_Det_ClearState(void);
-/* Takes the checkpoints due at the end of a frame, when no worker writes the
- * state hashed
- */
-void G_Det_FrameEnd(void);
 
 #endif

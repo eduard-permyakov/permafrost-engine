@@ -178,11 +178,6 @@ static void process_sdl_events(void)
             }
             break;
 
-        case SDL_USEREVENT:
-            if(event.user.code == 0) {
-                E_Global_Notify(EVENT_60HZ_TICK, NULL, ES_ENGINE); 
-            }
-            break;
         default: 
             break;
         }
@@ -1000,7 +995,7 @@ int main(int argc, char **argv)
         {
             frame_stamp(FT_EVENTS);
             process_sdl_events();
-            E_ServiceQueue();
+            E_ServiceQueue(G_ClockTicksDue());
             /* The script thread's turn at the frame's events and at its view
              * tasks, against the world as the events left it
              */

@@ -60,7 +60,7 @@
 
 struct delay_desc{
     uint32_t tid;
-    uint32_t wake_tick;
+    uint64_t wake_tick;
 };
 
 struct ts_req{
@@ -68,7 +68,7 @@ struct ts_req{
         TS_REQ_NOTIFY, 
         TS_REQ_DELAY,
     }type;
-    uint32_t ticks;
+    uint32_t ms;
 };
 
 struct ns_req{
@@ -106,6 +106,12 @@ static uint32_t s_ts_tid; /* write-once */
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
 
+/* The simulation's ticks a sleep lasts: never fewer than its milliseconds */
+static uint64_t ms_to_ticks(uint32_t ms)
+{
+    return ((uint64_t)ms * SIM_TICK_HZ + 999) / 1000;
+}
+
 static struct result tick_notifier(void *arg)
 {
     uint32_t ts_tid = Task_ParentTid();
@@ -140,7 +146,7 @@ static struct result timeserver_task(void *arg)
         int reply = 0;
 
         Task_Receive(&tid, &request, sizeof(request));
-        uint32_t curr_tick = G_ClockTicks();
+        uint64_t curr_tick = G_SimTick();
 
         switch(request.type) {
         case TS_REQ_NOTIFY:
@@ -149,7 +155,7 @@ static struct result timeserver_task(void *arg)
         case TS_REQ_DELAY: {
             struct delay_desc dd = (struct delay_desc){
                 .tid = tid,
-                .wake_tick = curr_tick + request.ticks
+                .wake_tick = curr_tick + ms_to_ticks(request.ms)
             };
             pq_delay_push(&descs, dd.wake_tick, dd);
             break;
@@ -390,7 +396,7 @@ void Task_Sleep(int ms)
 {
     struct ts_req tr = (struct ts_req){
         .type = TS_REQ_DELAY,
-        .ticks = ms
+        .ms = ms
     };
     int resp;
     Task_Send(s_ts_tid, &tr, sizeof(tr), &resp, sizeof(resp));

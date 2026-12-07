@@ -39,7 +39,6 @@
 #include "public/game.h"
 #include "gamestate.h"
 #include "selection.h"
-#include "../event/public/timer.h"
 #include "move_harness.h"
 #include "../move/public/movement.h"
 #include "game_private.h"
@@ -156,6 +155,8 @@ static struct gamestate s_gs;
  * which draw from it at wall-clock times.
  */
 static uint32_t         s_sim_rng = SIM_RNG_SEED;
+/* The simulation's clock: the ticks run in the session while the game runs */
+static uint64_t         s_sim_tick;
 static float             s_overlay_left, s_overlay_right;
 static int              s_last_ncands;
 static int              s_last_ndraw;
@@ -1387,26 +1388,12 @@ static void g_change_simstate(void)
     if(s_gs.ss == s_gs.requested_ss)
         return;
 
-    uint32_t curr_tick = G_ClockTicks();
+    /* The game's clock stops while it is paused; the sound's goes on */
+    uint32_t curr_tick = SDL_GetTicks();
     switch(s_gs.requested_ss) {
-    case G_RUNNING: {
-
-        uint32_t delta = curr_tick - s_gs.ss_change_tick;
-        uint32_t curr;
-        kh_foreach_key(s_gs.active, curr, {
-           
-            uint32_t flags = G_FlagsGet(curr);
-            if(!(flags & ENTITY_FLAG_ANIMATED))
-                continue;
-            A_AddTimeDelta(curr, delta);
-        });
-        Audio_Resume(delta);
-        if(s_gs.map) {
-            G_Combat_AddTimeDelta(delta);
-        }
-        Sprite_AddTimeDelta(delta);
+    case G_RUNNING:
+        Audio_Resume(curr_tick - s_gs.ss_change_tick);
         break;
-    }
     case G_PAUSED_FULL:
     case G_PAUSED_UI_RUNNING:
         if(s_gs.ss == G_RUNNING) {
@@ -2479,7 +2466,6 @@ bool G_Init(void)
 
     G_Sel_Init();
     G_Sel_Enable();
-    E_Timer_Init();
     G_StorageSite_Init();
     G_Population_Init();
     G_Det_Init();
@@ -2602,6 +2588,7 @@ void G_ClearState(void)
     G_Snapshot_Reset();
     G_Det_ClearState();
     s_sim_rng = SIM_RNG_SEED;
+    LF_STORE(&s_sim_tick, 0, LF_RLX);
     M_MinimapClearBorderClr();
 
     g_reset_camera(s_gs.active_cam);
@@ -2926,7 +2913,6 @@ void G_Shutdown(void)
 
     G_Population_Shutdown();
     G_StorageSite_Shutdown();
-    E_Timer_Shutdown();
     G_Sel_Shutdown();
 
     Camera_Free(s_gs.active_cam);
@@ -2956,68 +2942,94 @@ void G_Shutdown(void)
     stalloc_destroy(&s_gs.render_data_stack);
 }
 
-#define CLOCK_UNPACED (64.0f)
+/* The real clock at the game's speed decides how many ticks a frame runs, never
+ * what one does. The frames, the camera, the sound and the profiler keep the
+ * real clock.
+ */
+static uint64_t      s_clock_last_pc;
+static unsigned long s_clock_last_frame;
+static double        s_ticks_owed;
+static bool          s_clock_ran;
+static float         s_clock_speed = 1.0f;
 
-/* The simulation's millisecond clock: the real one run at the game's speed.
- * Integrated, so that a change of speed never makes it jump. The frames, the
- * camera, the sound and the profiler keep the real clock. */
-static struct lf_spinlock s_clock_lock;
-static bool         s_clock_init;
-static uint64_t     s_clock_last_pc;
-static double       s_clock_freq;
-static double       s_clock_ms;
-static float        s_clock_speed = 1.0f;
-static float        s_clock_allowed = CLOCK_UNPACED;
-
-static float clock_factor(void)
+/* No more than one movement tick a frame: the game slows, rather than the
+ * frames, when they cannot tick the movement through as fast as its speed asks
+ */
+static int clock_max_ticks_per_frame(void)
 {
-    return MIN(s_clock_speed, MAX(s_clock_allowed, 1.0f));
+    return MAX(SIM_TICK_HZ / G_Move_TickRate(), 1);
 }
 
-static void clock_advance(void)
+/* The 20 Hz tick and the automation's, the last before the next 20 Hz tick,
+ * carry most of the ticks' work: a frame catching up runs no more than one of
+ * them, so that their work never shares a frame
+ */
+static int clock_ticks_spread(int due)
 {
-    if(!s_clock_init) {
-        s_clock_freq = (double)SDL_GetPerformanceFrequency();
-        s_clock_last_pc = SDL_GetPerformanceCounter();
-        s_clock_ms = SDL_GetTicks();
-        s_clock_init = true;
+    uint64_t next = G_SimTick() + 1;
+    bool loaded = false;
+    int ret = 0;
+
+    for(; ret < due; ret++) {
+        bool heavy = ((next + ret) % 3 != 1);
+        if(heavy && loaded)
+            break;
+        loaded |= heavy;
     }
-    uint64_t now = SDL_GetPerformanceCounter();
-    s_clock_ms += (now - s_clock_last_pc) * 1000.0 * clock_factor() / s_clock_freq;
-    s_clock_last_pc = now;
+    return ret;
+}
+
+uint64_t G_SimTick(void)
+{
+    return LF_LOAD(&s_sim_tick, LF_RLX);
+}
+
+void G_SimTickAdvance(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    LF_STORE(&s_sim_tick, s_sim_tick + 1, LF_RLX);
 }
 
 uint32_t G_ClockTicks(void)
 {
-    lf_spin_lock(&s_clock_lock);
-    clock_advance();
-    uint32_t ret = (uint32_t)s_clock_ms;
-    lf_spin_unlock(&s_clock_lock);
-    return ret;
+    return (uint32_t)(G_SimTick() * 1000 / SIM_TICK_HZ);
 }
 
 void G_ClockSetSpeed(float speed)
 {
-    lf_spin_lock(&s_clock_lock);
-    clock_advance();
     s_clock_speed = MAX(speed, 0.0f);
-    s_clock_allowed = CLOCK_UNPACED;
-    lf_spin_unlock(&s_clock_lock);
 }
 
-void G_ClockPace(float allowed)
+int G_ClockTicksDue(void)
 {
-    lf_spin_lock(&s_clock_lock);
-    clock_advance();
-    s_clock_allowed = allowed;
-    lf_spin_unlock(&s_clock_lock);
-}
+    ASSERT_IN_MAIN_THREAD();
 
-float G_ClockSpeed(void)
-{
-    lf_spin_lock(&s_clock_lock);
-    float ret = clock_factor();
-    lf_spin_unlock(&s_clock_lock);
+    uint64_t now = SDL_GetPerformanceCounter();
+    bool consecutive = (s_clock_last_frame + 1 == g_frame_idx);
+    double elapsed_s = consecutive
+        ? (double)(now - s_clock_last_pc) / SDL_GetPerformanceFrequency()
+        : 0.0;
+    s_clock_last_pc = now;
+    s_clock_last_frame = g_frame_idx;
+
+    if(s_gs.ss != G_RUNNING) {
+        s_ticks_owed = 0.0;
+        s_clock_ran = false;
+        return 0;
+    }
+
+    /* A step while paused runs a tick, however short its frame */
+    if(!s_clock_ran) {
+        s_ticks_owed = MAX(s_ticks_owed, 1.0);
+        s_clock_ran = true;
+    }
+
+    int max_ticks = clock_max_ticks_per_frame();
+    s_ticks_owed += elapsed_s * SIM_TICK_HZ * s_clock_speed;
+    s_ticks_owed = MIN(s_ticks_owed, 2.0 * max_ticks);
+
+    int ret = clock_ticks_spread(MIN((int)s_ticks_owed, max_ticks));
+    s_ticks_owed -= ret;
     return ret;
 }
 
@@ -3037,46 +3049,6 @@ uint64_t G_SimRandDetHash(const char *dump)
     }
     uint64_t h = h64_mix(H64_SEED, s_sim_rng);
     return h64_final(h64_mix(h, wander));
-}
-
-/* Keeps the game clock no faster than the frames tick the movement through:
- * every second the ticks run are set against those the clock called for and
- * the speed cut to the share kept up with when ticks were lost. It feels its
- * way back up from there, and goes free once a while has passed without loss. */
-#define PACE_KEPT_UP   (0.95f)
-#define PACE_STEP      (1.15f)
-#define PACE_FREE_AFTER (8)
-
-static void g_pace_clock(void)
-{
-    static uint64_t      s_window_start;
-    static uint32_t      s_window_ticks;
-    static unsigned long s_window_done;
-    static int           s_clean_windows;
-
-    uint64_t now = SDL_GetPerformanceCounter();
-    uint64_t freq = SDL_GetPerformanceFrequency();
-    if(s_window_start == 0 || s_gs.ss != G_RUNNING) {
-        s_window_start = now;
-        s_window_ticks = G_ClockTicks();
-        s_window_done = Move_TicksDone();
-        return;
-    }
-    if(now - s_window_start < freq)
-        return;
-    float due = (G_ClockTicks() - s_window_ticks) / 1000.0f * G_Move_TickRate();
-    float done = Move_TicksDone() - s_window_done;
-    float speed = G_ClockSpeed();
-    if(due > 0.0f && done < due * PACE_KEPT_UP) {
-        G_ClockPace(speed * done / due);
-        s_clean_windows = 0;
-    }else{
-        s_clean_windows++;
-        G_ClockPace(s_clean_windows > PACE_FREE_AFTER ? CLOCK_UNPACED : speed * PACE_STEP);
-    }
-    s_window_start = now;
-    s_window_ticks = G_ClockTicks();
-    s_window_done = Move_TicksDone();
 }
 
 struct cull_ctx{
@@ -3128,7 +3100,6 @@ void G_Update(void)
     PERF_ENTER();
     ASSERT_IN_MAIN_THREAD();
 
-    g_pace_clock();
     uint64_t st0 = SDL_GetPerformanceCounter();
     if(s_gs.map) {
         G_Fog_UpdateVisionState();
@@ -4255,7 +4226,7 @@ void G_SetSimState(enum simstate ss)
 void G_UpdateSimStateChangeTick(void)
 {
     ASSERT_IN_MAIN_THREAD();
-    s_gs.ss_change_tick = G_ClockTicks();
+    s_gs.ss_change_tick = SDL_GetTicks();
 }
 
 void G_SetLightPos(vec3_t pos)
@@ -4462,7 +4433,6 @@ void G_SwapBuffers(void)
     int sim_idx = s_gs.curr_ws_idx;
     int render_idx = (sim_idx + 1) % 2;
 
-    G_Det_FrameEnd();
     if(s_gs.map) {
         M_AL_ShallowCopyDirty((struct map*)s_gs.prev_tick_map, s_gs.map);
     }
@@ -4807,6 +4777,12 @@ bool G_SaveGlobalState(SDL_RWops *stream)
     if(!G_Region_SaveState(stream))
         return false;
 
+    struct attr sim_tick = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = (int)s_sim_tick
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &sim_tick, "sim_tick"));
+
     return true;
 }
 
@@ -4963,6 +4939,15 @@ bool G_LoadGlobalState(SDL_RWops *stream)
 
     if(!G_Region_LoadState(stream))
         return false;
+
+    /* Saves made before the simulation counted its ticks end here: the times
+     * kept in the state loaded after are reckoned on its clock
+     */
+    if(Attr_NextKeyIs(stream, "sim_tick")) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        LF_STORE(&s_sim_tick, (uint64_t)(uint32_t)attr.val.as_int, LF_RLX);
+    }
 
     return true;
 }

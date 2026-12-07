@@ -174,13 +174,6 @@ bool                   A_GetPoseDesc(const struct anim_data *data, int clip_idx,
 bool                   A_GetBoneCurrPoseMat(uint32_t uid, const char *bone, mat4x4_t *out_pose);
 
 /* ---------------------------------------------------------------------------
- * Add a time delta (in SDL ticks) to the start time of the previous frame.
- * This is used to shift the timestamps after pausing and resuming the game.
- * ---------------------------------------------------------------------------
- */
-void                   A_AddTimeDelta(uint32_t uid, uint32_t dt);
-
-/* ---------------------------------------------------------------------------
  * Get the name of the idle clip for the entity. The returned string must
  * not be freed.
  * ---------------------------------------------------------------------------

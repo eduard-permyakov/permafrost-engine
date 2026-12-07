@@ -347,12 +347,12 @@ static struct result disappear_task(void *arg)
 
     const float duration = 2500.0f;
     uint32_t elapsed = 0;
-    uint32_t start = SDL_GetTicks();
+    uint32_t start = G_ClockTicks();
 
     while(elapsed < duration) {
     
-        Task_AwaitEvent(EVENT_UPDATE_START, &(int){0});
-        uint32_t curr = SDL_GetTicks();
+        Task_AwaitEvent(EVENT_60HZ_TICK, &(int){0});
+        uint32_t curr = G_ClockTicks();
 
         /* The entity can theoretically be forecefully removed during the 
          * disappearing animation. Make sure we don't crap out if this happens

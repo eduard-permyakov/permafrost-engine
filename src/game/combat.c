@@ -297,6 +297,8 @@ struct combat_work{
     struct combat_work_out *out;
     size_t                  nwork;
     size_t                  ntasks;
+    /* The game's clock at the tick that submitted the work, its 'now' */
+    uint32_t                ticks;
     uint32_t                tids[MAX_COMBAT_TASKS];
     struct future           futures[MAX_COMBAT_TASKS];
 };
@@ -318,7 +320,6 @@ enum combat_cmd_type{
     COMBAT_CMD_KILL,
     COMBAT_CMD_SET_RANGE,
     COMBAT_CMD_CLEAR_SAVED_MOVE_CMD,
-    COMBAT_CMD_ADD_TIME_DELTA,
     COMBAT_CMD_SET_PROJ_DESC,
     COMBAT_CMD_SET_PROJ_FIRE_DESC,
     COMBAT_CMD_SET_CORPSE_MODEL,
@@ -406,9 +407,6 @@ struct combat_cmd{
         struct{
             float range;
         }set_range;
-        struct{
-            uint32_t delta;
-        }time_delta;
         struct{
             struct proj_desc *pd;
         }proj_desc;
@@ -554,7 +552,6 @@ static khash_t(aabb)          *s_aabb_cache;
 /* How far into the record of added entities the aabb cache has been taken */
 static uint64_t                s_aabb_cursor;
 static queue_cmd_t        s_combat_commands;
-static unsigned long      s_last_tick;
 static enum combat_hz     s_combat_hz = COMBAT_HZ_1;
 static bool               s_combat_hz_dirty = false;
 
@@ -1341,7 +1338,7 @@ static struct result corpse_disappear_task(void *arg)
 
     while(elapsed < duration) {
     
-        Task_AwaitEvent(EVENT_UPDATE_START, &(int){0});
+        Task_AwaitEvent(EVENT_60HZ_TICK, &(int){0});
         uint32_t curr = G_ClockTicks();
 
         /* The entity can theoretically be forecefully removed during the 
@@ -1675,20 +1672,6 @@ static void do_stop_attack(uint32_t uid)
             Move_SetDest(uid, cs->move_cmd_xz, cs->move_cmd_attacking);
         cs->move_cmd_interrupted = false;
     }
-}
-
-static void do_add_time_delta(uint32_t delta)
-{
-    ASSERT_IN_MAIN_THREAD();
-
-    uint32_t key;
-    kh_foreach(s_entity_state_table, key, (struct combatstate){0}, {
-
-        struct combatstate *curr = combatstate_get(key);
-        if(curr->state != STATE_ATTACKING)
-            continue;
-        curr->attack_start_tick += delta;
-    });
 }
 
 static void do_add_ref(int faction_id, vec2_t pos)
@@ -2510,7 +2493,7 @@ static void entity_compute_update(uint32_t uid, struct combat_work_out *out)
             };
         }else{
             curr->state = STATE_ATTACKING;
-            curr->attack_start_tick = G_ClockTicks();
+            curr->attack_start_tick = s_combat_work.ticks;
         }
 
         break;
@@ -2542,7 +2525,7 @@ static void entity_compute_update(uint32_t uid, struct combat_work_out *out)
     }
     case STATE_ATTACKING: {
 
-        uint32_t ticks = G_ClockTicks();
+        uint32_t ticks = s_combat_work.ticks;
         uint32_t period = DEFAULT_ATTACK_PERIOD * 1000.0f;
         if(!SDL_TICKS_PASSED(ticks, curr->attack_start_tick + period))
             break;
@@ -2940,10 +2923,6 @@ static void combat_process_cmds(void)
             do_stop_attack(cmd.uid);
             break;
         }
-        case COMBAT_CMD_ADD_TIME_DELTA: {
-            do_add_time_delta(cmd.u.time_delta.delta);
-            break;
-        }
         case COMBAT_CMD_ADD_REF: {
             do_add_ref(cmd.u.add_ref.faction_id, cmd.u.add_ref.pos);
             break;
@@ -3188,6 +3167,7 @@ static void combat_prepare_work(void)
     size_t nents = kh_size(s_entity_state_table);
     s_combat_work.in = stalloc(&s_combat_work.mem, nents * sizeof(struct combat_work_in));
     s_combat_work.out = stalloc(&s_combat_work.mem, nents * sizeof(struct combat_work_out));
+    s_combat_work.ticks = G_ClockTicks();
 }
 
 static void combat_finish_work(void)
@@ -3336,9 +3316,6 @@ static void log_hot_targets(void)
 
 static void combat_tick(void *user, void *event)
 {
-    if(s_last_tick == g_frame_idx)
-        return;
-
     PERF_PUSH("combat::combat_tick");
     enum eventtype curr_event = (uintptr_t)user;
 
@@ -3362,7 +3339,6 @@ static void combat_tick(void *user, void *event)
         combat_push_work((struct combat_work_in){uid});
     });
     combat_submit_work();
-    s_last_tick = g_frame_idx;
 
     PERF_POP();
 }
@@ -3927,14 +3903,6 @@ void G_Combat_StopAttack(uint32_t uid)
     combat_push_cmd((struct combat_cmd){
         .type = COMBAT_CMD_STOP_ATTACK,
         .uid = uid
-    });
-}
-
-void G_Combat_AddTimeDelta(uint32_t delta)
-{
-    combat_push_cmd((struct combat_cmd){
-        .type = COMBAT_CMD_ADD_TIME_DELTA,
-        .u.time_delta.delta = delta
     });
 }
 

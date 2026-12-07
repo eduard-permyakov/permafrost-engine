@@ -1981,9 +1981,6 @@ static void s_on_update(void *user, void *event)
         S_Thread_CallHandler(s_on_update, user, event);
         return;
     }
-    /* The frame's one call for the script thread's own upkeep */
-    if(G_GetSimState() == G_RUNNING)
-        S_Task_FrameStart();
     if(PYPROF_ON())
         PyProf_SliceBegin(PYPROF_ENGINE, NULL, "error_update");
     if(PYPROF_ON()) {

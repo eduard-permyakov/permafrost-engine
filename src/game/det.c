@@ -43,6 +43,7 @@
 #include "../settings.h"
 #include "../event/public/event.h"
 #include "../move/public/movement.h"
+#include "../sched/public/sched.h"
 #include "../lib/public/hash64.h"
 #include "../lib/public/pf_string.h"
 
@@ -71,11 +72,6 @@ static bool              s_on;
 /* pf.debug.det_dump: the ticks dumped, none when 'from' is past 'to' */
 static uint64_t          s_dump_from = 1;
 static uint64_t          s_dump_to = 0;
-/* The 60 Hz ticks run in the session while checking, and their count at the
- * end of the last frame
- */
-static uint64_t          s_tick;
-static uint64_t          s_frame_end_tick;
 static uint64_t          s_event_chain = H64_SEED;
 static uint64_t          s_nevents;
 
@@ -127,7 +123,8 @@ static void det_dump_commit(const struct sval *new_val)
 
 static bool dumping(void)
 {
-    return (s_tick >= s_dump_from) && (s_tick <= s_dump_to);
+    uint64_t tick = G_SimTick();
+    return (tick >= s_dump_from) && (tick <= s_dump_to);
 }
 
 /* Per-frame and presentation events, which the frames' grouping of ticks and
@@ -184,16 +181,20 @@ static uint64_t hash_core(const char *dump)
 
 static void checkpoint(bool dump)
 {
+    /* Nothing the workers run writes to what is hashed while it is */
+    Sched_QuiesceWorkers();
+
     uint64_t t0 = SDL_GetPerformanceCounter();
+    uint64_t tick = G_SimTick();
     char line[MAX_LINE_LEN];
     size_t len = pf_snprintf(line, sizeof(line), "[det] %llu f=%lu",
-        (unsigned long long)s_tick, g_frame_idx);
+        (unsigned long long)tick, g_frame_idx);
 
     for(size_t i = 0; i < s_nmodules; i++) {
 
         char prefix[MAX_PREFIX_LEN];
         pf_snprintf(prefix, sizeof(prefix), "[det-dump] %llu %s",
-            (unsigned long long)s_tick, s_modules[i].name);
+            (unsigned long long)tick, s_modules[i].name);
 
         uint64_t hash = s_modules[i].hash(dump ? prefix : NULL);
         if(len < sizeof(line)) {
@@ -268,17 +269,15 @@ bool G_Det_Init(void)
 
 void G_Det_ClearState(void)
 {
-    s_tick = 0;
-    s_frame_end_tick = 0;
     s_event_chain = H64_SEED;
     s_nevents = 0;
 }
 
-void G_Det_FrameEnd(void)
+void G_Det_TickEnd(void)
 {
     ASSERT_IN_MAIN_THREAD();
 
-    if(!s_on || s_tick == s_frame_end_tick)
+    if(!s_on)
         return;
 
     struct sval setting;
@@ -287,9 +286,7 @@ void G_Det_FrameEnd(void)
         period = setting.as_int;
     }
 
-    bool due = (s_tick / period) != (s_frame_end_tick / period);
-    s_frame_end_tick = s_tick;
-    if(due || dumping()) {
+    if(G_SimTick() % period == 0 || dumping()) {
         checkpoint(dumping());
     }
 }
@@ -309,15 +306,12 @@ void G_Det_NoteEvent(int type, uint32_t receiver)
     if(!s_on || !chained_event(type))
         return;
 
-    if(type == EVENT_60HZ_TICK) {
-        s_tick++;
-    }
     s_event_chain = h64_mix(s_event_chain, ((uint64_t)(uint32_t)type << 32) | receiver);
     s_nevents++;
 
     if(dumping()) {
         const char *name = E_EngineEventString(type);
-        printf("[det-ev] %llu %llu %s %u\n", (unsigned long long)s_tick,
+        printf("[det-ev] %llu %llu %s %u\n", (unsigned long long)G_SimTick(),
             (unsigned long long)s_nevents, name ? name : "SCRIPT", receiver);
     }
 }

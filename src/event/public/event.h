@@ -174,7 +174,8 @@ struct script_handler{
 /*###########################################################################*/
 
 bool        E_Init(void);
-void        E_ServiceQueue(void);
+/* The frame's events, and those of the simulation's ticks it runs */
+void        E_ServiceQueue(int nticks);
 /* Where the last E_ServiceQueue spent its time, in microseconds, by kind of
  * event (enum e_time_bucket order).
  */
@@ -215,6 +216,8 @@ bool        E_QueuedThisFrame(enum eventtype event);
 
 void E_Global_Notify(enum eventtype event, void *event_arg, enum event_source);
 void E_Global_NotifyImmediate(enum eventtype event, void *event_arg, enum event_source);
+/* A timer event of the tick being run, handed to its handlers at once */
+void E_Global_NotifyTick(enum eventtype event);
 /* Dispatches the event on the script thread, engine handlers and all: for an
  * event most of whose handlers are the script's, such as the UI update */
 /* After the frame's queue: the script side's events are handed to the script

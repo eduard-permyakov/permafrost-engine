@@ -158,13 +158,12 @@ static struct world_gens       s_world_gens[2];
 /* The copy of the older world's tables under way */
 static struct world_copy       s_world_copy;
 
-static unsigned long           s_last_tick = 0;
-
 static enum movement_hz        s_move_hz = MOVE_HZ_20;
 static bool                    s_move_hz_dirty = false;
 /* The rate of the tick last submitted */
 static enum movement_hz        s_work_hz = MOVE_HZ_20;
-static bool                    s_move_tick_queued = false;
+/* The ticks due whose last one was not done in time: each still runs */
+static int                     s_move_ticks_owed = 0;
 
 static uint32_t                s_interp_nunits;
 static uint32_t                s_interp_us;
@@ -814,19 +813,15 @@ static void interp_reset(void)
     }
 }
 
-static void move_interpolate_frame(void)
+static void move_interpolate(float alpha)
 {
     ASSERT_IN_MAIN_THREAD();
 
     size_t nsegs = vec_size(&s_interp);
-    if(nsegs == 0 || s_interp_alpha >= 1.0f)
+    if(nsegs == 0 || alpha <= s_interp_alpha)
         return;
 
     uint64_t t0 = SDL_GetPerformanceCounter();
-    double elapsed_us = (t0 - s_interp_t0) * 1e6 / SDL_GetPerformanceFrequency();
-    float alpha = MIN(1.0f, (float)(elapsed_us / s_interp_period_us));
-    if(alpha <= s_interp_alpha)
-        return;
     bool final = (alpha >= 1.0f);
     /* Units not drawn lately take their step in one write; those writes are
      * spread over the period in segment order so no frame carries them all. */
@@ -867,6 +862,15 @@ static void move_interpolate_frame(void)
     s_interp_nunits += nwritten;
     s_interp_us += (SDL_GetPerformanceCounter() - t0) * 1000000 / SDL_GetPerformanceFrequency();
     PERF_RETURN_VOID();
+}
+
+static void move_interpolate_frame(void)
+{
+    if(vec_size(&s_interp) == 0 || s_interp_alpha >= 1.0f)
+        return;
+
+    double elapsed_us = (SDL_GetPerformanceCounter() - s_interp_t0) * 1e6 / SDL_GetPerformanceFrequency();
+    move_interpolate(MIN(1.0f, (float)(elapsed_us / s_interp_period_us)));
 }
 
 static uint32_t ticks_to_us(uint64_t delta_ticks)
@@ -915,6 +919,11 @@ static void tick_consume(enum eventtype curr_event)
     uint64_t tick_start = SDL_GetPerformanceCounter();
     struct nav_tick_sample *stats = Move_TickStats();
     struct move_output out;
+
+    /* The steps the last tick began are all taken, however far the frames
+     * showed them: the next starts where its units were simulated to be
+     */
+    move_interpolate(1.0f);
 
     if(Move_TickConsume()) {
         Move_Output(&out);
@@ -974,7 +983,6 @@ static void tick_submit(enum movement_hz hz)
     stats->copy_gs_us += fill_us;
     stats->main_us += fill_us;
     s_work_hz = hz;
-    s_last_tick = g_frame_idx;
 }
 
 static enum movement_hz event_to_hz(enum eventtype event)
@@ -1034,57 +1042,45 @@ static void handle_hz_update(enum eventtype curr)
     s_last_consume_pc = 0;
 }
 
-static void move_tick(void *user, void *event)
+static void run_owed_ticks(enum eventtype curr_event, bool wait)
 {
-    /* A tick that cannot start this frame runs on the first frame that
-     * allows it; at most one is kept, so a backlog never builds. */
-    if(g_frame_idx == s_last_tick) {
-        s_move_tick_queued = true;
-        return;
-    }
-
-    enum eventtype curr_event = (uintptr_t)user;
     enum movement_hz hz = event_to_hz(curr_event);
 
-    /* The tick's results enter the game on its own event; one not done is
-     * waited for, for at most a period, before it is left to a later frame
-     */
-    if(!Move_TickAwait(1000000 / Move_HzCount(hz))) {
-        s_move_tick_queued = true;
-        Move_TickStats()->nlate++;
-        return;
-    }
+    while(s_move_ticks_owed > 0) {
 
-    s_move_tick_queued = false;
-    tick_consume(curr_event);
-    tick_submit(hz);
+        bool done = wait ? Move_TickAwait(1000000 / Move_HzCount(hz)) : Move_TickFinished();
+        if(!done) {
+            Move_TickStats()->nlate++;
+            return;
+        }
+        s_move_ticks_owed--;
+        tick_consume(curr_event);
+        tick_submit(hz);
+    }
 }
 
-static void handle_queued_tick(void)
+static void move_tick(void *user, void *event)
 {
-    if(!s_move_tick_queued)
-        return;
-    if(g_frame_idx == s_last_tick)
-        return;
+    /* The tick's results enter the game on its own event; one not done is
+     * waited for, for at most a period, before it is left to the next frame
+     */
+    enum eventtype curr_event = (uintptr_t)user;
+    s_move_ticks_owed++;
+    run_owed_ticks(curr_event, true);
+}
 
-    if(!Move_TickFinished()) {
-        Move_TickStats()->nlate++;
+static void handle_owed_ticks(void)
+{
+    if(s_move_ticks_owed == 0)
         return;
-    }
-
-    enum movement_hz hz = s_work_hz;
-    enum eventtype curr_event = event_for_hz(hz);
-
-    s_move_tick_queued = false;
-    tick_consume(curr_event);
-    tick_submit(hz);
+    run_owed_ticks(event_for_hz(s_work_hz), false);
 }
 
 static void on_update(void *user, void *event)
 {
     Move_FrameStart();
     move_interpolate_frame();
-    handle_queued_tick();
+    handle_owed_ticks();
 }
 
 /*****************************************************************************/
@@ -1132,7 +1128,7 @@ bool G_Move_Init(const struct map *map)
 void G_Move_Shutdown(void)
 {
     Move_FinishTick();
-    s_move_tick_queued = false;
+    s_move_ticks_owed = 0;
 
     unregister_callback_for_hz(s_move_hz);
     interp_reset();

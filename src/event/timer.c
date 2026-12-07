@@ -40,128 +40,41 @@
 #include "public/timer.h"
 #include "public/event.h"
 
-#include <math.h>
-#include <assert.h>
-#include <SDL.h>
-
-#include "../perf/public/mem.h"
-
-#undef PF_MALLOC
-#undef PF_CALLOC
-#undef PF_REALLOC
-#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_EVENT, MEM_SUB_EVENT_TIMER)
-#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_EVENT, MEM_SUB_EVENT_TIMER)
-#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_EVENT, MEM_SUB_EVENT_TIMER)
-
-#define TIMER_INTERVAL  (1000.0f/60.0f)
-#define MAX_TICK_BACKLOG (15)
 /* The ticks slower than 20 Hz come this many sixtieths after one of the 20 Hz
- * ticks, so that their work and the 20 Hz tick's do not share a frame
+ * ticks, so that their work shares a tick with neither the 20 Hz tick's nor
+ * the automation's, which comes on the sixtieth before the next 20 Hz tick
  */
-#define SLOW_TICK_PHASE  (2)
-
-/*****************************************************************************/
-/* STATIC VARIABLES                                                          */
-/*****************************************************************************/
-
-static unsigned long long s_num_60hz_ticks;
-static SDL_TimerID        s_60hz_timer;
-
-/*****************************************************************************/
-/* STATIC FUNCTIONS                                                          */
-/*****************************************************************************/
-
-/* Timer callback gets called from another thread. In the callback, push 
- * a user event (threadsafe) with the code '0' and handle the 'EVENT_60HZ_TICK' 
- * event in the main thread.
- */
-static uint32_t timer_callback(uint32_t interval, void *param)
-{
-    static double s_error = 0.0f;
-    /* The ticks come a sixtieth of a game second apart, however fast the game runs */
-    double wanted = TIMER_INTERVAL / G_ClockSpeed();
-    s_error += (wanted - interval);
-
-    double intpart, fracpart;
-    fracpart = modf(s_error, &intpart);
-    (void)fracpart;
-
-    s_error -= intpart;
-    interval = ((int)wanted) + intpart;
-    if(interval < 1)
-        interval = 1;
-
-    /* A long frame leaves no more ticks behind it than the next can take in
-     * stride: the game slows for it, rather than each frame being longer for
-     * the ticks the last one left */
-    if(SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_USEREVENT, SDL_USEREVENT) >= MAX_TICK_BACKLOG)
-        return interval;
-
-    SDL_Event event = (SDL_Event) {
-        .type = SDL_USEREVENT,
-        .user = (SDL_UserEvent) {
-            .type = SDL_USEREVENT,
-            .code = 0,
-            .data1 = NULL,
-            .data2 = NULL,
-        },
-    };
-
-    SDL_PushEvent(&event);
-    return interval;
-}
-
-static void timer_60hz_handler(void *unused1, void *unused2)
-{
-    s_num_60hz_ticks++;
-
-    if(s_num_60hz_ticks % 120 == SLOW_TICK_PHASE)
-        E_Global_Notify(EVENT_HALFHZ_TICK, NULL, ES_ENGINE);
-
-    if(s_num_60hz_ticks % 60 == SLOW_TICK_PHASE)
-        E_Global_Notify(EVENT_1HZ_TICK, NULL, ES_ENGINE);
-
-    if(s_num_60hz_ticks % 12 == SLOW_TICK_PHASE)
-        E_Global_Notify(EVENT_5HZ_TICK, NULL, ES_ENGINE);
-
-    if(s_num_60hz_ticks % 6 == SLOW_TICK_PHASE)
-        E_Global_Notify(EVENT_10HZ_TICK, NULL, ES_ENGINE);
-
-    if(s_num_60hz_ticks % 4 == 0)
-        E_Global_Notify(EVENT_15HZ_TICK, NULL, ES_ENGINE);
-
-    if(s_num_60hz_ticks % 3 == 0)
-        E_Global_Notify(EVENT_20HZ_TICK, NULL, ES_ENGINE);
-
-    if(s_num_60hz_ticks % 2 == 0)
-        E_Global_Notify(EVENT_30HZ_TICK, NULL, ES_ENGINE);
-}
+#define SLOW_TICK_PHASE  (1)
 
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
-bool E_Timer_Init(void)
+void E_Timer_RunTick(void)
 {
-    s_60hz_timer = SDL_AddTimer(TIMER_INTERVAL, timer_callback, NULL);
-    if(0 == s_60hz_timer)
-        return false;
+    G_SimTickAdvance();
+    uint64_t tick = G_SimTick();
 
-    /* We will still generate timer events while the simulation is paused.
-     * Most handlers should be masked out, however. */
-    E_Global_Register(EVENT_60HZ_TICK, timer_60hz_handler, NULL, 
-        G_RUNNING | G_PAUSED_UI_RUNNING | G_PAUSED_FULL);
-    return true;
+    E_Global_NotifyTick(EVENT_60HZ_TICK);
+
+    if(tick % 120 == SLOW_TICK_PHASE)
+        E_Global_NotifyTick(EVENT_HALFHZ_TICK);
+
+    if(tick % 60 == SLOW_TICK_PHASE)
+        E_Global_NotifyTick(EVENT_1HZ_TICK);
+
+    if(tick % 12 == SLOW_TICK_PHASE)
+        E_Global_NotifyTick(EVENT_5HZ_TICK);
+
+    if(tick % 6 == SLOW_TICK_PHASE)
+        E_Global_NotifyTick(EVENT_10HZ_TICK);
+
+    if(tick % 4 == 0)
+        E_Global_NotifyTick(EVENT_15HZ_TICK);
+
+    if(tick % 3 == 0)
+        E_Global_NotifyTick(EVENT_20HZ_TICK);
+
+    if(tick % 2 == 0)
+        E_Global_NotifyTick(EVENT_30HZ_TICK);
 }
-
-void E_Timer_Shutdown(void)
-{
-    E_Global_Unregister(EVENT_60HZ_TICK, timer_60hz_handler);
-    SDL_RemoveTimer(s_60hz_timer);
-}
-
-unsigned long long E_Timer_NumTicks(void)
-{
-    return s_num_60hz_ticks;
-}
-

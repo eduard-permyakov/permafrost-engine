@@ -438,12 +438,6 @@ bool A_GetBoneCurrPoseMat(uint32_t uid, const char *bone, mat4x4_t *out_pose)
     return true;
 }
 
-void A_AddTimeDelta(uint32_t uid, uint32_t dt)
-{
-    struct anim_ctx *ctx = a_ctx_for_uid(uid);
-    ctx->curr_frame_start_ticks += dt;
-}
-
 const char *A_GetIdleClip(uint32_t uid)
 {
     struct anim_ctx *ctx = a_ctx_for_uid(uid);

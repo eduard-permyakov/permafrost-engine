@@ -36,13 +36,10 @@
 #ifndef TIMER_H
 #define TIMER_H
 
-#include <stdbool.h>
-
-
-bool E_Timer_Init(void);
-void E_Timer_Shutdown(void);
-/* The 60 Hz ticks handled so far, the one being handled counted */
-unsigned long long E_Timer_NumTicks(void);
+/* Runs the simulation's next tick: its 60 Hz event, then each slower one due
+ * at it, slowest first
+ */
+void E_Timer_RunTick(void);
 
 #endif
 

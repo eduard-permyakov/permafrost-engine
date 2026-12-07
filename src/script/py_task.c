@@ -119,6 +119,10 @@ typedef struct {
     PyThreadState *ts;
     const char *regname;
     uint32_t sleep_elapsed;
+    /* The game's clock when the sleep under way began, less what was slept of
+     * it before the task was saved
+     */
+    uint32_t sleep_start;
     bool small_stack;
     bool realtime;
     /* The engine's own task: it runs while the game is paused and is not saved */
@@ -771,6 +775,7 @@ static PyObject *PyTask_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     self->stack_depth = 0;
     self->regname = NULL;
     self->sleep_elapsed = 0;
+    self->sleep_start = 0;
     return (PyObject*)self;
 
 fail_run:
@@ -887,7 +892,9 @@ static PyObject *PyTask_pickle(PyTaskObject *self, PyObject *args, PyObject *kwa
     ctx->deferred_free(ctx->private_ctx, stack_depth);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *sleep_elapsed = PyInt_FromLong(self->sleep_elapsed);
+    uint32_t slept = (self->req.type == PYREQ_SLEEP) ? G_ClockTicks() - self->sleep_start
+                                                     : self->sleep_elapsed;
+    PyObject *sleep_elapsed = PyInt_FromLong(slept);
     status = ctx->pickle_obj(ctx->private_ctx, sleep_elapsed, ctx->stream);
     ctx->deferred_free(ctx->private_ctx, sleep_elapsed);
     CHK_TRUE(status, fail_pickle);
@@ -1019,6 +1026,7 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
     ret->state = PyInt_AS_LONG(state);
     ret->runfunc = func == Py_None ? NULL : (Py_INCREF(func), func);
     ret->sleep_elapsed = PyInt_AS_LONG(sleep_elapsed);
+    ret->sleep_start = G_ClockTicks() - ret->sleep_elapsed;
     ret->small_stack = PyInt_AS_LONG(small_stack) & 0x1;
     ret->realtime = (PyInt_AS_LONG(small_stack) >> 1) & 0x1;
     ret->view = (PyInt_AS_LONG(small_stack) >> 2) & 0x1;
@@ -1376,6 +1384,7 @@ static PyObject *PyTask_sleep(PyTaskObject *self, PyObject *args)
      * less than nothing, which the timer would take for forever
      */
     int left = ms - (int)self->sleep_elapsed;
+    self->sleep_start = G_ClockTicks() - self->sleep_elapsed;
     Task_Sleep(left > 0 ? left : 0);
 
     self->sleep_elapsed = 0;
@@ -1497,22 +1506,6 @@ void S_Task_Shutdown(void)
 {
     kh_destroy(task, s_tid_task_map);
     s_tid_task_map = NULL;
-}
-
-void S_Task_FrameStart(void)
-{
-    assert(!ST_OFF_SCRIPT());
-    if(!s_tid_task_map)
-        return;
-    uint32_t elapsed = Perf_LastFrameMS();
-    PyTaskObject *curr;
-    uint32_t key;
-    (void)key;
-
-    kh_foreach(s_tid_task_map, key, curr, {
-        if(curr->req.type == PYREQ_SLEEP)
-            curr->sleep_elapsed += elapsed;
-    });
 }
 
 /* Unwind every blocked task by injecting SystemExit into its thread state and

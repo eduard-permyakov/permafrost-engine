@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_EVENT_EVENT
 
 #include "public/event.h"
+#include "public/timer.h"
 #include "../main.h"
 #include "../perf/public/perf.h"
 #include "../settings.h"
@@ -679,7 +680,8 @@ static void e_handle_event(struct event event, bool immediate)
         return;
 
     G_Det_NoteEvent(event.type, event.receiver_id);
-    Sched_HandleEvent(event.type, event.arg, event.source, immediate);
+    /* The engine's tasks that wait on a tick run as part of it */
+    Sched_HandleEvent(event.type, event.arg, event.source, immediate || e_is_timer_event(event.type));
 
     bool to_zombie = (event.receiver_id != GLOBAL_ID)
                   && G_EntityIsZombie(event.receiver_id) 
@@ -827,14 +829,36 @@ static enum e_time_bucket e_bucket(const struct event *event)
     return E_TIME_OTHER;
 }
 
-void E_ServiceQueue(void)
+/* The events raised so far: those raised from now on go to the next drain */
+static queue_event_t *e_take_queue(void)
+{
+    queue_event_t *queue = &s_event_queues[s_front_queue_idx];
+    s_front_queue_idx = (s_front_queue_idx + 1) % 2;
+    return queue;
+}
+
+static void e_drain_queue(queue_event_t *queue)
+{
+    PERF_PUSH("event queue drain");
+    struct event event;
+    while(queue_event_pop(queue, &event)) {
+
+        enum e_time_bucket bucket = e_bucket(&event);
+        uint64_t e0 = SDL_GetPerformanceCounter();
+        e_handle_event(event, false);
+        s_service_ticks[bucket] += SDL_GetPerformanceCounter() - e0;
+        /* event arg already released */
+    }
+    PERF_POP();
+}
+
+void E_ServiceQueue(int nticks)
 {
     PERF_ENTER();
     LF_STORE(&s_frame_upkeep_due, 1, LF_REL);
-    uint32_t ticks = G_ClockTicks();
+    uint32_t ticks = (uint32_t)G_SimTick();
 
-    queue_event_t *queue = &s_event_queues[s_front_queue_idx];
-    s_front_queue_idx = (s_front_queue_idx + 1) % 2;
+    queue_event_t *queue = e_take_queue();
 
     uint64_t t0 = SDL_GetPerformanceCounter();
     e_handle_event( (struct event){EVENT_UPDATE_START, NULL, ES_ENGINE, GLOBAL_ID, ticks}, false);
@@ -847,17 +871,17 @@ void E_ServiceQueue(void)
     uint64_t t2 = SDL_GetPerformanceCounter();
     s_service_ticks[E_TIME_ENT_UPDATE_START] += t2 - t1;
 
-    PERF_PUSH("event queue drain");
-    struct event event;
-    while(queue_event_pop(queue, &event)) {
-
-        enum e_time_bucket bucket = e_bucket(&event);
-        uint64_t e0 = SDL_GetPerformanceCounter();
-        e_handle_event(event, false);
-        s_service_ticks[bucket] += SDL_GetPerformanceCounter() - e0;
-        /* event arg already released */
+    /* Each tick takes the events raised before it, then raises its own: those
+     * of a frame that runs none are served by themselves
+     */
+    e_drain_queue(queue);
+    for(int i = 0; i < nticks; i++) {
+        if(i > 0) {
+            e_drain_queue(e_take_queue());
+        }
+        E_Timer_RunTick();
+        G_Det_TickEnd();
     }
-    PERF_POP();
 
     uint64_t t3 = SDL_GetPerformanceCounter();
     e_handle_event( (struct event){EVENT_UPDATE_END, NULL, ES_ENGINE, GLOBAL_ID, ticks}, false);
@@ -1089,8 +1113,17 @@ size_t E_GetScriptHandlers(size_t max_out, struct script_handler *out)
 
 void E_Global_Notify(enum eventtype event, void *event_arg, enum event_source source)
 {
-    struct event e = (struct event){event, event_arg, source, GLOBAL_ID, G_ClockTicks()};
+    struct event e = (struct event){event, event_arg, source, GLOBAL_ID, (uint32_t)G_SimTick()};
     queue_event_push(&s_event_queues[s_front_queue_idx], &e);
+}
+
+void E_Global_NotifyTick(enum eventtype event)
+{
+    ASSERT_IN_MAIN_THREAD();
+    struct event e = (struct event){event, NULL, ES_ENGINE, GLOBAL_ID, (uint32_t)G_SimTick()};
+    uint64_t t0 = SDL_GetPerformanceCounter();
+    e_handle_event(e, false);
+    s_service_ticks[e_bucket(&e)] += SDL_GetPerformanceCounter() - t0;
 }
 
 bool E_Global_RegisterNamed(enum eventtype event, handler_t handler, void *user_arg,
@@ -1101,7 +1134,7 @@ bool E_Global_RegisterNamed(enum eventtype event, handler_t handler, void *user_
     hd.handler.as_function = handler;
     hd.user_arg = user_arg;
     hd.simmask = simmask;
-    hd.register_tick = G_ClockTicks();
+    hd.register_tick = (uint32_t)G_SimTick();
     hd.fname = fname;
 
     return e_register_handler(e_key(GLOBAL_ID, event), &hd);
@@ -1125,7 +1158,7 @@ bool E_Global_ScriptRegister(enum eventtype event, script_opaque_t handler,
     hd.handler.as_script_callable = handler;
     hd.user_arg = user_arg;
     hd.simmask = simmask;
-    hd.register_tick = G_ClockTicks();
+    hd.register_tick = (uint32_t)G_SimTick();
     hd.fname = NULL;
 
     return e_register_handler(e_key(GLOBAL_ID, event), &hd);
@@ -1142,7 +1175,7 @@ bool E_Global_ScriptUnregister(enum eventtype event, script_opaque_t handler)
 
 void E_Global_NotifyImmediate(enum eventtype event, void *event_arg, enum event_source source)
 {
-    struct event e = (struct event){event, event_arg, source, GLOBAL_ID, G_ClockTicks()};
+    struct event e = (struct event){event, event_arg, source, GLOBAL_ID, (uint32_t)G_SimTick()};
     e_handle_event(e, true);
 }
 
@@ -1150,7 +1183,7 @@ void E_Global_NotifyScriptNow(enum eventtype event)
 {
     assert(S_Thread_OnScript() || !S_Thread_Running());
     struct script_dispatch sd = {
-        .event = (struct event){event, NULL, ES_ENGINE, GLOBAL_ID, G_ClockTicks()},
+        .event = (struct event){event, NULL, ES_ENGINE, GLOBAL_ID, (uint32_t)G_SimTick()},
         .immediate = true,
         .to_zombie = false,
     };
@@ -1176,7 +1209,7 @@ bool E_Entity_RegisterNamed(enum eventtype event, uint32_t ent_uid, handler_t ha
     hd.handler.as_function = handler;
     hd.user_arg = user_arg;
     hd.simmask = simmask;
-    hd.register_tick = G_ClockTicks();
+    hd.register_tick = (uint32_t)G_SimTick();
     hd.fname = fname;
 
     return e_register_handler(e_key(ent_uid, event), &hd);
@@ -1200,7 +1233,7 @@ bool E_Entity_ScriptRegister(enum eventtype event, uint32_t ent_uid,
     hd.handler.as_script_callable = handler;
     hd.user_arg = user_arg;
     hd.simmask = simmask;
-    hd.register_tick = G_ClockTicks();
+    hd.register_tick = (uint32_t)G_SimTick();
     hd.fname = NULL;
 
     return e_register_handler(e_key(ent_uid, event), &hd);
@@ -1219,14 +1252,14 @@ bool E_Entity_ScriptUnregister(enum eventtype event, uint32_t ent_uid,
 void E_Entity_Notify(enum eventtype event, uint32_t ent_uid, void *event_arg, 
                      enum event_source source)
 {
-    struct event e = (struct event){event, event_arg, source, ent_uid, G_ClockTicks()};
+    struct event e = (struct event){event, event_arg, source, ent_uid, (uint32_t)G_SimTick()};
     queue_event_push(&s_event_queues[s_front_queue_idx], &e);
 }
 
 void E_Entity_NotifyImmediate(enum eventtype event, uint32_t ent_uid, void *event_arg, 
                               enum event_source source)
 {
-    struct event e = (struct event){event, event_arg, source, ent_uid, G_ClockTicks()};
+    struct event e = (struct event){event, event_arg, source, ent_uid, (uint32_t)G_SimTick()};
     e_handle_event(e, true);
 }
 

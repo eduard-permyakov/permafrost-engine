@@ -256,17 +256,6 @@ void Sprite_Clear(void)
     kh_clear(sprite, s_active);
 }
 
-void Sprite_AddTimeDelta(uint32_t dt)
-{
-    uint32_t id;
-    struct sprite_ctx *curr;
-    (void)id;
-
-    kh_foreach_val_ptr(s_active, id, curr, {
-        curr->begin_tick_ms += dt;
-    });
-}
-
 void Sprite_PlayAnim(size_t count, int fps, vec2_t ws_size, 
                      struct sprite_sheet_desc desc, vec3_t ws_pos)
 {
