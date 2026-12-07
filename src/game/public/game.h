@@ -253,6 +253,8 @@ void            G_ClockSetSpeed(float speed);
  */
 void            G_ClockPace(float allowed);
 float           G_ClockSpeed(void);
+/* The simulation's random stream, seeded anew with every session and saved */
+uint32_t        G_SimRand(void);
 void            G_SetSimState(enum simstate ss);
 enum simstate   G_GetSimState(void);
 /* The same, for a thread that runs alongside the one that changes it: what it
@@ -1972,6 +1974,21 @@ bool        G_Snapshot_Diplomacy(const struct world_snapshot *snap, int fac_a, i
 uint16_t    G_Snapshot_Factions(const struct world_snapshot *snap);
 uint16_t    G_Snapshot_PlayerFactions(const struct world_snapshot *snap);
 bool        G_Snapshot_FogEnabled(const struct world_snapshot *snap);
+
+/*###########################################################################*/
+/* DETERMINISM CHECKS                                                        */
+/*###########################################################################*/
+
+/* Hashes one part of the simulation state as a sum of per-entity hashes, so
+ * that table order does not matter. With a non-NULL 'dump', it also prints a
+ * line per entity led by 'dump'.
+ */
+typedef uint64_t (*det_module_t)(const char *dump);
+
+/* 'name' is kept, not copied */
+bool        G_Det_RegisterModule(const char *name, det_module_t hash);
+/* Chains an event being dispatched into the order-sensitive hash of the event stream */
+void        G_Det_NoteEvent(int type, uint32_t receiver);
 
 #endif
 

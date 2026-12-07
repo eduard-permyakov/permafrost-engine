@@ -103,6 +103,8 @@ void Move_ClearPath_Shutdown(void);
 
 bool Move_SaveState(struct SDL_RWops *stream);
 bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world);
+/* Hashes the movement state for the determinism checks (G_Det_RegisterModule) */
+uint64_t Move_DetHash(const char *dump);
 
 /* Diagnostic: the movement tick counter of the [mv-trace] lines */
 unsigned Move_TraceTick(void);
@@ -289,6 +291,7 @@ bool Move_Wander_Fleeing(uint32_t uid);
 
 bool Move_Wander_SaveState(struct SDL_RWops *stream);
 bool Move_Wander_LoadState(struct SDL_RWops *stream);
+uint32_t Move_Wander_RngState(void);
 
 #endif
 

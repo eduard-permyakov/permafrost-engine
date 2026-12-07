@@ -54,6 +54,7 @@ void      G_Pos_SetInterpCandidates(const uint32_t *uids, size_t n, uint32_t fra
 bool      G_Pos_IsInterpCandidate(uint32_t uid);
 /* Records how far from its position the entity's box can reach. */
 void      G_Pos_SetReach(uint32_t uid, float reach);
+uint64_t  G_Pos_DetHash(const char *dump);
 
 bg_ent_t *G_Pos_CopyBitmapGrid(void);
 bg_ent_t *G_Pos_CopyBitmapGridInto(bg_ent_t *dst);

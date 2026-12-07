@@ -51,8 +51,10 @@
 #include "lib/public/mpool.h"
 #include "lib/public/pf_string.h"
 #include "lib/public/string_intern.h"
+#include "lib/public/hash64.h"
 
 #include <assert.h>
+#include <stdio.h>
 
 #include "perf/public/mem.h"
 
@@ -308,6 +310,18 @@ static struct result ping_task(void *arg)
     return NULL_RESULT;
 }
 
+/* The shake of a disappearing entity in its 'period'th quarter second, drawn
+ * from no random stream so that the position it sets is the same every run
+ */
+static vec2_t disappear_shake(uint32_t uid, uint32_t period)
+{
+    uint64_t h = h64_final(h64_mix(h64_mix(H64_SEED, uid), period));
+    return (vec2_t){
+        (h & 0xffff) / 65535.0f * 2.5f,
+        ((h >> 16) & 0xffff) / 65535.0f * 2.5f,
+    };
+}
+
 static struct result disappear_task(void *arg)
 {
     struct dis_arg darg = *(struct dis_arg*)arg;
@@ -343,8 +357,12 @@ static struct result disappear_task(void *arg)
         /* The entity can theoretically be forecefully removed during the 
          * disappearing animation. Make sure we don't crap out if this happens
          */
-        if(!G_EntityExists(darg.uid))
+        if(!G_EntityExists(darg.uid)) {
+            if(darg.map) {
+                M_NavBlockersDecrefOBB(darg.map, faction_id, flags, &obb);
+            }
             return NULL_RESULT;
+        }
 
         uint32_t prev_long = elapsed / 250;
         uint32_t curr_long =  (curr - start) / 250;
@@ -353,8 +371,7 @@ static struct result disappear_task(void *arg)
         /* Add a slight shake */
         if(curr_long != prev_long) {
             prev_shift = curr_shift;
-            curr_shift.x = ((float)rand()) / RAND_MAX * 2.5f;
-            curr_shift.y = ((float)rand()) / RAND_MAX * 2.5f;
+            curr_shift = disappear_shake(darg.uid, curr_long);
         }
 
         float pc = (elapsed - (prev_long * 250)) / 250;
@@ -424,6 +441,11 @@ void Entity_ClearOBBCache(void)
 uint32_t Entity_NewUID(void)
 {
     return s_next_uid++;
+}
+
+uint32_t Entity_PeekNextUID(void)
+{
+    return s_next_uid;
 }
 
 void Entity_SetNextUID(uint32_t uid)
@@ -962,6 +984,27 @@ float Entity_MaxReach(uint32_t uid)
         scale = kh_value(s_ent_trans_map, k).scale;
     float smax = MAX(fabsf(scale.x), MAX(fabsf(scale.y), fabsf(scale.z)));
     return entity_pose_radius(uid) * smax;
+}
+
+uint64_t Entity_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct transform trans;
+
+    kh_foreach(s_ent_trans_map, uid, trans, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix_quat(h, trans.rotation);
+        h = h64_mix_vec3(h, trans.scale);
+        sum += h64_final(h);
+
+        if(dump) {
+            printf("%s %u rot %a %a %a %a scale %a %a %a\n", dump, uid,
+                trans.rotation.x, trans.rotation.y, trans.rotation.z, trans.rotation.w,
+                trans.scale.x, trans.scale.y, trans.scale.z);
+        }
+    });
+    return h64_final(h64_mix(sum, kh_size(s_ent_trans_map)));
 }
 
 void Entity_Remove(uint32_t uid)

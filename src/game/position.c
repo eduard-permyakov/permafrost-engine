@@ -52,9 +52,11 @@
 #include "../perf/public/mem.h"
 #include "../map/public/map.h"
 #include "../map/public/tile.h"
+#include "../lib/public/hash64.h"
 
 #include <assert.h>
 #include <float.h>
+#include <stdio.h>
 
 #undef PF_MALLOC
 #undef PF_CALLOC
@@ -608,6 +610,24 @@ void G_Pos_SetReach(uint32_t uid, float reach)
     }
     kh_val(s_wide, w) = (struct reach_entry){reach, band};
     s_wide_max[band] = MAX(s_wide_max[band], reach);
+}
+
+uint64_t G_Pos_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    vec3_t pos;
+
+    kh_foreach(s_postable, uid, pos, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix_vec3(h, pos);
+        sum += h64_final(h);
+
+        if(dump) {
+            printf("%s %u pos %a %a %a\n", dump, uid, pos.x, pos.y, pos.z);
+        }
+    });
+    return h64_final(h64_mix(sum, kh_size(s_postable)));
 }
 
 void G_Pos_Garrison(uint32_t uid)

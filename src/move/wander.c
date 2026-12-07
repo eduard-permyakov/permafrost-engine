@@ -478,3 +478,8 @@ bool Move_Wander_LoadState(struct SDL_RWops *stream)
     }
     return true;
 }
+
+uint32_t Move_Wander_RngState(void)
+{
+    return s_rng;
+}

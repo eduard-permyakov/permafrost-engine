@@ -70,6 +70,7 @@
 
 
 #define MIN(a, b)       ((a) < (b) ? (a) : (b))
+#define MAX(a, b)       ((a) > (b) ? (a) : (b))
 #define ARR_SIZE(a)     (sizeof(a)/sizeof(a[0]))
 #define INVALID_SOURCE  (~((ALuint)0))
 
@@ -102,6 +103,10 @@ static vec_effect_t     s_effects;
 static bg_effect_t      s_effect_tree;
 static vec_effect_t     s_active;
 static ALfloat          s_effect_volume = 5.0f;
+/* Effects take their ids from a counter of their own: whether an effect gets
+ * a source depends on the audio device, which must not shift the entity uids
+ */
+static uint32_t         s_next_effect_uid;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -432,6 +437,7 @@ static bool audio_load_effect(SDL_RWops *stream)
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     uint32_t uid = attr.val.as_int;
+    s_next_effect_uid = MAX(s_next_effect_uid, uid + 1);
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_VEC3);
@@ -586,7 +592,7 @@ bool Audio_Effect_Add(vec3_t pos, const char *track)
     uint32_t end_tick = start_tick + duration * 1000;
 
     struct al_effect effect = (struct al_effect) {
-        .uid = Entity_NewUID(),
+        .uid = s_next_effect_uid++,
         .pos = pos,
         .start_tick = start_tick,
         .end_tick = end_tick,

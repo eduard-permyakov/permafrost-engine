@@ -5296,8 +5296,12 @@ static PyObject *PyPf_rand(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be a single integer.");
         return NULL;
     }
-    int raw = rand();
-    int ret = ((float)raw) / RAND_MAX * max;
+    /* A view slice runs alongside the main thread at times the frames decide,
+     * so it must not take from the simulation's stream
+     */
+    float frac = S_View_Active() ? ((float)rand()) / RAND_MAX
+                                 : ((float)(G_SimRand() >> 1)) / INT32_MAX;
+    int ret = frac * max;
     assert(ret >= 0 && ret <= max);
     return PyInt_FromLong(ret);
 }
@@ -8065,6 +8069,8 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
         return call.ret;
     }
     Py_NoSiteFlag = 1;
+    /* PYTHONHASHSEED and the like would make runs differ by environment */
+    Py_IgnoreEnvironmentFlag = 1;
     Py_SetProgramName((char*)progname);
     s_progname = progname;
 

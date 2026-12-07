@@ -202,7 +202,7 @@ static bool subsession_save(SDL_RWops *stream)
      * entities (which preserve their UIDs from the old session) */
     struct attr next_uid = (struct attr){
         .type = TYPE_INT,
-        .val.as_int = Entity_NewUID()
+        .val.as_int = Entity_PeekNextUID()
     };
     if(!Attr_Write(stream, &next_uid, "next_uid"))
         return false;

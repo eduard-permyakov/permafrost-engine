@@ -71,6 +71,7 @@ void G_Combat_AddTimeDelta(uint32_t delta);
 
 bool G_Combat_SaveState(struct SDL_RWops *stream);
 bool G_Combat_LoadState(struct SDL_RWops *stream);
+uint64_t G_Combat_DetHash(const char *dump);
 
 struct kh_id_s *G_Combat_GetDyingSetCopy(void);
 

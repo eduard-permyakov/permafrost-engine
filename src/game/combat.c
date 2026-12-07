@@ -69,6 +69,7 @@
 #include "../lib/public/queue.h"
 #include "../lib/public/string_intern.h"
 #include "../lib/public/lockfree.h"
+#include "../lib/public/hash64.h"
 
 #include <assert.h>
 #include <float.h>
@@ -4992,6 +4993,39 @@ bool G_Combat_SaveState(struct SDL_RWops *stream)
         Sched_TryYield();
     }
     return true;
+}
+
+uint64_t G_Combat_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    const struct combatstate *cs;
+
+    kh_foreach_val_ptr(s_entity_state_table, uid, cs, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, (uint32_t)cs->current_hp);
+        h = h64_mix(h, cs->state);
+        h = h64_mix(h, cs->stance);
+        h = h64_mix(h, cs->target_uid);
+        h = h64_mix(h, cs->attack_start_tick);
+        h = h64_mix(h, (uint32_t)cs->ammo);
+        h = h64_mix(h, cs->retarget_hold);
+        h = h64_mix(h, cs->seek_pin_uid);
+        h = h64_mix(h, cs->attack_notified | (cs->sticky << 1)
+            | (cs->move_cmd_interrupted << 2) | (cs->move_cmd_attacking << 3));
+        h = h64_mix_vec2(h, cs->move_cmd_xz);
+        sum += h64_final(h);
+
+        if(dump) {
+            printf("%s %u hp %d state %d stance %d target %u attack_start %u ammo %d "
+                "retarget_hold %u pin %u bits %d%d%d%d move_cmd %a %a\n", dump, uid,
+                cs->current_hp, (int)cs->state, (int)cs->stance, cs->target_uid,
+                cs->attack_start_tick, cs->ammo, cs->retarget_hold, cs->seek_pin_uid,
+                cs->attack_notified, cs->sticky, cs->move_cmd_interrupted,
+                cs->move_cmd_attacking, cs->move_cmd_xz.x, cs->move_cmd_xz.z);
+        }
+    });
+    return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
 }
 
 bool G_Combat_LoadState(struct SDL_RWops *stream)

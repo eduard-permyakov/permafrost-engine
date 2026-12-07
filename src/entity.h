@@ -150,6 +150,8 @@ void     Entity_ClearState(void);
 
 void     Entity_ModelMatrix(uint32_t uid, mat4x4_t *out);
 uint32_t Entity_NewUID(void);
+/* The uid Entity_NewUID hands out next, without taking it */
+uint32_t Entity_PeekNextUID(void);
 void     Entity_SetNextUID(uint32_t uid);
 void     Entity_CurrentOBB(uint32_t uid, struct obb *out, bool identity);
 /* The current OBB and model matrix read from the memos without filling them,
@@ -196,6 +198,8 @@ void     Entity_Remove(uint32_t uid);
  * its poses and under any rotation.
  */
 float    Entity_MaxReach(uint32_t uid);
+/* Hashes the rotations and scales for the determinism checks (G_Det_RegisterModule) */
+uint64_t Entity_DetHash(const char *dump);
 
 khash_t(trans) *Entity_CopyTransforms(void);
 khash_t(trans) *Entity_CopyTransformsInto(khash_t(trans) *dst);

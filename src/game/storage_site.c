@@ -54,6 +54,7 @@
 #include "../lib/public/attr.h"
 #include "../lib/public/stalloc.h"
 #include "../lib/public/stb_image.h"
+#include "../lib/public/hash64.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -2213,6 +2214,27 @@ static bool load_draws(struct ss_state *ss, SDL_RWops *stream)
     return true;
 }
 
+/* The sum of a hash per resource amount, for the determinism checks */
+static uint64_t hash_amounts(uint32_t uid, const char *what, kh_int_t *amounts, const char *dump)
+{
+    uint64_t sum = 0;
+    const char *rname;
+    int amount;
+
+    kh_foreach(amounts, rname, amount, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, kh_str_hash_func(what));
+        h = h64_mix(h, kh_str_hash_func(rname));
+        h = h64_mix(h, (uint32_t)amount);
+        sum += h64_final(h);
+
+        if(dump) {
+            printf("%s %u %s %s %d\n", dump, uid, what, rname, amount);
+        }
+    });
+    return sum;
+}
+
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
@@ -3821,6 +3843,20 @@ bool G_StorageSite_SaveState(struct SDL_RWops *stream)
     Sched_TryYield();
 
     return true;
+}
+
+uint64_t G_StorageSite_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct ss_state *hs;
+
+    kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
+        sum += hash_amounts(uid, "curr", hs->curr, dump);
+        sum += hash_amounts(uid, "held", hs->held, dump);
+        sum += hash_amounts(uid, "laid_up", hs->laid_up, dump);
+    });
+    return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
 }
 
 bool G_StorageSite_LoadState(struct SDL_RWops *stream)

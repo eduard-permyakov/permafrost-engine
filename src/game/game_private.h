@@ -78,6 +78,8 @@ khash_t(id)           *G_FactionIDCopyTableSince(khash_t(id) *dst, struct kh_dir
 uint64_t               G_FlagsGen(void);
 uint64_t               G_SelectionRadiusGen(void);
 uint64_t               G_FactionIDGen(void);
+/* Hashes the random streams' states for the determinism checks */
+uint64_t               G_SimRandDetHash(const char *dump);
 
 khash_t(id)           *G_CopyEntGPUIDMap(void);
 khash_t(id)           *G_CopyEntGPUIDMapInto(khash_t(id) *dst);

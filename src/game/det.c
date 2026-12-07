@@ -1,0 +1,323 @@
+/*
+ *  This file is part of Permafrost Engine.
+ *  Copyright (C) 2026 Eduard Permyakov
+ *
+ *  Permafrost Engine is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  Permafrost Engine is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ *  Linking this software statically or dynamically with other modules is making
+ *  a combined work based on this software. Thus, the terms and conditions of
+ *  the GNU General Public License cover the whole combination.
+ *
+ *  As a special exception, the copyright holders of Permafrost Engine give
+ *  you permission to link Permafrost Engine with independent modules to produce
+ *  an executable, regardless of the license terms of these independent
+ *  modules, and to copy and distribute the resulting executable under
+ *  terms of your choice, provided that you also meet, for each linked
+ *  independent module, the terms and conditions of the license of that
+ *  module. An independent module is a module which is not derived from
+ *  or based on Permafrost Engine. If you modify Permafrost Engine, you may
+ *  extend this exception to your version of Permafrost Engine, but you are not
+ *  obliged to do so. If you do not wish to do so, delete this exception
+ *  statement from your version.
+ *
+ */
+
+#include "det.h"
+#include "game_private.h"
+#include "position.h"
+#include "combat.h"
+#include "storage_site.h"
+#include "../main.h"
+#include "../entity.h"
+#include "../settings.h"
+#include "../event/public/event.h"
+#include "../move/public/movement.h"
+#include "../lib/public/hash64.h"
+#include "../lib/public/pf_string.h"
+
+#include <SDL.h>
+#include <stdio.h>
+#include <assert.h>
+
+#define MAX_DET_MODULES     (32)
+#define DEFAULT_PERIOD      (60)
+#define MAX_LINE_LEN        (2048)
+#define MAX_PREFIX_LEN      (96)
+
+struct det_module{
+    const char  *name;
+    det_module_t hash;
+};
+
+/*****************************************************************************/
+/* STATIC VARIABLES                                                          */
+/*****************************************************************************/
+
+static struct det_module s_modules[MAX_DET_MODULES];
+static size_t            s_nmodules;
+/* pf.debug.det_hash, kept for the check made per event dispatched */
+static bool              s_on;
+/* pf.debug.det_dump: the ticks dumped, none when 'from' is past 'to' */
+static uint64_t          s_dump_from = 1;
+static uint64_t          s_dump_to = 0;
+/* The 60 Hz ticks run in the session while checking, and their count at the
+ * end of the last frame
+ */
+static uint64_t          s_tick;
+static uint64_t          s_frame_end_tick;
+static uint64_t          s_event_chain = H64_SEED;
+static uint64_t          s_nevents;
+
+/*****************************************************************************/
+/* STATIC FUNCTIONS                                                          */
+/*****************************************************************************/
+
+static bool det_hash_validate(const struct sval *new_val)
+{
+    return (new_val->type == ST_TYPE_BOOL);
+}
+
+static void det_hash_commit(const struct sval *new_val)
+{
+    s_on = new_val->as_bool;
+}
+
+static bool det_period_validate(const struct sval *new_val)
+{
+    return (new_val->type == ST_TYPE_INT) && (new_val->as_int > 0);
+}
+
+static bool parse_dump_range(const char *str, uint64_t *out_from, uint64_t *out_to)
+{
+    unsigned long long from, to;
+    if(sscanf(str, "%llu:%llu", &from, &to) != 2)
+        return false;
+    *out_from = from;
+    *out_to = to;
+    return true;
+}
+
+static bool det_dump_validate(const struct sval *new_val)
+{
+    uint64_t from, to;
+    if(new_val->type != ST_TYPE_STRING)
+        return false;
+    return (new_val->as_string[0] == '\0')
+        || parse_dump_range(new_val->as_string, &from, &to);
+}
+
+static void det_dump_commit(const struct sval *new_val)
+{
+    if(!parse_dump_range(new_val->as_string, &s_dump_from, &s_dump_to)) {
+        s_dump_from = 1;
+        s_dump_to = 0;
+    }
+}
+
+static bool dumping(void)
+{
+    return (s_tick >= s_dump_from) && (s_tick <= s_dump_to);
+}
+
+/* Per-frame and presentation events, which the frames' grouping of ticks and
+ * the input decide rather than the simulation
+ */
+static bool chained_event(int type)
+{
+    if(type <= (int)SDL_LASTEVENT)
+        return false;
+    switch(type) {
+    case EVENT_UPDATE_START:
+    case EVENT_UPDATE_END:
+    case EVENT_UPDATE_UI:
+    case EVENT_RENDER_3D_PRE:
+    case EVENT_RENDER_3D_POST:
+    case EVENT_RENDER_UI:
+    case EVENT_RENDER_FINISH:
+    case EVENT_SELECTED_TILE_CHANGED:
+    case EVENT_UI_FRAME:
+    case EVENT_SCRIPT_DISPATCH:
+        return false;
+    default:
+        return true;
+    }
+}
+
+static uint64_t hash_core(const char *dump)
+{
+    const khash_t(entity) *ents = G_GetAllEntsSet();
+    uint64_t sum = 0;
+    uint32_t uid;
+
+    kh_foreach_key(ents, uid, {
+        uint32_t flags = G_FlagsGet(uid);
+        int faction_id = G_GetFactionID(uid);
+
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, flags);
+        h = h64_mix(h, (uint32_t)faction_id);
+        sum += h64_final(h);
+
+        if(dump) {
+            printf("%s %u flags %x faction %d\n", dump, uid, flags, faction_id);
+        }
+    });
+
+    uint32_t next_uid = Entity_PeekNextUID();
+    if(dump) {
+        printf("%s next_uid %u nents %u\n", dump, next_uid, (unsigned)kh_size(ents));
+    }
+    sum = h64_mix(sum, next_uid);
+    return h64_final(h64_mix(sum, kh_size(ents)));
+}
+
+static void checkpoint(bool dump)
+{
+    uint64_t t0 = SDL_GetPerformanceCounter();
+    char line[MAX_LINE_LEN];
+    size_t len = pf_snprintf(line, sizeof(line), "[det] %llu f=%lu",
+        (unsigned long long)s_tick, g_frame_idx);
+
+    for(size_t i = 0; i < s_nmodules; i++) {
+
+        char prefix[MAX_PREFIX_LEN];
+        pf_snprintf(prefix, sizeof(prefix), "[det-dump] %llu %s",
+            (unsigned long long)s_tick, s_modules[i].name);
+
+        uint64_t hash = s_modules[i].hash(dump ? prefix : NULL);
+        if(len < sizeof(line)) {
+            len += pf_snprintf(line + len, sizeof(line) - len, " %s=%016llx",
+                s_modules[i].name, (unsigned long long)hash);
+        }
+    }
+
+    double us = (SDL_GetPerformanceCounter() - t0) * 1e6 / SDL_GetPerformanceFrequency();
+    printf("%s ev=%016llx nev=%llu us=%.0f\n", line, (unsigned long long)h64_final(s_event_chain),
+        (unsigned long long)s_nevents, us);
+    fflush(stdout);
+}
+
+/*****************************************************************************/
+/* EXTERN FUNCTIONS                                                          */
+/*****************************************************************************/
+
+bool G_Det_Init(void)
+{
+    ss_e status;
+    (void)status;
+
+    status = Settings_Create((struct setting){
+        .name = "pf.debug.det_hash",
+        .val = (struct sval) {
+            .type = ST_TYPE_BOOL,
+            .as_bool = false
+        },
+        .prio = 0,
+        .validate = det_hash_validate,
+        .commit = det_hash_commit,
+    });
+    assert(status == SS_OKAY);
+
+    /* In ticks */
+    status = Settings_Create((struct setting){
+        .name = "pf.debug.det_hash_period",
+        .val = (struct sval) {
+            .type = ST_TYPE_INT,
+            .as_int = DEFAULT_PERIOD
+        },
+        .prio = 0,
+        .validate = det_period_validate,
+        .commit = NULL,
+    });
+    assert(status == SS_OKAY);
+
+    /* "from:to", the ticks hashed every tick with a line per entity */
+    status = Settings_Create((struct setting){
+        .name = "pf.debug.det_dump",
+        .val = (struct sval) {
+            .type = ST_TYPE_STRING,
+            .as_string = ""
+        },
+        .prio = 0,
+        .validate = det_dump_validate,
+        .commit = det_dump_commit,
+    });
+    assert(status == SS_OKAY);
+
+    bool ret = true;
+    ret &= G_Det_RegisterModule("core", hash_core);
+    ret &= G_Det_RegisterModule("pos", G_Pos_DetHash);
+    ret &= G_Det_RegisterModule("rot", Entity_DetHash);
+    ret &= G_Det_RegisterModule("move", Move_DetHash);
+    ret &= G_Det_RegisterModule("combat", G_Combat_DetHash);
+    ret &= G_Det_RegisterModule("store", G_StorageSite_DetHash);
+    ret &= G_Det_RegisterModule("rng", G_SimRandDetHash);
+    return ret;
+}
+
+void G_Det_ClearState(void)
+{
+    s_tick = 0;
+    s_frame_end_tick = 0;
+    s_event_chain = H64_SEED;
+    s_nevents = 0;
+}
+
+void G_Det_FrameEnd(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    if(!s_on || s_tick == s_frame_end_tick)
+        return;
+
+    struct sval setting;
+    int period = DEFAULT_PERIOD;
+    if(Settings_Get("pf.debug.det_hash_period", &setting) == SS_OKAY) {
+        period = setting.as_int;
+    }
+
+    bool due = (s_tick / period) != (s_frame_end_tick / period);
+    s_frame_end_tick = s_tick;
+    if(due || dumping()) {
+        checkpoint(dumping());
+    }
+}
+
+bool G_Det_RegisterModule(const char *name, det_module_t hash)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    if(s_nmodules == MAX_DET_MODULES)
+        return false;
+    s_modules[s_nmodules++] = (struct det_module){name, hash};
+    return true;
+}
+
+void G_Det_NoteEvent(int type, uint32_t receiver)
+{
+    if(!s_on || !chained_event(type))
+        return;
+
+    if(type == EVENT_60HZ_TICK) {
+        s_tick++;
+    }
+    s_event_chain = h64_mix(s_event_chain, ((uint64_t)(uint32_t)type << 32) | receiver);
+    s_nevents++;
+
+    if(dumping()) {
+        const char *name = E_EngineEventString(type);
+        printf("[det-ev] %llu %llu %s %u\n", (unsigned long long)s_tick,
+            (unsigned long long)s_nevents, name ? name : "SCRIPT", receiver);
+    }
+}

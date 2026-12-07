@@ -67,8 +67,10 @@
 #include "../lib/public/pf_string.h"
 #include "../lib/public/stalloc.h"
 #include "../lib/public/stalloc.h"
+#include "../lib/public/hash64.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <SDL.h>
 
 #include "../perf/public/mem.h"
@@ -8774,6 +8776,64 @@ bool Move_SaveState(struct SDL_RWops *stream)
     });
 
     return true;
+}
+
+uint64_t Move_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    const struct movestate *ms;
+
+    kh_foreach_val_ptr(s_entity_state_table, uid, ms, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, ms->state);
+        h = h64_mix_f(h, ms->max_speed);
+        h = h64_mix_f(h, ms->base_speed);
+        h = h64_mix_f(h, ms->speed_bonus);
+        h = h64_mix_vec2(h, ms->velocity);
+        h = h64_mix_vec3(h, ms->next_pos);
+        h = h64_mix_vec3(h, ms->prev_pos);
+        h = h64_mix_quat(h, ms->next_rot);
+        h = h64_mix_quat(h, ms->prev_rot);
+        h = h64_mix_f(h, ms->step);
+        h = h64_mix(h, (uint32_t)ms->left);
+        h = h64_mix(h, ms->blocking | (ms->using_surround_field << 1));
+        h = h64_mix_vec2(h, ms->last_stop_pos);
+        h = h64_mix_f(h, ms->last_stop_radius);
+        h = h64_mix(h, ms->surround_target_uid);
+
+        const struct movestate_aux *aux = movestate_aux_get(uid);
+        if(aux) {
+            h = h64_mix(h, aux->wait_prev);
+            h = h64_mix(h, (uint32_t)aux->wait_ticks_left);
+            h = h64_mix(h, (uint32_t)aux->vel_hist_idx);
+            h = h64_mix_quat(h, aux->target_dir);
+            h = h64_mix_quat(h, aux->combat_facing);
+            h = h64_mix(h, aux->flee_prev);
+            h = h64_mix(h, aux->seek_pin_target);
+            h = h64_mix(h, aux->standing_ticks);
+        }
+        sum += h64_final(h);
+
+        if(dump) {
+            printf("%s %u state %d vel %a %a next %a %a %a prev %a %a %a rot %a %a %a %a "
+                "step %a left %d blocking %d stop %a %a %a surround %u %d", dump, uid,
+                (int)ms->state, ms->velocity.x, ms->velocity.z,
+                ms->next_pos.x, ms->next_pos.y, ms->next_pos.z,
+                ms->prev_pos.x, ms->prev_pos.y, ms->prev_pos.z,
+                ms->next_rot.x, ms->next_rot.y, ms->next_rot.z, ms->next_rot.w,
+                ms->step, ms->left, (int)ms->blocking, ms->last_stop_pos.x, ms->last_stop_pos.z,
+                ms->last_stop_radius, ms->surround_target_uid, (int)ms->using_surround_field);
+            if(aux) {
+                printf(" wait %d %d target_dir %a %a facing %a %a pin %u standing %u",
+                    (int)aux->wait_prev, aux->wait_ticks_left, aux->target_dir.y, aux->target_dir.w,
+                    aux->combat_facing.y, aux->combat_facing.w, aux->seek_pin_target,
+                    (unsigned)aux->standing_ticks);
+            }
+            printf("\n");
+        }
+    });
+    return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
 }
 
 bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)

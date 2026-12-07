@@ -65,6 +65,7 @@
 #include "chain.h"
 #include "duty.h"
 #include "snapshot.h"
+#include "det.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
 #include "../anim/public/anim.h"
@@ -75,6 +76,7 @@
 #include "../phys/public/collision.h"
 #include "../lib/public/pf_string.h"
 #include "../lib/public/lockfree.h"
+#include "../lib/public/hash64.h"
 #include "../perf/public/mem.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../entity.h"
@@ -115,6 +117,7 @@
 /* Uids up to this many have their flags, factions and presence kept by uid as well */
 #define MAX_FLAGS_BY_UID    (1u << 24)
 #define MINIMAP_REFRESH_FRAMES (3)
+#define SIM_RNG_SEED        (0x9e3779b9u)
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
 #define MAX(a, b)           ((a) > (b) ? (a) : (b))
@@ -148,6 +151,11 @@ struct cull_result{
 /*****************************************************************************/
 
 static struct gamestate s_gs;
+/* The simulation's random stream, seeded anew with every session and saved.
+ * libc rand() is left to the loading screen, the music and the asset loader,
+ * which draw from it at wall-clock times.
+ */
+static uint32_t         s_sim_rng = SIM_RNG_SEED;
 static float             s_overlay_left, s_overlay_right;
 static int              s_last_ncands;
 static int              s_last_ndraw;
@@ -2474,6 +2482,7 @@ bool G_Init(void)
     E_Timer_Init();
     G_StorageSite_Init();
     G_Population_Init();
+    G_Det_Init();
 
     R_PushCmd((struct rcmd){ R_GL_WaterInit, 0 });
 
@@ -2591,6 +2600,8 @@ void G_ClearState(void)
 
     g_clear_map_state();
     G_Snapshot_Reset();
+    G_Det_ClearState();
+    s_sim_rng = SIM_RNG_SEED;
     M_MinimapClearBorderClr();
 
     g_reset_camera(s_gs.active_cam);
@@ -3008,6 +3019,24 @@ float G_ClockSpeed(void)
     float ret = clock_factor();
     lf_spin_unlock(&s_clock_lock);
     return ret;
+}
+
+uint32_t G_SimRand(void)
+{
+    s_sim_rng ^= s_sim_rng << 13;
+    s_sim_rng ^= s_sim_rng >> 17;
+    s_sim_rng ^= s_sim_rng << 5;
+    return s_sim_rng;
+}
+
+uint64_t G_SimRandDetHash(const char *dump)
+{
+    uint32_t wander = Move_Wander_RngState();
+    if(dump) {
+        printf("%s sim %08x wander %08x\n", dump, s_sim_rng, wander);
+    }
+    uint64_t h = h64_mix(H64_SEED, s_sim_rng);
+    return h64_final(h64_mix(h, wander));
 }
 
 /* Keeps the game clock no faster than the frames tick the movement through:
@@ -4433,6 +4462,7 @@ void G_SwapBuffers(void)
     int sim_idx = s_gs.curr_ws_idx;
     int render_idx = (sim_idx + 1) % 2;
 
+    G_Det_FrameEnd();
     if(s_gs.map) {
         M_AL_ShallowCopyDirty((struct map*)s_gs.prev_tick_map, s_gs.map);
     }
@@ -5009,6 +5039,12 @@ bool G_SaveEntityState(SDL_RWops *stream)
     if(!Move_Wander_SaveState(stream))
         return false;
 
+    struct attr sim_rng = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = (int)s_sim_rng
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &sim_rng, "sim_rng"));
+
     return true;
 }
 
@@ -5132,6 +5168,18 @@ bool G_LoadEntityState(SDL_RWops *stream)
     if(Attr_NextKeyIs(stream, "num_wanderers") && !Move_Wander_LoadState(stream)) {
         fprintf(stderr, "Could not load wander state.\n");
         return false;
+    }
+
+    /* Saves made before the simulation had a random stream of its own end here */
+    if(Attr_NextKeyIs(stream, "sim_rng")) {
+        struct attr attr;
+        if(!Attr_Parse(stream, &attr, true) || attr.type != TYPE_INT) {
+            fprintf(stderr, "Could not load the simulation's random state.\n");
+            return false;
+        }
+        if(attr.val.as_int != 0) {
+            s_sim_rng = (uint32_t)attr.val.as_int;
+        }
     }
 
     return true;

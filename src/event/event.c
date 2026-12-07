@@ -678,6 +678,7 @@ static void e_handle_event(struct event event, bool immediate)
     if((G_GetSimState() != G_RUNNING) && e_is_timer_event(event.type))
         return;
 
+    G_Det_NoteEvent(event.type, event.receiver_id);
     Sched_HandleEvent(event.type, event.arg, event.source, immediate);
 
     bool to_zombie = (event.receiver_id != GLOBAL_ID)
