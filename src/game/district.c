@@ -201,6 +201,10 @@ static bool             *s_preview_prev;
  * player factions they were built for */
 static bool              s_mesh_dirty[MAP_OVERLAY_MESHES];
 static uint16_t          s_mesh_factions[MAP_OVERLAY_MESHES];
+/* The ground owners by faction and the districts' palette slots the meshes
+ * were last marked to be built from */
+static uint8_t          *s_mesh_inputs;
+static size_t            s_mesh_inputs_size;
 /* Hues far enough apart that no two read as shades of one colour, the most
  * distinct first */
 static const float       s_palette[] = {0.0f, 130.0f, 230.0f, 60.0f, 305.0f,
@@ -674,6 +678,35 @@ static bool flood_water(struct field *f, float *reach, const int *clusters, size
     return any;
 }
 
+/* The tiles and heights the meshes are also built from stay as the scene's
+ * navigation was baked, so a recompute that leaves these alike leaves them
+ * alike too */
+static bool mesh_inputs_changed(void)
+{
+    const size_t ncells = s_rows * s_cols;
+    const size_t size = MAX_FACTIONS * (1 + ncells * sizeof(int)) + s_ndistricts * sizeof(struct district);
+    uint8_t *inputs = PF_CALLOC(size, 1);
+    if(!inputs)
+        return true;
+
+    uint8_t *cursor = inputs;
+    for(int fac = 0; fac < MAX_FACTIONS; fac++) {
+        const int *owner = s_fields[fac][LAYER_GROUND].owner;
+        *cursor++ = (owner != NULL);
+        if(owner) {
+            memcpy(cursor, owner, ncells * sizeof(int));
+        }
+        cursor += ncells * sizeof(int);
+    }
+    memcpy(cursor, s_districts, s_ndistricts * sizeof(struct district));
+
+    bool changed = (size != s_mesh_inputs_size) || memcmp(inputs, s_mesh_inputs, size);
+    PF_FREE(s_mesh_inputs);
+    s_mesh_inputs = inputs;
+    s_mesh_inputs_size = size;
+    return changed;
+}
+
 static void recompute(void)
 {
     update_terrain();
@@ -711,9 +744,11 @@ static void recompute(void)
     PF_FREE(reach);
     recolour();
     s_dirty = false;
-    s_mesh_dirty[MESH_DISTRICTS] = true;
-    s_mesh_dirty[MESH_FOCUS] = true;
-    s_mesh_dirty[MESH_BORDERS] = true;
+    if(mesh_inputs_changed()) {
+        s_mesh_dirty[MESH_DISTRICTS] = true;
+        s_mesh_dirty[MESH_FOCUS] = true;
+        s_mesh_dirty[MESH_BORDERS] = true;
+    }
     s_fields_gen++;
 }
 
@@ -1448,11 +1483,14 @@ void G_District_Shutdown(void)
     PF_FREE(s_preview_cells);
     PF_FREE(s_preview_prev);
     PF_FREE(s_lens);
+    PF_FREE(s_mesh_inputs);
     s_passable[LAYER_GROUND] = s_passable[LAYER_WATER] = NULL;
     s_road = NULL;
     s_preview_cells = NULL;
     s_preview_prev = NULL;
     s_lens = NULL;
+    s_mesh_inputs = NULL;
+    s_mesh_inputs_size = 0;
 }
 
 void G_District_Update(void)
