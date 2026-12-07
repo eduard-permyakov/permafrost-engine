@@ -104,6 +104,8 @@
 
 #define ARR_SIZE(a) (sizeof(a)/sizeof(a[0]))
 #define SLOW_HANDLER_US (3000.0)
+/* How many collections of the middle generation pass between full ones */
+#define GC_FULL_EVERY   (100)
 
 struct script_arg{
     const char *path;
@@ -7997,6 +7999,30 @@ static struct result script_task(void *arg)
     };
 }
 
+/* A full collection stalls a frame for tens of milliseconds and finds next to
+ * nothing among a session's long-lived objects, so it is made rare
+ */
+static void gc_collect_rarely(void)
+{
+    PyObject *gc = PyImport_ImportModule("gc");
+    if(!gc) {
+        PyErr_Print();
+        return;
+    }
+    PyObject *thresholds = PyObject_CallMethod(gc, "get_threshold", NULL);
+    PyObject *ret = NULL;
+    int young, middle, old;
+    if(thresholds && PyArg_ParseTuple(thresholds, "iii", &young, &middle, &old)) {
+        ret = PyObject_CallMethod(gc, "set_threshold", "iii", young, middle, GC_FULL_EVERY);
+    }
+    if(!ret) {
+        PyErr_Print();
+    }
+    Py_XDECREF(ret);
+    Py_XDECREF(thresholds);
+    Py_DECREF(gc);
+}
+
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
@@ -8047,6 +8073,7 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
 
     Py_SetPythonHome(script_dir); /* caches passed in pointer */
     Py_InitializeEx(0);
+    gc_collect_rarely();
 
     if(!S_UI_Init(ctx))
         return false;
