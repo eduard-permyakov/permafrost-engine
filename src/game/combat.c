@@ -476,6 +476,12 @@ struct corpse{
     uint32_t    secs_left;
     const char *dir;
     const char *pfobj;
+    /* Once 'secs_left' runs out, the corpse sinks from 'sink_pos' into the
+     * ground from the clock tick 'sink_start'
+     */
+    uint32_t    sink_start;
+    vec3_t      sink_pos;
+    float       sink_height;
 };
 
 /* One live stat modifier. 'secs_left' of 0 means it never expires on its own.
@@ -543,11 +549,13 @@ static bool uids_match(void *arg, struct combat_cmd *cmd);
 static bool any_command(void *arg, struct combat_cmd *cmd);
 static float combat_dmg_mult(int dmg_type, int armour_type);
 static void combat_tick(void *user, void *event);
+static void on_60hz_tick(void *user, void *event);
 static void group_bonuses_remove_ent(uint32_t uid);
 static float target_distance(uint32_t uid, uint32_t target);
 static uint16_t retarget_hold_for_dist(float dist);
 static uint32_t seek_pin_for(const struct combatstate *cs, uint32_t uid, uint32_t enemy);
 static const struct view_ent *view_get(uint32_t uid);
+static int compare_uids(const void *a, const void *b);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -567,6 +575,12 @@ static const char *s_name_for_state[] = {
 };
 
 static khash_t(state)    *s_entity_state_table;
+/* The keys of the state table in the order of their UIDs, which is the order
+ * the units are worked in; a load adds them out of order and leaves the sort
+ * to the first tick.
+ */
+static vec_entity_t       s_combatants;
+static bool               s_combatants_sorted;
 /* Bumped when an entity's base damage or range is set, so that a copy knows to refresh */
 static uint64_t           s_base_dmg_gen;
 /* Units whose attack animation is playing, polled once per frame for the
@@ -630,6 +644,11 @@ static void combatstate_set(uint32_t uid, const struct combatstate *cs)
     assert(ret != -1 && ret != 0);
     kh_value(s_entity_state_table, k) = *cs;
     s_base_dmg_gen++;
+
+    size_t n = vec_size(&s_combatants);
+    if(n > 0 && vec_AT(&s_combatants, n - 1) > uid)
+        s_combatants_sorted = false;
+    vec_entity_push(&s_combatants, uid);
 }
 
 static void combatstate_remove(uint32_t uid)
@@ -637,6 +656,31 @@ static void combatstate_remove(uint32_t uid)
     khiter_t k = kh_get(state, s_entity_state_table, uid);
     assert(k != kh_end(s_entity_state_table));
     kh_del(state, s_entity_state_table, k);
+
+    uint32_t *found = NULL;
+    size_t n = vec_size(&s_combatants);
+    if(s_combatants_sorted) {
+        found = bsearch(&uid, s_combatants.array, n, sizeof(uint32_t), compare_uids);
+    }else{
+        for(size_t i = 0; i < n && !found; i++) {
+            if(vec_AT(&s_combatants, i) == uid)
+                found = &vec_AT(&s_combatants, i);
+        }
+    }
+    assert(found);
+    if(!found)
+        return;
+    memmove(found, found + 1, (s_combatants.array + n - (found + 1)) * sizeof(uint32_t));
+    s_combatants.size--;
+}
+
+static const vec_entity_t *combatants(void)
+{
+    if(!s_combatants_sorted) {
+        qsort(s_combatants.array, vec_size(&s_combatants), sizeof(uint32_t), compare_uids);
+        s_combatants_sorted = true;
+    }
+    return &s_combatants;
 }
 
 static float combat_dmg_mult(int dmg_type, int armour_type)
@@ -1469,56 +1513,45 @@ static bool garrisoned(uint32_t uid)
     return (entity_flags(uid) & ENTITY_FLAG_GARRISONED);
 }
 
-static struct result corpse_disappear_task(void *arg)
-{
-    uint32_t uid = (uintptr_t)arg;
-    vec3_t start_pos = G_Pos_Get(uid);
-    uint32_t flags = G_FlagsGet(uid);
+/* Time the corpse takes to sink out of sight, in milliseconds */
+#define CORPSE_SINK_MS (1000.0f)
 
+static void corpse_sink_start(struct corpse *corpse)
+{
+    uint32_t uid = corpse->uid;
     struct obb obb;
     Entity_CurrentOBB(uid, &obb, true);
-    int height = obb.half_lengths[1] * 2.0f;
 
-    uint32_t newflags = G_FlagsGet(uid);
-    newflags |= ENTITY_FLAG_TRANSLUCENT;
-    G_FlagsSet(uid, newflags);
-
-    const float duration = 1000.0f;
-    uint32_t elapsed = 0;
-    uint32_t start = G_ClockTicks();
-
-    while(elapsed < duration) {
-    
-        Task_AwaitEvent(EVENT_60HZ_TICK, &(int){0});
-        uint32_t curr = G_ClockTicks();
-
-        /* The entity can theoretically be forecefully removed during the 
-         * disappearing animation. Make sure we don't crap out if this happens
-         */
-        if(!G_EntityExists(uid))
-            return NULL_RESULT;
-
-        uint32_t prev_long = elapsed / 250;
-        uint32_t curr_long =  (curr - start) / 250;
-        elapsed = curr - start;
-
-        float pc = (elapsed - (prev_long * 250)) / 250;
-        vec3_t curr_pos = (vec3_t){
-            start_pos.x,
-            start_pos.y - (elapsed / duration) * height,
-            start_pos.z,
-        };
-        G_Pos_Set(uid, curr_pos);
-    }
-
-    G_DeferredRemove(uid);
-    return NULL_RESULT;
+    corpse->sink_start = G_ClockTicks();
+    corpse->sink_pos = G_Pos_Get(uid);
+    corpse->sink_height = (int)(obb.half_lengths[1] * 2.0f);
+    G_FlagsSet(uid, G_FlagsGet(uid) | ENTITY_FLAG_TRANSLUCENT);
 }
 
-static void add_corpse(const char *dir, const char *pfobj, uint32_t duration,
-                        vec3_t pos, vec3_t scale, quat_t rot)
+/* Lowers the corpse for the tick: false once it is gone */
+static bool corpse_sink(const struct corpse *corpse)
 {
-    const uint32_t uid = Entity_NewUID();
+    /* The entity can be removed by force while it sinks */
+    if(!G_EntityExists(corpse->uid))
+        return false;
+
+    uint32_t elapsed = G_ClockTicks() - corpse->sink_start;
+    if(elapsed >= CORPSE_SINK_MS) {
+        G_DeferredRemove(corpse->uid);
+        return false;
+    }
+    vec3_t curr_pos = (vec3_t){
+        corpse->sink_pos.x,
+        corpse->sink_pos.y - (elapsed / CORPSE_SINK_MS) * corpse->sink_height,
+        corpse->sink_pos.z,
+    };
+    G_Pos_Set(corpse->uid, curr_pos);
+    return true;
+}
+
+static void add_corpse(uint32_t uid, const char *dir, const char *pfobj, uint32_t duration,
+                       vec3_t pos, vec3_t scale, quat_t rot)
+{
     uint32_t flags;
     bool loaded = AL_EntityFromPFObj(dir, pfobj, "__corpse__", uid, &flags);
     if(!loaded)
@@ -1549,8 +1582,8 @@ static void on_death_anim_finish(void *user, void *event)
     quat_t rot = Entity_GetRotFrom(gs->transforms, self);
 
     if(cs->corpse_dir && cs->corpse_pfobj) {
-        add_corpse(cs->corpse_dir, cs->corpse_pfobj, DEFAULT_CORPSE_DURATION_SECS,
-            pos, cs->corpse_scale, rot);
+        add_corpse(Entity_NewUID(), cs->corpse_dir, cs->corpse_pfobj,
+            DEFAULT_CORPSE_DURATION_SECS, pos, cs->corpse_scale, rot);
     }
 }
 
@@ -3435,10 +3468,10 @@ static void combat_tick(void *user, void *event)
     combat_prepare_work();
     combat_copy_gamestate();
 
-    uint32_t uid;
-    kh_foreach_key(s_entity_state_table, uid, {
-        combat_push_work((struct combat_work_in){uid});
-    });
+    const vec_entity_t *order = combatants();
+    for(int i = 0; i < vec_size(order); i++) {
+        combat_push_work((struct combat_work_in){vec_AT(order, i)});
+    }
     combat_submit_work();
 
     PERF_POP();
@@ -3448,22 +3481,26 @@ static void on_1hz_tick(void *user, void *event)
 {
     s_mods_ticks_due++;
 
-    size_t ncorpses = vec_size(&s_corpses);
-    for(int i = 0; i < ncorpses; i++) {
+    for(int i = 0; i < vec_size(&s_corpses); i++) {
         struct corpse *curr = &vec_AT(&s_corpses, i);
-        curr->secs_left--;
-        if(curr->secs_left == 0) {
-
-            uint32_t uid = curr->uid;
-            uint32_t tid = Sched_Create(1, corpse_disappear_task, (void*)(uintptr_t)uid, 
-                "corpse_disappear_task", NULL, TASK_MAIN_THREAD_PINNED | TASK_BIG_STACK);
-            Sched_RunSync(tid);
-
-            struct corpse *last = &vec_AT(&s_corpses, ncorpses-1);
-            memmove(curr, last, sizeof(struct corpse));
-            ncorpses--;
-            s_corpses.size--;
+        if(curr->secs_left == 0)
+            continue;
+        if(--curr->secs_left == 0) {
+            corpse_sink_start(curr);
         }
+    }
+}
+
+static void on_60hz_tick(void *user, void *event)
+{
+    for(int i = 0; i < vec_size(&s_corpses);) {
+        struct corpse *curr = &vec_AT(&s_corpses, i);
+        if(curr->secs_left > 0 || corpse_sink(curr)) {
+            i++;
+            continue;
+        }
+        *curr = vec_AT(&s_corpses, vec_size(&s_corpses) - 1);
+        s_corpses.size--;
     }
 }
 
@@ -3766,7 +3803,10 @@ bool G_Combat_Init(const struct map *map)
     }
 
     vec_entity_init(&s_dying_ents);
+    vec_entity_init(&s_combatants);
+    s_combatants_sorted = true;
     E_Global_Register(EVENT_1HZ_TICK, on_1hz_tick, NULL, G_RUNNING);
+    E_Global_Register(EVENT_60HZ_TICK, on_60hz_tick, NULL, G_RUNNING);
     register_callback_for_hz(s_combat_hz);
     E_Global_Register(SDL_MOUSEBUTTONDOWN, on_mousedown, NULL, G_RUNNING);
     E_Global_Register(EVENT_RENDER_3D_POST, on_render_3d, NULL, G_ALL);
@@ -3801,6 +3841,7 @@ void G_Combat_Shutdown(void)
     s_map = NULL;
 
     E_Global_Unregister(EVENT_1HZ_TICK, on_1hz_tick);
+    E_Global_Unregister(EVENT_60HZ_TICK, on_60hz_tick);
     unregister_callback_for_hz(s_combat_hz);
     E_Global_Unregister(SDL_MOUSEBUTTONDOWN, on_mousedown);
     E_Global_Unregister(EVENT_RENDER_3D_POST, on_render_3d);
@@ -3814,6 +3855,7 @@ void G_Combat_Shutdown(void)
 
     combat_destroy_gamestate();
     vec_entity_destroy(&s_dying_ents);
+    vec_entity_destroy(&s_combatants);
     for(int i = 0; i < MAX_FACTIONS; i++) {
         PF_FREE(s_fac_refcnts[i]);
         PF_FREE(s_view.fac_refcnts[i]);
@@ -4993,6 +5035,27 @@ bool G_Combat_SaveState(struct SDL_RWops *stream)
         pf_strlcpy(corpse_pfobj.val.as_string, pfobj, sizeof(corpse_pfobj.val.as_string));
         CHK_TRUE_RET(Attr_Write(stream, &corpse_pfobj, "corpse_pfobj"));
 
+        if(secs_left == 0) {
+            const struct corpse *corpse = &vec_AT(&s_corpses, i);
+            struct attr sink_start = (struct attr){
+                .type = TYPE_INT,
+                .val.as_int = corpse->sink_start
+            };
+            CHK_TRUE_RET(Attr_Write(stream, &sink_start, "corpse_sink_start"));
+
+            struct attr sink_pos = (struct attr){
+                .type = TYPE_VEC3,
+                .val.as_vec3 = corpse->sink_pos
+            };
+            CHK_TRUE_RET(Attr_Write(stream, &sink_pos, "corpse_sink_pos"));
+
+            struct attr sink_height = (struct attr){
+                .type = TYPE_FLOAT,
+                .val.as_float = corpse->sink_height
+            };
+            CHK_TRUE_RET(Attr_Write(stream, &sink_height, "corpse_sink_height"));
+        }
+
         Sched_TryYield();
     }
 
@@ -5339,10 +5402,6 @@ bool G_Combat_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
             CHK_TRUE_RET(attr.type == TYPE_INT);
             cs->seek_pin_uid = attr.val.as_int;
-            /* Movement does not save the pin it was handed */
-            if(cs->seek_pin_uid != NULL_UID) {
-                Move_SetSeekPin(uid, cs->seek_pin_uid);
-            }
         }
         Sched_TryYield();
     }
@@ -5406,8 +5465,38 @@ bool G_Combat_LoadState(struct SDL_RWops *stream)
         CHK_TRUE_RET(attr.type == TYPE_STRING);
         const char *objkey = si_intern(attr.val.as_string, &s_stringpool, s_stridx);
 
+        /* The corpse keeps its UID, which the restored count has passed */
+        if(uid >= Entity_PeekNextUID() || G_EntityExists(uid))
+            uid = Entity_NewUID();
+        struct corpse sink = {0};
+        bool sinking = Attr_NextKeyIs(stream, "corpse_sink_start");
+        if(sinking) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            sink.sink_start = attr.val.as_int;
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_VEC3);
+            sink.sink_pos = attr.val.as_vec3;
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_FLOAT);
+            sink.sink_height = attr.val.as_float;
+        }
         if(dirkey && objkey) {
-            add_corpse(dirkey, objkey, secs_left, corpse_pos, corpse_scale, corpse_rot);
+            add_corpse(uid, dirkey, objkey, secs_left, corpse_pos, corpse_scale, corpse_rot);
+        }
+        size_t ncorpses = vec_size(&s_corpses);
+        if(secs_left == 0 && ncorpses > 0 && vec_AT(&s_corpses, ncorpses - 1).uid == uid) {
+            struct corpse *corpse = &vec_AT(&s_corpses, ncorpses - 1);
+            if(sinking) {
+                corpse->sink_start = sink.sink_start;
+                corpse->sink_pos = sink.sink_pos;
+                corpse->sink_height = sink.sink_height;
+                G_FlagsSet(uid, G_FlagsGet(uid) | ENTITY_FLAG_TRANSLUCENT);
+            }else{
+                corpse_sink_start(corpse);
+            }
         }
         Sched_TryYield();
     }

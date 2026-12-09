@@ -188,6 +188,15 @@ void      N_Shutdown(void);
 void      N_ClearState(void);
 
 /* ------------------------------------------------------------------------
+ * Drops what the navigation keeps that changes paths and is not saved: the
+ * field cache with its stale marks and detours, the rebuilds running past a
+ * tick's join and the invalidations not yet applied. Run from the save flush,
+ * so that the saving session goes on from the state a load starts from.
+ * ------------------------------------------------------------------------
+ */
+void      N_SaveBarrier(void);
+
+/* ------------------------------------------------------------------------
  * Once per frame updates of the private navigation data.
  * ------------------------------------------------------------------------
  */

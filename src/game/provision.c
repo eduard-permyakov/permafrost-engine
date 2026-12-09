@@ -50,6 +50,7 @@
 #include "../entity.h"
 #include "../sched/public/sched.h"
 #include "../lib/public/khash.h"
+#include "../lib/public/hash64.h"
 #include "../lib/public/attr.h"
 #include "../lib/public/pf_string.h"
 #include "../lib/public/string_intern.h"
@@ -57,6 +58,8 @@
 
 #include <assert.h>
 #include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
 
 #include "../perf/public/mem.h"
 
@@ -198,6 +201,7 @@ static void on_arrive_quiver(void *user, void *event);
 static void on_ordered_quiver(void *user, void *event);
 static struct quiver *quiver_get(uint32_t uid);
 static int quiver_max_shots(const struct quiver *q);
+static int compare_uids(const void *a, const void *b);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -212,6 +216,8 @@ static uint32_t       s_tick;
 /* Every good some unit lives on */
 static char           s_upkeep_goods[MAX_UPKEEP_GOODS][GOOD_LEN];
 static int            s_num_upkeep_goods;
+/* The units a tick updates */
+static vec_entity_t   s_due;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -223,6 +229,19 @@ static struct provision *prov_get(uint32_t uid)
     if(k == kh_end(s_table))
         return NULL;
     return &kh_value(s_table, k);
+}
+
+static struct provision *prov_add_empty(uint32_t uid)
+{
+    int status;
+    khiter_t k = kh_put(prov, s_table, uid, &status);
+    if(status == -1)
+        return NULL;
+    struct provision *p = &kh_value(s_table, k);
+    *p = (struct provision){0};
+    p->tier = PROVISION_FED;
+    p->fetching = NULL_UID;
+    return p;
 }
 
 /* Units made together do not all go hungry together */
@@ -1024,26 +1043,53 @@ static void update_quiver(uint32_t uid, struct quiver *q)
     }
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
 static void on_20hz_tick(void *user, void *event)
 {
     s_tick++;
     s_now_ms += TICK_MS;
     int bucket = s_tick % BUCKETS;
 
+    /* Updated in the order of the uids, not of the tables' slots, which a load lays out afresh */
     uint32_t uid;
     struct provision *p;
+    vec_entity_reset(&s_due);
     kh_foreach_val_ptr(s_table, uid, p, {
-        if(uid % BUCKETS != bucket)
-            continue;
-        update(uid, p);
+        if(uid % BUCKETS == bucket) {
+            vec_entity_push(&s_due, uid);
+        }
     });
+    if(vec_size(&s_due) > 1) {
+        qsort(&vec_AT(&s_due, 0), vec_size(&s_due), sizeof(uint32_t), compare_uids);
+    }
+    for(int i = 0; i < vec_size(&s_due); i++) {
+        uid = vec_AT(&s_due, i);
+        if((p = prov_get(uid))) {
+            update(uid, p);
+        }
+    }
 
     struct quiver *q;
+    vec_entity_reset(&s_due);
     kh_foreach_val_ptr(s_quivers, uid, q, {
-        if(uid % BUCKETS != bucket)
-            continue;
-        update_quiver(uid, q);
+        if(uid % BUCKETS == bucket) {
+            vec_entity_push(&s_due, uid);
+        }
     });
+    if(vec_size(&s_due) > 1) {
+        qsort(&vec_AT(&s_due, 0), vec_size(&s_due), sizeof(uint32_t), compare_uids);
+    }
+    for(int i = 0; i < vec_size(&s_due); i++) {
+        uid = vec_AT(&s_due, i);
+        if((q = quiver_get(uid))) {
+            update_quiver(uid, q);
+        }
+    }
 }
 
 /* Whether a unit is on its way to food or waits to look for it again, which a
@@ -1080,6 +1126,7 @@ bool G_Provision_Init(const struct map *map)
     s_tick = 0;
     s_num_upkeep_goods = 0;
     s_map = map;
+    vec_entity_init(&s_due);
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     return true;
 }
@@ -1090,6 +1137,7 @@ void G_Provision_Shutdown(void)
     kh_destroy(prov, s_table);
     kh_destroy(quiver, s_quivers);
     kh_destroy(server, s_servers);
+    vec_entity_destroy(&s_due);
 }
 
 void G_Provision_RemoveEntity(uint32_t uid)
@@ -1268,14 +1316,7 @@ void G_Provision_SetAutomatic(uint32_t uid, bool on)
     struct provision *p = prov_get(uid);
     /* A unit being loaded gets its flag before the rest of its provision */
     if(!p && on) {
-        int status;
-        khiter_t k = kh_put(prov, s_table, uid, &status);
-        if(status == -1)
-            return;
-        p = &kh_value(s_table, k);
-        *p = (struct provision){0};
-        p->tier = PROVISION_FED;
-        p->fetching = NULL_UID;
+        p = prov_add_empty(uid);
     }
     if(p) {
         p->automatic = on;
@@ -1347,6 +1388,10 @@ bool G_Provision_Uses(uint32_t uid, const char *good)
 void G_Provision_SetBillet(uint32_t uid, bool on)
 {
     struct provision *p = prov_get(uid);
+    /* A unit being loaded gets its flag before the rest of its provision */
+    if(!p && on) {
+        p = prov_add_empty(uid);
+    }
     if(p) {
         p->billet = on;
     }
@@ -1765,4 +1810,32 @@ bool G_Provision_LoadState(struct SDL_RWops *stream)
         Sched_TryYield();
     }
     return true;
+}
+
+uint64_t G_Provision_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct provision p;
+    kh_foreach(s_table, uid, p, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED, uid), (uint32_t)p.meals);
+        h = h64_mix(h64_mix(h, p.next_due_ms), (uint32_t)p.tier);
+        h = h64_mix(h64_mix(h, p.tier_since_ms), p.fetching);
+        h = h64_mix(h64_mix(h, (uint32_t)p.trip), p.retry_ms);
+        h = h64_mix(h64_mix(h, (uint32_t)p.tries), (uint32_t)p.away | ((uint32_t)p.no_food << 1)
+            | ((uint32_t)p.go_back << 2) | ((uint32_t)p.billet << 3));
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s prov %u meals %d due %u tier %d fetching %u trip %d\n", dump, uid, p.meals,
+                p.next_due_ms, p.tier, p.fetching, p.trip);
+        }
+    });
+    struct quiver *q;
+    kh_foreach_val_ptr(s_quivers, uid, q, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED + 1, uid), q->fetching);
+        h = h64_mix(h64_mix(h, (uint32_t)q->trip), q->retry_ms);
+        h = h64_mix(h, (uint32_t)q->away | ((uint32_t)q->empty << 1));
+        sum += h64_final(h64_mix(h, (uint32_t)q->tries));
+    });
+    return h64_final(h64_mix(h64_mix(sum, s_tick), s_now_ms));
 }

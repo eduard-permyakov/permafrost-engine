@@ -39,6 +39,8 @@
 #include "resource.h"
 #include "game_private.h"
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include "public/game.h"
 #include "storage_site.h"
 #include "../sched/public/sched.h"
@@ -427,26 +429,54 @@ int G_Resource_GetMaxGatherers(uint32_t uid)
     return rs ? rs->max_gatherers : 0;
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
+/* The nodes added from 'first' on go in the order of their uids, not of the table's slots */
+static void sort_added(vec_entity_t *out, int first)
+{
+    if(vec_size(out) - first > 1) {
+        qsort(&vec_AT(out, first), vec_size(out) - first, sizeof(uint32_t), compare_uids);
+    }
+}
+
 void G_Resource_GetAllLimited(vec_entity_t *out)
 {
     uint32_t uid;
     struct rstate rs;
+    int first = vec_size(out);
     kh_foreach(s_entity_state_table, uid, rs, {
         if(rs.max_gatherers > 0) {
             vec_entity_push(out, uid);
         }
     });
+    sort_added(out, first);
 }
 
 void G_Resource_GetAllNamed(const char *rname, vec_entity_t *out)
 {
     uint32_t uid;
     struct rstate rs;
+    int first = vec_size(out);
     kh_foreach(s_entity_state_table, uid, rs, {
         if(!strcmp(rs.name, rname)) {
             vec_entity_push(out, uid);
         }
     });
+    sort_added(out, first);
+}
+
+void G_Resource_SaveBarrier(void)
+{
+    for(khiter_t k = kh_begin(s_entity_state_table); k != kh_end(s_entity_state_table); k++) {
+        if(!kh_exist(s_entity_state_table, k))
+            continue;
+        struct rstate *rs = &kh_val(s_entity_state_table, k);
+        memset(rs->drop_s, 0, sizeof(rs->drop_s));
+    }
 }
 
 uint32_t G_Resource_Changes(const char *rname)

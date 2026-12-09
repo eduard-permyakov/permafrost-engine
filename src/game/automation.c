@@ -734,6 +734,7 @@ struct feeder_pick{
 };
 
 static void on_order_issued(void *user, void *event);
+static int  compare_uids(const void *a, const void *b);
 static bool waiting_carrier(uint32_t uid, struct automation_state *astate);
 static float option(int faction, enum sched_option opt);
 static bool node_of_good(uint32_t uid, void *arg);
@@ -4192,7 +4193,19 @@ static void counts_rebuild(void)
     vec_entity_reset(&s_cart_listed);
     uint32_t uid;
     struct automation_state *astate;
+
+    /* Listed in the order of the uids, not of the table's slots, which a load lays out afresh */
+    vec_entity_t uids;
+    vec_entity_init(&uids);
     kh_foreach_val_ptr(s_entity_state_table, uid, astate, {
+        vec_entity_push(&uids, uid);
+    });
+    if(vec_size(&uids) > 1) {
+        qsort(&vec_AT(&uids, 0), vec_size(&uids), sizeof(uint32_t), compare_uids);
+    }
+    for(int i = 0; i < vec_size(&uids); i++) {
+        uid = vec_AT(&uids, i);
+        astate = astate_get(uid);
         astate->pooled = false;
         astate->changed = false;
         astate->crew_listed = false;
@@ -4201,7 +4214,8 @@ static void counts_rebuild(void)
         pool_sync(uid, astate);
         crew_list(uid, astate);
         cart_list(uid, astate);
-    });
+    }
+    vec_entity_destroy(&uids);
     s_counts_stale = false;
 }
 
@@ -6756,7 +6770,12 @@ bool G_Automation_Init(void)
     s_judging.active = false;
     s_judging_due = false;
     s_job_pass_sim_tick = UINT64_MAX;
+    s_nlanes = 0;
     s_nlanes_next = 0;
+    s_reach_tick = 0;
+    s_nsite_waits = 0;
+    memset(s_nupkeep, 0, sizeof(s_nupkeep));
+    memset(s_far_tick, 0, sizeof(s_far_tick));
 
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     E_Global_Register(EVENT_60HZ_TICK, on_60hz_tick, NULL, G_RUNNING);
@@ -7069,6 +7088,8 @@ void G_Automation_SetAutomaticTransport(uint32_t uid, bool on)
 
     assert(G_FlagsGet(uid) & ENTITY_FLAG_HARVESTER);
     bool prev = astate->automatic_transport;
+    if(on == prev)
+        return;
 
     if(on && !prev) {
         assert(astate->transport_target == NULL_UID);
@@ -7884,6 +7905,22 @@ bool G_Automation_SavePriorities(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Write(stream, &member, "good_class_member"));
         }
     }
+
+    const vec_district_t *lists[] = {&s_kept_home, &s_carried_out};
+    for(int i = 0; i < ARR_SIZE(lists); i++) {
+        struct attr num = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = vec_size(lists[i])
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &num, "num_carry_out_districts"));
+        for(int j = 0; j < vec_size(lists[i]); j++) {
+            struct attr district = (struct attr){
+                .type = TYPE_INT,
+                .val.as_int = vec_AT(lists[i], j)
+            };
+            CHK_TRUE_RET(Attr_Write(stream, &district, "carry_out_district"));
+        }
+    }
     return true;
 }
 
@@ -8015,6 +8052,19 @@ bool G_Automation_LoadPriorities(struct SDL_RWops *stream)
                 CHK_TRUE_RET(attr.type == TYPE_STRING);
                 pf_strlcpy(cls->members[j], attr.val.as_string, sizeof(cls->members[j]));
             }
+        }
+    }
+
+    /* Saves made before they were kept have them from the policy's next pass */
+    vec_district_t *lists[] = {&s_kept_home, &s_carried_out};
+    for(int i = 0; i < ARR_SIZE(lists) && Attr_NextKeyIs(stream, "num_carry_out_districts"); i++) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        const size_t num = attr.val.as_int;
+        for(int j = 0; j < num; j++) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            CHK_TRUE_RET(vec_district_push(lists[i], attr.val.as_int));
         }
     }
     return true;
@@ -8330,9 +8380,8 @@ uint64_t G_Automation_DetHashMemos(const char *dump)
             printf("%s near %d %u %s tick %u near %d\n", dump, i, m->site, det_name(m->rname), m->tick, m->near);
         }
     }
+    /* The generations it stands on are the process's counters, which a load does not restore */
     h = h64_mix(h, s_reach_tick);
-    h = h64_mix(h, s_reach_pos_gen);
-    h = h64_mix(h, s_reach_clears);
     uint64_t sum = 0;
     if(s_reach_reads) {
         uint64_t key;
@@ -8350,6 +8399,212 @@ uint64_t G_Automation_DetHashMemos(const char *dump)
             s_reach_reads ? (unsigned)kh_size(s_reach_reads) : 0);
     }
     return h64_final(h64_mix(h, sum));
+}
+
+/* The requests' waits, the units whose work ended, where each tick's searches
+ * go on from and when the pools and the carts were last turned to other work
+ */
+static bool save_requests(struct SDL_RWops *stream)
+{
+    struct attr num_pending = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = kh_size(s_pending)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_pending, "num_pending"));
+
+    struct pending pend;
+    uint64_t pkey;
+    (void)pkey;
+    kh_foreach(s_pending, pkey, pend, {
+        struct attr rname = (struct attr){ .type = TYPE_STRING };
+        pf_strlcpy(rname.val.as_string, pend.rname, sizeof(rname.val.as_string));
+        CHK_TRUE_RET(Attr_Write(stream, &rname, "pending_rname"));
+
+        struct attr attrs[] = {
+            {.type = TYPE_INT,  .val.as_int = pend.site},
+            {.type = TYPE_INT,  .val.as_int = pend.since_tick},
+            {.type = TYPE_INT,  .val.as_int = pend.posted_tick},
+            {.type = TYPE_INT,  .val.as_int = pend.met_tick},
+            {.type = TYPE_INT,  .val.as_int = pend.reason},
+            {.type = TYPE_BOOL, .val.as_bool = pend.touched},
+            {.type = TYPE_INT,  .val.as_int = pend.tier},
+        };
+        for(int i = 0; i < ARR_SIZE(attrs); i++) {
+            CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "pending"));
+        }
+    });
+
+    struct attr num_stopping = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = vec_size(&s_stopping)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_stopping, "num_stopping"));
+    for(int i = 0; i < vec_size(&s_stopping); i++) {
+        struct attr uid = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = vec_AT(&s_stopping, i)
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &uid, "stopping"));
+    }
+
+    for(int i = 0; i < JOB_PASS_TICKS; i++) {
+        struct attr cursor = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = s_work_cursor[i]
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &cursor, "work_cursor"));
+    }
+
+    struct attr num_reassigned = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = kh_size(s_reassigned)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_reassigned, "num_reassigned"));
+
+    uint32_t key, tick;
+    kh_foreach(s_reassigned, key, tick, {
+        struct attr pool = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = key
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &pool, "reassigned_pool"));
+        struct attr when = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = tick
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &when, "reassigned_tick"));
+    });
+
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        struct attr far = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = s_far_tick[i]
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &far, "far_tick"));
+    }
+    return true;
+}
+
+static bool load_requests(struct SDL_RWops *stream)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const size_t num_pending = attr.val.as_int;
+
+    kh_clear(pending, s_pending);
+    for(int i = 0; i < num_pending; i++) {
+
+        struct attr rname;
+        CHK_TRUE_RET(Attr_Parse(stream, &rname, true));
+        CHK_TRUE_RET(rname.type == TYPE_STRING);
+
+        struct attr a[7];
+        static const int types[ARR_SIZE(a)] = {TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_BOOL, TYPE_INT};
+        for(int j = 0; j < ARR_SIZE(a); j++) {
+            CHK_TRUE_RET(Attr_Parse(stream, &a[j], true));
+            CHK_TRUE_RET(a[j].type == types[j]);
+        }
+
+        /* Keyed by the name the sites hold, as the live entries are */
+        uint32_t site = a[0].val.as_int;
+        const char *name = G_StorageSite_InternName(rname.val.as_string);
+        if(!name || !G_EntityExists(site))
+            continue;
+
+        int status;
+        khiter_t k = kh_put(pending, s_pending, pending_key(site, name), &status);
+        CHK_TRUE_RET(status != -1);
+        kh_value(s_pending, k) = (struct pending){
+            .site = site,
+            .rname = name,
+            .since_tick = a[1].val.as_int,
+            .posted_tick = a[2].val.as_int,
+            .met_tick = a[3].val.as_int,
+            .reason = a[4].val.as_int,
+            .touched = a[5].val.as_bool,
+            .tier = a[6].val.as_int,
+        };
+        Sched_TryYield();
+    }
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const size_t num_stopping = attr.val.as_int;
+
+    vec_entity_reset(&s_stopping);
+    for(int i = 0; i < num_stopping; i++) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        if(astate_get(attr.val.as_int)) {
+            CHK_TRUE_RET(vec_entity_push(&s_stopping, attr.val.as_int));
+        }
+    }
+
+    for(int i = 0; i < JOB_PASS_TICKS; i++) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        s_work_cursor[i] = attr.val.as_int;
+    }
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const size_t num_reassigned = attr.val.as_int;
+
+    kh_clear(count, s_reassigned);
+    for(int i = 0; i < num_reassigned; i++) {
+        struct attr pool, when;
+        CHK_TRUE_RET(Attr_Parse(stream, &pool, true));
+        CHK_TRUE_RET(pool.type == TYPE_INT);
+        CHK_TRUE_RET(Attr_Parse(stream, &when, true));
+        CHK_TRUE_RET(when.type == TYPE_INT);
+
+        int status;
+        khiter_t k = kh_put(count, s_reassigned, (uint32_t)pool.val.as_int, &status);
+        CHK_TRUE_RET(status != -1);
+        kh_value(s_reassigned, k) = when.val.as_int;
+    }
+
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        s_far_tick[i] = attr.val.as_int;
+    }
+    return true;
+}
+
+void G_Automation_SaveBarrier(void)
+{
+    if(s_judging.active) {
+        judging_run(SIZE_MAX);
+    }
+    /* What a finished pass leaves is read again only after the next one begins */
+    vec_request_reset(&s_judging.requests);
+    s_judging.next = 0;
+    s_judging.slices_left = 0;
+    s_judging_due = false;
+    s_nlanes = 0;
+    s_nlanes_next = 0;
+
+    memset(s_node_memo, 0, sizeof(s_node_memo));
+    memset(s_draw_memo, 0, sizeof(s_draw_memo));
+    memset(s_near_memo, 0, sizeof(s_near_memo));
+    s_nlistings = 0;
+    s_snapshot.valid = false;
+    if(s_reach_reads) {
+        kh_clear(reach, s_reach_reads);
+    }
+    s_reach_tick = 0;
+
+    kh_clear(kind, s_no_work);
+    s_jobs_capped = false;
+    s_nsite_waits = 0;
+    memset(s_nupkeep, 0, sizeof(s_nupkeep));
+}
+
+void G_Automation_Settle(void)
+{
+    counts_rebuild();
 }
 
 bool G_Automation_SaveState(struct SDL_RWops *stream)
@@ -8426,6 +8681,24 @@ bool G_Automation_SaveState(struct SDL_RWops *stream)
             .val.as_bool = astate.mobilized
         };
         CHK_TRUE_RET(Attr_Write(stream, &mobilized, "mobilized"));
+
+        struct attr idle_walk = (struct attr){
+            .type = TYPE_BOOL,
+            .val.as_bool = astate.idle_walk
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &idle_walk, "idle_walk"));
+
+        struct attr idle_dest = (struct attr){
+            .type = TYPE_VEC2,
+            .val.as_vec2 = astate.idle_dest
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &idle_dest, "idle_dest"));
+
+        struct attr far_tick = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = astate.far_tick
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &far_tick, "far_tick"));
         Sched_TryYield();
     });
 
@@ -8451,7 +8724,7 @@ bool G_Automation_SaveState(struct SDL_RWops *stream)
         CHK_TRUE_RET(Attr_Write(stream, &count_attr, "count"));
         Sched_TryYield();
     });
-    return true;
+    return save_requests(stream);
 }
 
 bool G_Automation_LoadState(struct SDL_RWops *stream)
@@ -8462,6 +8735,7 @@ bool G_Automation_LoadState(struct SDL_RWops *stream)
     if(s_reach_reads) {
         kh_clear(reach, s_reach_reads);
     }
+    s_reach_tick = 0;
     struct attr attr;
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
@@ -8538,6 +8812,19 @@ bool G_Automation_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(attr.type == TYPE_BOOL);
             astate->mobilized = attr.val.as_bool;
         }
+        if(Attr_NextKeyIs(stream, "idle_walk")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_BOOL);
+            astate->idle_walk = attr.val.as_bool;
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_VEC2);
+            astate->idle_dest = attr.val.as_vec2;
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            astate->far_tick = attr.val.as_int;
+        }
         Sched_TryYield();
     }
 
@@ -8564,6 +8851,10 @@ bool G_Automation_LoadState(struct SDL_RWops *stream)
         kh_val(s_transport_count, k) = count;
         Sched_TryYield();
     }
-    return true;
+
+    /* Saves made before the requests' waits were kept start them over */
+    if(!Attr_NextKeyIs(stream, "num_pending"))
+        return true;
+    return load_requests(stream);
 }
 

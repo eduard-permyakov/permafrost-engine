@@ -49,6 +49,7 @@
 #include "../lib/public/attr.h"
 #include "../lib/public/pf_string.h"
 #include "../lib/public/vec.h"
+#include "../lib/public/hash64.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
 
@@ -651,6 +652,35 @@ bool A_SkipState(struct SDL_RWops *stream)
         CHK_TRUE_RET(attr.type == TYPE_INT);
     }
     return true;
+}
+
+uint64_t A_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    size_t n = 0;
+
+    for(khiter_t k = kh_begin(s_anim_ctx); k != kh_end(s_anim_ctx); k++) {
+        if(!kh_exist(s_anim_ctx, k))
+            continue;
+        uint32_t uid = kh_key(s_anim_ctx, k);
+        if(G_FlagsGet(uid) & ENTITY_FLAG_MARKER)
+            continue;
+        const struct anim_ctx *ctx = &kh_val(s_anim_ctx, k);
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, (uint32_t)ctx->curr_clip_idx | ((uint64_t)ctx->mode << 32));
+        h = h64_mix(h, (uint32_t)ctx->curr_frame | ((uint64_t)ctx->key_fps << 32));
+        h = h64_mix(h, ctx->start_tick);
+        h = h64_mix(h, ctx->next_tick);
+        sum += h64_final(h);
+        n++;
+
+        if(dump) {
+            printf("%s %u clip %d mode %d frame %d fps %d start %lu next %lu\n", dump, uid,
+                ctx->curr_clip_idx, (int)ctx->mode, ctx->curr_frame, (int)ctx->key_fps,
+                (unsigned long)ctx->start_tick, (unsigned long)ctx->next_tick);
+        }
+    }
+    return h64_final(h64_mix(sum, n));
 }
 
 void A_ClearState(void)

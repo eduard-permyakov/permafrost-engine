@@ -77,6 +77,7 @@ static void *prealloc(void *ptr, size_t size);
 static void  pfree(void *ptr);
 static bool  within_footprint(const struct obb *obb, vec2_t xz, float margin);
 static bool  water_node_under(uint32_t uid, const struct obb *obb);
+static uint32_t site_uid(bool progress);
 
 #undef kmalloc
 #undef kcalloc
@@ -181,6 +182,15 @@ static khash_t(stridx)      *s_stridx;
 static mp_strbuff_t          s_stringpool;
 static struct event_args     s_eventargs;
 static bool                  s_set_rally_on_lclick = false;
+/* The uids a saved site's progress model and markers had, which its replay at
+ * load takes in place of new ones while 'active'
+ */
+static struct{
+    bool                     active;
+    uint32_t                 progress;
+    vec_uid_t                markers;
+    int                      next;
+}s_reuse;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -305,6 +315,20 @@ static float building_height(uint32_t uid, vec2_t pos)
     return M_HeightAtPoint(s_map, pos);
 }
 
+/* A new uid for a site's progress model or a marker, or while a saved site is
+ * replayed, the one it had: UID_NONE where it had none
+ */
+static uint32_t site_uid(bool progress)
+{
+    if(!s_reuse.active)
+        return Entity_NewUID();
+    if(progress)
+        return s_reuse.progress;
+    if(s_reuse.next == vec_size(&s_reuse.markers))
+        return UID_NONE;
+    return vec_AT(&s_reuse.markers, s_reuse.next++);
+}
+
 static void building_mark_border(struct buildstate *bs, struct tile_desc *a, struct tile_desc *b)
 {
     vec3_t map_pos = M_GetPos(s_map);
@@ -335,7 +359,9 @@ static void building_mark_border(struct buildstate *bs, struct tile_desc *a, str
     };
 
     uint32_t flags;
-    uint32_t uid = Entity_NewUID();
+    uint32_t uid = site_uid(false);
+    if(uid == UID_NONE)
+        return;
     bool result = AL_EntityFromPFObj(MARKER_DIR, MARKER_OBJ, 
         "__build_site_marker__", uid, &flags);
     if(!result)
@@ -353,8 +379,10 @@ static void building_mark_border(struct buildstate *bs, struct tile_desc *a, str
 static void building_mark_center(struct buildstate *bs, uint32_t uid)
 {
     vec3_t pos = G_Pos_Get(uid);
-    uint32_t marker_uid = Entity_NewUID();
+    uint32_t marker_uid = site_uid(false);
     uint32_t flags;
+    if(marker_uid == UID_NONE)
+        return;
 
     bool result = AL_EntityFromPFObj(CENTER_MARKER_DIR, CENTER_MARKER_OBJ, 
         "__build_site_marker__", marker_uid, &flags);
@@ -666,6 +694,8 @@ bool G_Building_Init(const struct map *map)
         G_RUNNING | G_PAUSED_FULL | G_PAUSED_UI_RUNNING);
     E_Global_Register(SDL_MOUSEBUTTONDOWN, on_mousedown, NULL, G_RUNNING);
     s_map = map;
+    vec_uid_init(&s_reuse.markers);
+    s_reuse.active = false;
     return true;
 
 fail_eventargs:
@@ -693,6 +723,7 @@ void G_Building_Shutdown(void)
         vec_uid_destroy(&curr.markers);
     });
 
+    vec_uid_destroy(&s_reuse.markers);
     E_Args_Destroy(&s_eventargs);
     si_shutdown(&s_stringpool, s_stridx);
     kh_destroy(state, s_entity_state_table);
@@ -821,8 +852,8 @@ bool G_Building_Found(uint32_t uid, bool blocking)
 
     building_release(bs, uid);
     uint32_t progress_flags;
-    uint32_t progress_uid = Entity_NewUID();
-    bool result = AL_EntityFromPFObj(ent->basedir, ent->filename, ent->name, 
+    uint32_t progress_uid = site_uid(true);
+    bool result = (progress_uid != UID_NONE) && AL_EntityFromPFObj(ent->basedir, ent->filename, ent->name, 
         progress_uid, &progress_flags);
 
     if(result) {
@@ -1577,6 +1608,29 @@ bool G_Building_SaveState(struct SDL_RWops *stream)
         CHK_TRUE_RET(Attr_Write(stream, &ground_texture, "ground_texture"));
 
         CHK_TRUE_RET(AL_SaveOBB(stream, &curr.obb));
+
+        /* A completed site's markers are gone, though their uids stay listed */
+        bool has_markers = (curr.state == BUILDING_STATE_MARKED || curr.state == BUILDING_STATE_FOUNDED
+                         || curr.state == BUILDING_STATE_SUPPLIED);
+        struct attr progress_uid = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = has_markers ? curr.progress_model : UID_NONE
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &progress_uid, "building_progress_uid"));
+
+        struct attr num_markers = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = has_markers ? vec_size(&curr.markers) : 0
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &num_markers, "building_num_markers"));
+
+        for(int i = 0; i < num_markers.val.as_int; i++) {
+            struct attr marker_uid = (struct attr){
+                .type = TYPE_INT,
+                .val.as_int = vec_AT(&curr.markers, i)
+            };
+            CHK_TRUE_RET(Attr_Write(stream, &marker_uid, "building_marker_uid"));
+        }
         Sched_TryYield();
     });
 
@@ -1669,6 +1723,27 @@ bool G_Building_LoadState(struct SDL_RWops *stream)
 
         CHK_TRUE_RET(AL_LoadOBB(stream, &bs->obb));
 
+        /* Saves made before the sites' uids were kept give the replay new ones */
+        s_reuse.active = false;
+        if(Attr_NextKeyIs(stream, "building_progress_uid")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            s_reuse.progress = attr.val.as_int;
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            const int num_markers = attr.val.as_int;
+
+            vec_uid_reset(&s_reuse.markers);
+            for(int j = 0; j < num_markers; j++) {
+                CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+                CHK_TRUE_RET(attr.type == TYPE_INT);
+                CHK_TRUE_RET(vec_uid_push(&s_reuse.markers, attr.val.as_int));
+            }
+            s_reuse.next = 0;
+            s_reuse.active = true;
+        }
+
         switch(state) {
         case BUILDING_STATE_PLACEMENT:
             break;
@@ -1678,6 +1753,10 @@ bool G_Building_LoadState(struct SDL_RWops *stream)
         case BUILDING_STATE_FOUNDED:
             building_mark(uid, false);
             G_Building_Found(uid, blocking);
+            /* One never built on stands where founding put it */
+            if(frac_done != 0.0f) {
+                G_Building_UpdateProgress(uid, frac_done);
+            }
             break;
         case BUILDING_STATE_SUPPLIED:
             building_mark(uid, false);
@@ -1694,6 +1773,7 @@ bool G_Building_LoadState(struct SDL_RWops *stream)
         default:
             return false;
         }
+        s_reuse.active = false;
 
         if(G_FlagsGet(uid) & ENTITY_FLAG_COMBATABLE) {
             G_Combat_SetCurrentHP(uid, hp);

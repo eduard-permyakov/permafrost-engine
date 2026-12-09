@@ -53,12 +53,14 @@
 #include "../sched/public/sched.h"
 #include "../script/public/script.h"
 #include "../lib/public/khash.h"
+#include "../lib/public/hash64.h"
 #include "../lib/public/attr.h"
 #include "../map/public/map.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #include "../perf/public/mem.h"
 
@@ -131,6 +133,7 @@ KHASH_MAP_INIT_INT(holder, struct holder)
 KHASH_MAP_INIT_INT(workshop, struct workshop)
 
 static void release(uint32_t unit, const char *why, bool away);
+static int  compare_uids(const void *a, const void *b);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -437,6 +440,12 @@ static uint32_t ticks_run(void)
     return (uint32_t)(G_SimTick() / 3);
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
 static void on_20hz_tick(void *user, void *event)
 {
     s_tick = ticks_run();
@@ -456,6 +465,10 @@ static void on_20hz_tick(void *user, void *event)
             continue;
         vec_entity_push(&s_due, uid);
     });
+    /* Visited in the order of the uids, not of the table's slots */
+    if(vec_size(&s_due) > 1) {
+        qsort(&vec_AT(&s_due, 0), vec_size(&s_due), sizeof(uint32_t), compare_uids);
+    }
 
     for(int i = 0; i < vec_size(&s_due); i++) {
         uint32_t unit = vec_AT(&s_due, i);
@@ -976,6 +989,14 @@ bool G_Posts_SaveState(struct SDL_RWops *stream)
         for(int i = 0; i < ARR_SIZE(attrs); i++) {
             CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "workshop"));
         }
+        struct attr times[] = {
+            {.type = TYPE_INT, .val.as_int = ws.shunned},
+            {.type = TYPE_INT, .val.as_int = ws.shunned_tick},
+            {.type = TYPE_INT, .val.as_int = ws.open_tick},
+        };
+        for(int i = 0; i < ARR_SIZE(times); i++) {
+            CHK_TRUE_RET(Attr_Write(stream, &times[i], "workshop_times"));
+        }
         Sched_TryYield();
     });
 
@@ -1008,9 +1029,38 @@ bool G_Posts_SaveState(struct SDL_RWops *stream)
             .val.as_bool = h.meal
         };
         CHK_TRUE_RET(Attr_Write(stream, &meal, "holder_meal"));
+        struct attr since = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = h.since_tick
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &since, "holder_since"));
+        struct attr dropping = (struct attr){
+            .type = TYPE_BOOL,
+            .val.as_bool = h.dropping
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &dropping, "holder_dropping"));
         Sched_TryYield();
     });
     return true;
+}
+
+void G_Posts_SaveBarrier(void)
+{
+    s_vacancies_tick = ~((uint32_t)0);
+
+    /* Each workshop lists its holders as a load adds them, in the order the save writes them */
+    uint32_t uid;
+    struct workshop *ws;
+    kh_foreach_val_ptr(s_workshops, uid, ws, {
+        ws->nholders = 0;
+    });
+    struct holder *h;
+    kh_foreach_val_ptr(s_holders, uid, h, {
+        ws = workshop_get(h->workshop);
+        if(ws && ws->nholders < MAX_POSTS) {
+            ws->holders[ws->nholders++] = uid;
+        }
+    });
 }
 
 bool G_Posts_LoadState(struct SDL_RWops *stream)
@@ -1045,6 +1095,18 @@ bool G_Posts_LoadState(struct SDL_RWops *stream)
             if(G_EntityExists(away) && !holder_get(away) && ws->nholders < MAX_POSTS) {
                 CHK_TRUE_RET(add_holder(ws, uid, away, HOLDER_AWAY, false));
             }
+        }
+        /* Saves made before these were kept start them over */
+        if(Attr_NextKeyIs(stream, "workshop_times")) {
+            uint32_t times[3];
+            for(int j = 0; j < ARR_SIZE(times); j++) {
+                CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+                CHK_TRUE_RET(attr.type == TYPE_INT);
+                times[j] = attr.val.as_int;
+            }
+            ws->shunned = times[0];
+            ws->shunned_tick = times[1];
+            ws->open_tick = times[2];
         }
         Sched_TryYield();
     }
@@ -1084,7 +1146,49 @@ bool G_Posts_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(attr.type == TYPE_BOOL);
             h->meal = attr.val.as_bool;
         }
+        if(Attr_NextKeyIs(stream, "holder_since")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            h->since_tick = attr.val.as_int;
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_BOOL);
+            h->dropping = attr.val.as_bool;
+        }
         Sched_TryYield();
     }
     return true;
+}
+
+uint64_t G_Posts_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct workshop ws;
+    kh_foreach(s_workshops, uid, ws, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED, uid), (uint32_t)ws.posts);
+        h = h64_mix(h64_mix(h, (uint32_t)ws.locked), (uint32_t)ws.demand);
+        h = h64_mix(h64_mix(h, ws.shunned), ws.shunned_tick);
+        h = h64_mix(h64_mix(h, ws.open_tick), (uint32_t)ws.nholders);
+        for(int i = 0; i < ws.nholders; i++) {
+            h = h64_mix(h, ws.holders[i]);
+        }
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s workshop %u posts %d locked %d demand %d holders %d open %u\n", dump, uid,
+                ws.posts, ws.locked, (int)ws.demand, ws.nholders, ws.open_tick);
+        }
+    });
+    struct holder hd;
+    kh_foreach(s_holders, uid, hd, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED + 1, uid), hd.workshop);
+        h = h64_mix(h64_mix(h, (uint32_t)hd.state), (uint32_t)hd.approaches);
+        h = h64_mix(h64_mix(h, hd.since_tick), h64_mix_vec2(h, hd.entered_from));
+        h = h64_mix(h, (uint32_t)hd.ordered | ((uint32_t)hd.dropping << 1) | ((uint32_t)hd.meal << 2));
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s holder %u workshop %u state %d since %u\n", dump, uid, hd.workshop,
+                (int)hd.state, hd.since_tick);
+        }
+    });
+    return h64_final(h64_mix(sum, s_tick));
 }

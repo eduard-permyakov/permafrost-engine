@@ -62,6 +62,7 @@
 #include <limits.h>
 #include <math.h>
 #include <assert.h>
+#include <stdlib.h>
 
 #include "../perf/public/mem.h"
 
@@ -123,6 +124,7 @@ static void next_command(uint32_t uid);
 static bool wants_builder(uint32_t building);
 static bool start_build(uint32_t uid, uint32_t building, bool ordered);
 static uint32_t next_tile_site(uint32_t uid, uint32_t done);
+static int compare_uids(const void *a, const void *b);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -131,6 +133,8 @@ static uint32_t next_tile_site(uint32_t uid, uint32_t done);
 static khash_t(state) *s_entity_state_table;
 static struct map     *s_map;
 static bool            s_build_on_lclick = false;
+/* The builders a tick looks at */
+static vec_entity_t    s_due;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -511,12 +515,35 @@ static bool working_field(uint32_t uid, const struct builderstate *bs)
     return (G_FlagsGet(uid) & ENTITY_FLAG_HARVESTER) && G_Harvester_Gathering(uid) != NULL;
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
 static void on_20hz_tick(void *user, void *event)
 {
     uint32_t uid;
     struct builderstate *bs;
 
+    /* In the order of the uids, not of the table's slots, which a load lays out afresh;
+     * only those the tick has work for, which are few
+     */
+    vec_entity_reset(&s_due);
     kh_foreach_val_ptr(s_entity_state_table, uid, bs, {
+        if(bs->state == STATE_MOVING_TO_TARGET || bs->state == STATE_WAIT_SUPPLY
+        || bs->state == STATE_WAIT_FOUND) {
+            vec_entity_push(&s_due, uid);
+        }
+    });
+    if(vec_size(&s_due) > 1) {
+        qsort(&vec_AT(&s_due, 0), vec_size(&s_due), sizeof(uint32_t), compare_uids);
+    }
+
+    for(int i = 0; i < vec_size(&s_due); i++) {
+        uid = vec_AT(&s_due, i);
+        if(!(bs = builderstate_get(uid)))
+            continue;
 
         if(bs->state == STATE_MOVING_TO_TARGET && working_field(uid, bs)) {
             E_Entity_Unregister(EVENT_MOTION_END, uid, on_motion_end);
@@ -602,7 +629,7 @@ static void on_20hz_tick(void *user, void *event)
             }
             next_command(uid);
         }
-    });
+    }
 }
 
 static void approach(uint32_t uid, struct builderstate *bs, uint32_t building)
@@ -621,7 +648,9 @@ static void approach(uint32_t uid, struct builderstate *bs, uint32_t building)
     G_Automation_NoteChange(uid);
     E_Entity_Notify(EVENT_BUILD_TARGET_ACQUIRED, uid, (void*)((uintptr_t)building), ES_ENGINE);
 
+    /* Listening either way, as a loaded session does while it is on its way */
     if(M_NavObjAdjacent(s_map, uid, building)) {
+        E_Entity_Register(EVENT_MOTION_END, uid, on_motion_end, (void*)((uintptr_t)uid), G_RUNNING);
         on_motion_end((void*)((uintptr_t)uid), NULL);
     }else{
         Move_SetSurroundEntity(uid, building);
@@ -760,6 +789,7 @@ bool G_Builder_Init(struct map *map)
 
     s_map = map;
     s_build_on_lclick = false;
+    vec_entity_init(&s_due);
     E_Global_Register(SDL_MOUSEBUTTONDOWN, on_mousedown, NULL, G_RUNNING);
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     return true;
@@ -771,6 +801,7 @@ void G_Builder_Shutdown(void)
     E_Global_Unregister(EVENT_20HZ_TICK, on_20hz_tick);
     E_Global_Unregister(SDL_MOUSEBUTTONDOWN, on_mousedown);
     kh_destroy(state, s_entity_state_table);
+    vec_entity_destroy(&s_due);
 }
 
 bool G_Builder_Build(uint32_t uid, uint32_t building)

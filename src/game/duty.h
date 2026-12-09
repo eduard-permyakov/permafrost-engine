@@ -71,5 +71,7 @@ int  G_Duty_CountAt(uint32_t target, enum duty_kind kind, const char *good);
 
 bool G_Duty_SaveState(struct SDL_RWops *stream);
 bool G_Duty_LoadState(struct SDL_RWops *stream);
+/* Drops the tags no loaded session has */
+void G_Duty_SaveBarrier(void);
 
 #endif

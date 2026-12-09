@@ -219,6 +219,14 @@ bool                   A_LoadState(struct SDL_RWops *stream, uint32_t uid);
 bool                   A_SkipState(struct SDL_RWops *stream);
 
 /* ---------------------------------------------------------------------------
+ * Hashes the animation contexts for the determinism checks
+ * (G_Det_RegisterModule). The move markers are the saving session's alone
+ * and are left out.
+ * ---------------------------------------------------------------------------
+ */
+uint64_t               A_DetHash(const char *dump);
+
+/* ---------------------------------------------------------------------------
  * Initialize/teardown animation subsystem.
  * ---------------------------------------------------------------------------
  */

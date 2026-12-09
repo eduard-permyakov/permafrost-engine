@@ -166,12 +166,20 @@ static void subsession_flush(void)
      * As task execution can generate events and event handling can 
      * unblock tasks, we keep doing it until the entire event chain is 
      * completed.
+     *
+     * What was let go of leaves the simulation, the collector having
+     * found what the scripts let go of, and what a loaded session would
+     * start without is dropped here too, so that a session saved and one
+     * loaded from it go on alike.
      */
     do{
         G_FlushWork();
         E_FlushEventQueue();
         Sched_Flush();
-    }while(G_HasWork() || E_EventsQueued() || Sched_HasBlocked());
+        S_CollectGarbage();
+        G_ApplyPendingRemovals();
+        G_SaveBarrier();
+    }while(G_HasWork() || E_EventsQueued() || Sched_HasBlocked() || G_HasPendingRemovals());
 }
 
 static bool subsession_save(SDL_RWops *stream)
@@ -197,6 +205,8 @@ static bool subsession_save(SDL_RWops *stream)
     if(!S_SaveState(stream))
         goto fail_pop;
     LoadingScreen_PopSimStatus();
+    /* The pickler writes the scripts' attributes back to the engine to test them */
+    G_SaveBarrier();
 
     /* Roll forward the 'next_uid' so there's no collision with already loaded 
      * entities (which preserve their UIDs from the old session) */
@@ -267,7 +277,13 @@ static bool subsession_load(SDL_RWops *stream, char *errstr, size_t errlen)
             "Could not read 'next_uid' attribute from session file");
         goto fail;
     }
-    Entity_SetNextUID(attr.val.as_int);
+    /* Loaded entities keep their saved uids: one given out while the scripts loaded may be one of them */
+    if(Entity_PeekNextUID() != 0) {
+        fprintf(stderr, "[session] %u uids were given out while the scripts' state loaded\n",
+            Entity_PeekNextUID());
+    }
+    const uint32_t next_uid = attr.val.as_int;
+    Entity_SetNextUID(next_uid);
     Sched_TryYield();
 
     LoadingScreen_PushSimStatus("[%d] Loading entity state", depth);
@@ -299,6 +315,11 @@ static bool subsession_load(SDL_RWops *stream, char *errstr, size_t errlen)
      * by the render thread */
     E_ClearPendingEvents();
     Engine_FlushRenderWorkQueue();
+
+    if(Entity_PeekNextUID() != next_uid) {
+        fprintf(stderr, "[session] %u uids were given out while the entities' state loaded\n",
+            Entity_PeekNextUID() - next_uid);
+    }
 
     G_UpdateSimStateChangeTick();
     return true;
@@ -353,8 +374,13 @@ static bool session_load(const char *file, char *errstr, size_t errlen)
 
         if(!subsession_load(stream, errstr, errlen)) {
 
-            bool result = subsession_load(current, errstr, errlen);
-            assert(result);
+            char rollback_err[512];
+            if(!subsession_load(current, rollback_err, sizeof(rollback_err))) {
+                /* Left with no map, nothing is simulated until a session is loaded */
+                fprintf(stderr, "[session] The session from before the load could not be restored: %s\n",
+                    rollback_err);
+                G_SetSimState(G_PAUSED_FULL);
+            }
             goto fail_parse;
         }
 
@@ -575,6 +601,10 @@ static struct result session_task(void* arg)
             if(!S_RunFile(script.as_string, 0, NULL)) {
                 fprintf(stderr, "Could not run the script %s after loading the session\n", script.as_string);
             }
+        }
+        /* The saving session and the loaded one leave the collector alike */
+        if(s_current == SESH_REQ_SAVE || s_current == SESH_REQ_LOAD) {
+            S_CollectGarbage();
         }
         E_Global_Notify(success_event, NULL, ES_ENGINE);
     }else {

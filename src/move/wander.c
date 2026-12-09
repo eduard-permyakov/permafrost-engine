@@ -49,6 +49,12 @@
 
 #include <assert.h>
 #include <math.h>
+#include <stdlib.h>
+
+#include "../perf/public/mem.h"
+
+#undef PF_MALLOC
+#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_MOVE, MEM_SUB_MOVE_WANDER)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -262,6 +268,12 @@ static void update_wanderer(uint32_t uid, struct wanderer *w)
     }
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
 /* The 20 Hz ticks the simulation has run, which a loaded session takes up from the saved one */
 static uint32_t ticks_run(void)
 {
@@ -274,15 +286,26 @@ static void on_20hz_tick(void *user, void *event)
     if(s_tick % CHECK_TICKS)
         return;
 
-    uint32_t uid;
-    struct wanderer *w;
+    /* The draws are handed out in the order of the UIDs, not of the buckets */
+    size_t n = 0, nwanderers = kh_size(s_wanderers);
+    if(nwanderers == 0)
+        return;
+    uint32_t *uids = PF_MALLOC(nwanderers * sizeof(uint32_t));
+    if(!uids)
+        return;
     for(khiter_t k = kh_begin(s_wanderers); k != kh_end(s_wanderers); k++) {
-        if(!kh_exist(s_wanderers, k))
-            continue;
-        uid = kh_key(s_wanderers, k);
-        w = &kh_value(s_wanderers, k);
-        update_wanderer(uid, w);
+        if(kh_exist(s_wanderers, k))
+            uids[n++] = kh_key(s_wanderers, k);
     }
+    qsort(uids, n, sizeof(uint32_t), compare_uids);
+
+    for(size_t i = 0; i < n; i++) {
+        khiter_t k = kh_get(wanderer, s_wanderers, uids[i]);
+        if(k == kh_end(s_wanderers))
+            continue;
+        update_wanderer(uids[i], &kh_value(s_wanderers, k));
+    }
+    PF_FREE(uids);
 }
 
 /*****************************************************************************/

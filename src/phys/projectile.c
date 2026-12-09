@@ -55,6 +55,7 @@
 #include "../lib/public/attr.h"
 #include "../lib/public/pf_string.h"
 #include "../lib/public/string_intern.h"
+#include "../lib/public/hash64.h"
 
 #include <math.h>
 #include <assert.h>
@@ -500,6 +501,249 @@ static void on_render_3d(void *user, void *arg)
     phys_destroy_render_input(&rinput);
 }
 
+static bool phys_proj_save(struct SDL_RWops *stream, const struct projectile *curr)
+{
+    struct attr uid = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = curr->uid,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &uid, "uid"));
+
+    struct attr ent_parent = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = curr->ent_parent,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &ent_parent, "ent_parent"));
+
+    struct attr cookie = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = curr->cookie,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &cookie, "cookie"));
+
+    struct attr dmg_type = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = curr->dmg_type,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &dmg_type, "dmg_type"));
+
+    struct attr flags = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = curr->flags,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &flags, "flags"));
+
+    struct attr faction_id = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = curr->faction_id,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &faction_id, "faction_id"));
+
+    char dir[512] = "", name[512] = "";
+    AL_NameForRenderPrivate(curr->render_private, dir, name);
+
+    struct attr basedir = (struct attr){
+        .type = TYPE_STRING,
+    };
+    pf_strlcpy(basedir.val.as_string, dir, sizeof(basedir.val.as_string));
+    CHK_TRUE_RET(Attr_Write(stream, &basedir, "basedir"));
+
+    struct attr filename = (struct attr){
+        .type = TYPE_STRING,
+    };
+    pf_strlcpy(filename.val.as_string, name, sizeof(filename.val.as_string));
+    CHK_TRUE_RET(Attr_Write(stream, &filename, "filename"));
+
+    struct attr pos = (struct attr){
+        .type = TYPE_VEC3,
+        .val.as_vec3 = curr->pos,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &pos, "pos"));
+
+    struct attr vel = (struct attr){
+        .type = TYPE_VEC3,
+        .val.as_vec3 = curr->vel,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &vel, "vel"));
+
+    struct attr scale = (struct attr){
+        .type = TYPE_VEC3,
+        .val.as_vec3 = curr->scale,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &scale, "scale"));
+    Sched_TryYield();
+
+    /* No need to save the matrix - it is fully derived */
+
+    struct attr sprite_flags = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = curr->sprite_flags,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &sprite_flags, "sprite_flags"));
+
+    CHK_TRUE_RET(Sprite_SaveDesc(&curr->impact_sprite, stream));
+
+    struct attr impact_size = (struct attr){
+        .type = TYPE_VEC2,
+        .val.as_vec2 = curr->impact_size,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &impact_size, "impact_size"));
+
+    CHK_TRUE_RET(Sprite_SaveDesc(&curr->trail_sprite, stream));
+
+    struct attr trail_size = (struct attr){
+        .type = TYPE_VEC2,
+        .val.as_vec2 = curr->trail_size,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &trail_size, "trail_size"));
+
+    struct attr trail_freq = (struct attr){
+        .type = TYPE_FLOAT,
+        .val.as_float = curr->trail_freq,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &trail_freq, "trail_freq"));
+
+    struct attr trail_fps = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = curr->trail_fps,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &trail_fps, "trail_fps"));
+
+    struct attr prev_trail_pos = (struct attr){
+        .type = TYPE_VEC3,
+        .val.as_vec3 = curr->prev_trail_pos,
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &prev_trail_pos, "prev_trail_pos"));
+    return true;
+}
+
+static bool phys_proj_save_list(struct SDL_RWops *stream, const vec_proj_t *list, const char *name)
+{
+    struct attr num_proj = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = vec_size(list)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_proj, name));
+    Sched_TryYield();
+
+    for(int i = 0; i < vec_size(list); i++) {
+        CHK_TRUE_RET(phys_proj_save(stream, &vec_AT(list, i)));
+        Sched_TryYield();
+    }
+    return true;
+}
+
+static bool phys_proj_load(struct SDL_RWops *stream, struct projectile *out)
+{
+    struct attr attr;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    out->uid = attr.val.as_int;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    out->ent_parent = attr.val.as_int;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    out->cookie = attr.val.as_int;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    out->dmg_type = attr.val.as_int;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    out->flags = attr.val.as_int;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    out->faction_id = attr.val.as_int;
+
+    char dir[512], name[512];
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_STRING);
+    pf_strlcpy(dir, attr.val.as_string, ARR_SIZE(dir));
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_STRING);
+    pf_strlcpy(name, attr.val.as_string, ARR_SIZE(name));
+
+    AL_PreloadPFObj(dir, name);
+    out->render_private = AL_RenderPrivateForName(dir, name);
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_VEC3);
+    out->pos = attr.val.as_vec3;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_VEC3);
+    out->vel = attr.val.as_vec3;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_VEC3);
+    out->scale = attr.val.as_vec3;
+
+    /* Derive the most up-to-date model matrix */
+    mat4x4_t trans, scale, rot, tmp;
+    quat_t qrot = phys_velocity_dir(out->vel);
+
+    PFM_Mat4x4_MakeTrans(out->pos.x, out->pos.y, out->pos.z, &trans);
+    PFM_Mat4x4_MakeScale(out->scale.x, out->scale.y, out->scale.z, &scale);
+    PFM_Mat4x4_RotFromQuat(&qrot, &rot);
+
+    PFM_Mat4x4_Mult4x4(&scale, &rot, &tmp);
+    PFM_Mat4x4_Mult4x4(&trans, &tmp, &out->model);
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    out->sprite_flags = attr.val.as_int;
+
+    CHK_TRUE_RET(Sprite_LoadDesc(&out->impact_sprite, stream));
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_VEC2);
+    out->impact_size = attr.val.as_vec2;
+
+    CHK_TRUE_RET(Sprite_LoadDesc(&out->trail_sprite, stream));
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_VEC2);
+    out->trail_size = attr.val.as_vec2;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_FLOAT);
+    out->trail_freq = attr.val.as_float;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    out->trail_fps = attr.val.as_int;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_VEC3);
+    out->prev_trail_pos = attr.val.as_vec3;
+    return true;
+}
+
+static bool phys_proj_load_list(struct SDL_RWops *stream, vec_proj_t *out)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const int num_proj = attr.val.as_int;
+    Sched_TryYield();
+
+    vec_proj_reset(out);
+    for(int i = 0; i < num_proj; i++) {
+        struct projectile proj;
+        CHK_TRUE_RET(phys_proj_load(stream, &proj));
+        vec_proj_push(out, proj);
+        Sched_TryYield();
+    }
+    return true;
+}
+
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
@@ -675,134 +919,11 @@ bool P_Projectile_VelocityForTarget(vec3_t src, vec3_t dst, float init_speed,
 
 bool P_Projectile_SaveState(struct SDL_RWops *stream)
 {
-    phys_proj_finish_work();
-    vec_proj_concat(&s_front, &s_added);
-    vec_proj_reset(&s_added);
-    /* 's_front' now has the most up-to-date projectile state */
-
-    struct attr num_proj = (struct attr){
-        .type = TYPE_INT,
-        .val.as_int = vec_size(&s_front)
-    };
-    CHK_TRUE_RET(Attr_Write(stream, &num_proj, "num_proj"));
-    Sched_TryYield();
-
-    for(int i = 0; i < vec_size(&s_front); i++) {
-   
-        const struct projectile *curr = &vec_AT(&s_front, i);
-
-        struct attr uid = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr->uid,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &uid, "uid"));
-
-        struct attr ent_parent = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr->ent_parent,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &ent_parent, "ent_parent"));
-
-        struct attr cookie = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr->cookie,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &cookie, "cookie"));
-
-        struct attr dmg_type = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr->dmg_type,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &dmg_type, "dmg_type"));
-
-        struct attr flags = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr->flags,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &flags, "flags"));
-
-        struct attr faction_id = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr->faction_id,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &faction_id, "faction_id"));
-
-        char dir[512] = "", name[512] = "";
-        AL_NameForRenderPrivate(curr->render_private, dir, name);
-
-        struct attr basedir = (struct attr){
-            .type = TYPE_STRING,
-        };
-        pf_strlcpy(basedir.val.as_string, dir, sizeof(basedir.val.as_string));
-        CHK_TRUE_RET(Attr_Write(stream, &basedir, "basedir"));
-
-        struct attr filename = (struct attr){
-            .type = TYPE_STRING,
-        };
-        pf_strlcpy(filename.val.as_string, name, sizeof(filename.val.as_string));
-        CHK_TRUE_RET(Attr_Write(stream, &filename, "filename"));
-
-        struct attr pos = (struct attr){
-            .type = TYPE_VEC3,
-            .val.as_vec3 = curr->pos,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &pos, "pos"));
-
-        struct attr vel = (struct attr){
-            .type = TYPE_VEC3,
-            .val.as_vec3 = curr->vel,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &vel, "vel"));
-
-        struct attr scale = (struct attr){
-            .type = TYPE_VEC3,
-            .val.as_vec3 = curr->scale,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &scale, "scale"));
-        Sched_TryYield();
-
-        /* No need to save the matrix - it is fully derived */
-
-        struct attr sprite_flags = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr->sprite_flags,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &sprite_flags, "sprite_flags"));
-
-        CHK_TRUE_RET(Sprite_SaveDesc(&curr->impact_sprite, stream));
-
-        struct attr impact_size = (struct attr){
-            .type = TYPE_VEC2,
-            .val.as_vec2 = curr->impact_size,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &impact_size, "impact_size"));
-
-        CHK_TRUE_RET(Sprite_SaveDesc(&curr->trail_sprite, stream));
-
-        struct attr trail_size = (struct attr){
-            .type = TYPE_VEC2,
-            .val.as_vec2 = curr->trail_size,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &trail_size, "trail_size"));
-
-        struct attr trail_freq = (struct attr){
-            .type = TYPE_FLOAT,
-            .val.as_float = curr->trail_freq,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &trail_freq, "trail_freq"));
-
-        struct attr trail_fps = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = curr->trail_fps,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &trail_fps, "trail_fps"));
-
-        struct attr prev_trail_pos = (struct attr){
-            .type = TYPE_VEC3,
-            .val.as_vec3 = curr->prev_trail_pos,
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &prev_trail_pos, "prev_trail_pos"));
-    }
+    /* The pipeline is saved as it stands, so that the next tick takes it up
+     * in the saving session as in the loaded one
+     */
+    phys_proj_join_work();
+    CHK_TRUE_RET(phys_proj_save_list(stream, &s_front, "num_proj"));
 
     struct attr next_uid = (struct attr){
         .type = TYPE_INT,
@@ -810,120 +931,52 @@ bool P_Projectile_SaveState(struct SDL_RWops *stream)
     };
     CHK_TRUE_RET(Attr_Write(stream, &next_uid, "next_uid"));
 
+    CHK_TRUE_RET(phys_proj_save_list(stream, &s_back, "num_back"));
+    CHK_TRUE_RET(phys_proj_save_list(stream, &s_added, "num_added"));
     return true;
 }
 
 bool P_Projectile_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
-
-    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-    CHK_TRUE_RET(attr.type == TYPE_INT);
-    const int num_proj = attr.val.as_int;
-    Sched_TryYield();
-
-    for(int i = 0; i < num_proj; i++) {
-
-        struct projectile proj;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        proj.uid = attr.val.as_int;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        proj.ent_parent = attr.val.as_int;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        proj.cookie = attr.val.as_int;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        proj.dmg_type = attr.val.as_int;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        proj.flags = attr.val.as_int;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        proj.faction_id = attr.val.as_int;
-
-        char dir[512], name[512];
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_STRING);
-        pf_strlcpy(dir, attr.val.as_string, ARR_SIZE(dir));
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_STRING);
-        pf_strlcpy(name, attr.val.as_string, ARR_SIZE(name));
-
-        AL_PreloadPFObj(dir, name);
-        proj.render_private = AL_RenderPrivateForName(dir, name);
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_VEC3);
-        proj.pos = attr.val.as_vec3;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_VEC3);
-        proj.vel = attr.val.as_vec3;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_VEC3);
-        proj.scale = attr.val.as_vec3;
-
-        /* Derive the most up-to-date model matrix */
-        mat4x4_t trans, scale, rot, tmp;
-        quat_t qrot = phys_velocity_dir(proj.vel);
-
-        PFM_Mat4x4_MakeTrans(proj.pos.x, proj.pos.y, proj.pos.z, &trans);
-        PFM_Mat4x4_MakeScale(proj.scale.x, proj.scale.y, proj.scale.z, &scale);
-        PFM_Mat4x4_RotFromQuat(&qrot, &rot);
-
-        PFM_Mat4x4_Mult4x4(&scale, &rot, &tmp);
-        PFM_Mat4x4_Mult4x4(&trans, &tmp, &proj.model);
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        proj.sprite_flags = attr.val.as_int;
-
-        CHK_TRUE_RET(Sprite_LoadDesc(&proj.impact_sprite, stream));
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_VEC2);
-        proj.impact_size = attr.val.as_vec2;
-
-        CHK_TRUE_RET(Sprite_LoadDesc(&proj.trail_sprite, stream));
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_VEC2);
-        proj.trail_size = attr.val.as_vec2;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_FLOAT);
-        proj.trail_freq = attr.val.as_float;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_INT);
-        proj.trail_fps = attr.val.as_int;
-
-        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
-        CHK_TRUE_RET(attr.type == TYPE_VEC3);
-        proj.prev_trail_pos = attr.val.as_vec3;
-
-        /* Add it to the list of projectiles */
-        vec_proj_push(&s_front, proj);
-        vec_proj_push(&s_back, proj);
-        Sched_TryYield();
-    }
+    CHK_TRUE_RET(phys_proj_load_list(stream, &s_front));
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     s_next_uid = attr.val.as_int;
 
+    /* Older saves hold the front alone */
+    if(!Attr_NextKeyIs(stream, "num_back")) {
+        vec_proj_copy(&s_back, &s_front);
+        return true;
+    }
+    CHK_TRUE_RET(phys_proj_load_list(stream, &s_back));
+    CHK_TRUE_RET(phys_proj_load_list(stream, &s_added));
     return true;
+}
+
+uint64_t P_Projectile_DetHash(const char *dump)
+{
+    /* The back buffer may be in the workers' hands; it is the front moved on */
+    const vec_proj_t *lists[] = {&s_front, &s_added};
+    uint64_t h = h64_mix(H64_SEED, s_next_uid);
+
+    for(int l = 0; l < ARR_SIZE(lists); l++) {
+        h = h64_mix(h, vec_size(lists[l]));
+        for(int i = 0; i < vec_size(lists[l]); i++) {
+            const struct projectile *curr = &vec_AT(lists[l], i);
+            h = h64_mix(h, curr->uid);
+            h = h64_mix(h, curr->ent_parent);
+            h = h64_mix(h, curr->flags);
+            h = h64_mix_vec3(h, curr->pos);
+            h = h64_mix_vec3(h, curr->vel);
+            if(dump) {
+                printf("%s %d %u pos %a %a %a vel %a %a %a\n", dump, l, curr->uid,
+                    curr->pos.x, curr->pos.y, curr->pos.z, curr->vel.x, curr->vel.y, curr->vel.z);
+            }
+        }
+    }
+    return h64_final(h);
 }
 
 void P_Projectile_ClearState(void)

@@ -142,6 +142,11 @@ void            G_Shutdown(void);
 
 bool            G_HasWork(void);
 void            G_FlushWork(void);
+/* Takes out of the simulation what was let go of, as the next tick's start would */
+void            G_ApplyPendingRemovals(void);
+bool            G_HasPendingRemovals(void);
+/* Where a session is saved: completes or drops what a loaded session would start without */
+void            G_SaveBarrier(void);
 void            G_ClearState(void);
 void            G_ClearRenderWork(void);
 
@@ -2028,6 +2033,8 @@ bool        G_Det_On(void);
  * every tick with pf.debug.det_window_log
  */
 bool        G_Det_LogWindows(void);
+/* Whether the event is one of the simulation's, which come at the same ticks in every run */
+bool        G_Det_EventChained(int type);
 
 #endif
 

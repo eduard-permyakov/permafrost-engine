@@ -55,6 +55,7 @@
 #include <assert.h>
 #include <string.h>
 #include <math.h>
+#include <stdlib.h>
 
 #include "../perf/public/mem.h"
 
@@ -157,6 +158,7 @@ static void on_cluster_changed(void *user, void *event);
 static void on_20hz_tick(void *user, void *event);
 static void on_render_3d(void *user, void *event);
 static void preview_flood(void);
+static int  compare_ids(const void *a, const void *b);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -707,6 +709,12 @@ static bool mesh_inputs_changed(void)
     return changed;
 }
 
+static int compare_ids(const void *a, const void *b)
+{
+    int ia = *(const int*)a, ib = *(const int*)b;
+    return (ia > ib) - (ia < ib);
+}
+
 static void recompute(void)
 {
     update_terrain();
@@ -717,6 +725,8 @@ static void recompute(void)
 
     int clusters[MAX_SEED_CLUSTERS];
     size_t nclusters = G_Cluster_GetAllWithPending(MAX_SEED_CLUSTERS, clusters);
+    /* The floods' ties go by the order of the seeds, not of the clusters' table */
+    qsort(clusters, nclusters, sizeof(clusters[0]), compare_ids);
 
     struct field all = {0};
     bool any = flood_ground(&all, reach, clusters, nclusters, false);
@@ -1495,6 +1505,20 @@ void G_District_Shutdown(void)
 
 void G_District_Update(void)
 {
+    if(s_dirty) {
+        recompute();
+    }
+}
+
+void G_District_Settle(void)
+{
+    /* A road laid since the last 20 Hz look is counted here, as a load counts it */
+    size_t nroads = G_Roads_Count();
+    if(nroads != s_nroads) {
+        s_nroads = nroads;
+        s_dirty = true;
+    }
+    s_dirty_ticks = 0;
     if(s_dirty) {
         recompute();
     }

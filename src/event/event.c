@@ -1374,6 +1374,16 @@ void E_DeleteScriptHandlers(void)
     lf_spin_unlock(&s_script_keys_lock);
 }
 
+size_t E_NumScriptHandlers(void)
+{
+    size_t ret = 0;
+    vec_hd_t curr;
+    kh_foreach_value(s_script_handler_table, curr, {
+        ret += vec_size(&curr);
+    });
+    return ret;
+}
+
 size_t E_GetScriptHandlers(size_t max_out, struct script_handler *out)
 {
     size_t ret = 0;

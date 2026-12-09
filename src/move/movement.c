@@ -205,13 +205,15 @@ struct movestate_aux{
     int                vel_hist_idx;
     vec2_t             surround_target_prev;
     vec2_t             surround_nearest_prev;
-    /* Tick from which a unit held up short of its target may look for a
-     * nearer free side again; 0 asks at once. A cooldown, not saved. */
+    /* Simulation tick from which a unit held up short of its target may look
+     * for a nearer free side again; 0 asks at once.
+     */
     unsigned           surround_requery_tick;
     /* Waits it went on from on its way round the target since it was sent */
     int                surround_resumes;
     /* How far from its target the unit took up the surround field, and the
-     * tick before which it keeps off it after the field led it away. Not saved. */
+     * simulation tick before which it keeps off it after the field led it away.
+     */
     float              surround_on_dist;
     unsigned           surround_shun_tick;
     /* Additional state for entities in 'ENTER_ENTITY_RANGE' state 
@@ -536,6 +538,8 @@ struct move_work{
     enum move_work_type       type;
     struct nav_unit_query_ctx unit_query_ctx;
     enum movement_hz          hz;
+    /* The simulation tick the work was submitted on */
+    uint64_t                  sim_tick;
     struct move_work_in      *in;
     struct move_work_out     *out;
     struct cp_ent            *neighb_mem;
@@ -788,6 +792,8 @@ static vec2_t keep_right_vpref(const struct move_work_in *in, const struct moves
                                const struct flock *flock, vec2_t vpref, int *inout_side);
 static void hold_begin(uint32_t uid, const struct movestate *ms, struct movestate_aux *aux);
 static struct result navigation_tick_task(void *arg);
+static unsigned move_ticks_hence(int move_ticks);
+static const vec_entity_t *movers(void);
 
 /* Parameters controlling steering/flocking behaviours */
 #define SEPARATION_FORCE_SCALE          (0.6f)
@@ -1018,6 +1024,17 @@ static khash_t(state)         *s_entity_state_table;
 static khash_t(auxstate)      *s_entity_aux_table;
 /* Keyed by (uid << 1) | soft-ness; holds the incref-time tuple. */
 static khash_t(blockref)      *s_block_refs;
+/* The keys of the state table in the order of their UIDs, which is the order
+ * the units are worked in; a load adds them out of order and leaves the
+ * sort to the first walk.
+ */
+static vec_entity_t            s_movers;
+static bool                    s_movers_sorted;
+/* Scratch: the waiting units looked at by a resume pass, in the order of their
+ * UIDs, a flock's members and the held units with their freed cells at a load
+ */
+static vec_entity_t            s_waking;
+static const struct move_world *(*s_world_source)(void);
 
 /* Store the most recently issued move command location for debug rendering */
 static bool                    s_last_cmd_dest_valid = false;
@@ -1142,6 +1159,47 @@ static struct movestate_aux *movestate_aux_get(uint32_t uid)
     return &kh_value(s_entity_aux_table, k);
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a;
+    uint32_t ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
+static void movers_add(uint32_t uid)
+{
+    size_t n = vec_size(&s_movers);
+    if(n > 0 && vec_AT(&s_movers, n - 1) > uid)
+        s_movers_sorted = false;
+    vec_entity_push(&s_movers, uid);
+}
+
+static void movers_remove(uint32_t uid)
+{
+    size_t n = vec_size(&s_movers);
+    uint32_t *found = s_movers_sorted
+        ? bsearch(&uid, s_movers.array, n, sizeof(uint32_t), compare_uids)
+        : NULL;
+    for(size_t i = 0; !found && i < n; i++) {
+        if(vec_AT(&s_movers, i) == uid)
+            found = &vec_AT(&s_movers, i);
+    }
+    if(!found)
+        return;
+    size_t idx = found - s_movers.array;
+    memmove(found, found + 1, (n - idx - 1) * sizeof(uint32_t));
+    s_movers.size--;
+}
+
+static const vec_entity_t *movers(void)
+{
+    if(!s_movers_sorted) {
+        qsort(s_movers.array, vec_size(&s_movers), sizeof(uint32_t), compare_uids);
+        s_movers_sorted = true;
+    }
+    return &s_movers;
+}
+
 static bool flock_try_remove(struct flock *flock, uint32_t uid)
 {
     khiter_t k;
@@ -1215,6 +1273,30 @@ static void flock_add(struct flock *flock, uint32_t uid)
             }
         }
     }
+}
+
+/* The members put in a new table in the order of their UIDs, as a load puts them */
+static khash_t(entity) *flock_members_sorted(khash_t(entity) *ents)
+{
+    vec_entity_reset(&s_waking);
+    uint32_t uid;
+    kh_foreach_key(ents, uid, {
+        vec_entity_push(&s_waking, uid);
+    });
+    qsort(s_waking.array, vec_size(&s_waking), sizeof(uint32_t), compare_uids);
+
+    khash_t(entity) *ret = kh_init(entity);
+    if(!ret)
+        return NULL;
+    for(int i = 0; i < vec_size(&s_waking); i++) {
+        int status;
+        kh_put(entity, ret, vec_AT(&s_waking, i), &status);
+        if(status == -1) {
+            kh_destroy(entity, ret);
+            return NULL;
+        }
+    }
+    return ret;
 }
 
 static bool flock_contains(const struct flock *flock, uint32_t uid)
@@ -3524,6 +3606,13 @@ static int hz_count(enum movement_hz hz)
     return 0;
 }
 
+/* The simulation tick 'move_ticks' movement ticks after the one the work was submitted on */
+static unsigned move_ticks_hence(int move_ticks)
+{
+    return (unsigned)(s_move_work.sim_tick
+        + (uint64_t)move_ticks * SIM_TICK_HZ / hz_count(s_move_work.hz));
+}
+
 static bool move_gated_by_heading(enum move_state state)
 {
     switch(state) {
@@ -3924,7 +4013,7 @@ static void entity_compute_update(enum movement_hz hz, uint32_t uid, vec2_t new_
         bool target_moved = PFM_Vec2_Len(&delta) > EPSILON;
         bool held_up = PFM_Vec2_Len(&ms->velocity) < EPSILON;
         bool first_pick = aux->surround_requery_tick == 0;
-        bool requery_due = first_pick || s_move_trace_tick >= aux->surround_requery_tick;
+        bool requery_due = first_pick || move_ticks_hence(0) >= aux->surround_requery_tick;
 
         if(target_moved || (held_up && requery_due)) {
 
@@ -3939,8 +4028,8 @@ static void entity_compute_update(enum movement_hz hz, uint32_t uid, vec2_t new_
             }
             vec2_t found = ask->found;
             bool hasdest = ask->hasdest;
-            aux->surround_requery_tick = s_move_trace_tick + SURROUND_REQUERY_TICKS
-                                       + uid % SURROUND_REQUERY_SPREAD;
+            aux->surround_requery_tick = move_ticks_hence(SURROUND_REQUERY_TICKS
+                                                        + uid % SURROUND_REQUERY_SPREAD);
 
             if(hasdest && (target_moved || first_pick
             || surround_switch_ok(layer, new_pos_xz, dest, found)))
@@ -4103,7 +4192,7 @@ static void ent_update_using_surround_field(uint32_t uid, struct movestate *ms)
 
     if(!ms->using_surround_field) {
         if(dx < SURROUND_LOW_WATER_X && dz < SURROUND_LOW_WATER_Z
-        && (!aux || s_move_trace_tick >= aux->surround_shun_tick)) {
+        && (!aux || move_ticks_hence(0) >= aux->surround_shun_tick)) {
             ms->using_surround_field = true;
             if(aux) {
                 aux->surround_on_dist = dist;
@@ -4114,7 +4203,7 @@ static void ent_update_using_surround_field(uint32_t uid, struct movestate *ms)
             ms->using_surround_field = false;
         }else if(aux && dist > aux->surround_on_dist + SURROUND_DETOUR_SLACK) {
             ms->using_surround_field = false;
-            aux->surround_shun_tick = s_move_trace_tick + SURROUND_SHUN_TICKS;
+            aux->surround_shun_tick = move_ticks_hence(SURROUND_SHUN_TICKS);
         }else if(aux) {
             aux->surround_on_dist = MIN(aux->surround_on_dist, dist);
         }
@@ -4604,6 +4693,7 @@ static void do_add_entity(uint32_t uid, vec3_t pos, float selection_radius, int 
     k = kh_put(state, s_entity_state_table, uid, &ret);
     assert(ret != -1 && ret != 0);
     kh_value(s_entity_state_table, k) = new_ms;
+    movers_add(uid);
 
     k = kh_put(auxstate, s_entity_aux_table, uid, &ret);
     assert(ret != -1 && ret != 0);
@@ -4629,6 +4719,7 @@ static void do_remove_entity(uint32_t uid)
     }
 
     kh_del(state, s_entity_state_table, k);
+    movers_remove(uid);
     khiter_t l = kh_get(auxstate, s_entity_aux_table, uid);
     assert(l != kh_end(s_entity_aux_table));
     kh_del(auxstate, s_entity_aux_table, l);
@@ -5076,10 +5167,12 @@ static void do_update_pos(uint32_t uid, vec2_t pos)
     if(!ms->blocking)
         return;
 
-    int faction_id = G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid);
-    uint32_t flags = G_FlagsGetFrom(s_move_work.gamestate.flags, uid);
-    M_NavBlockersDecref(ms->last_stop_pos, ms->last_stop_radius, faction_id, flags, s_map);
-    M_NavBlockersIncref(pos, ms->last_stop_radius, faction_id, flags, s_map);
+    struct block_ref ref = block_ref_take(uid, 0,
+        G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid),
+        G_FlagsGetFrom(s_move_work.gamestate.flags, uid));
+    M_NavBlockersDecref(ms->last_stop_pos, ms->last_stop_radius, ref.faction_id, ref.flags, s_map);
+    M_NavBlockersIncref(pos, ms->last_stop_radius, ref.faction_id, ref.flags, s_map);
+    block_ref_save(uid, 0, ref.faction_id, ref.flags);
     ms->last_stop_pos = pos;
     ms->prev_pos = newpos;
     ms->next_pos = newpos;
@@ -5102,9 +5195,14 @@ static void do_update_faction_id(uint32_t uid, int oldfac, int newfac)
     if(!ms->blocking)
         return;
 
-    uint32_t flags = G_FlagsGetFrom(s_move_work.gamestate.flags, uid);
-    M_NavBlockersDecref(ms->last_stop_pos, ms->last_stop_radius, oldfac, flags, s_map);
-    M_NavBlockersIncref(ms->last_stop_pos, ms->last_stop_radius, newfac, flags, s_map);
+    /* The tiles are given back under the faction they were taken under, which
+     * for a unit just added is not 'oldfac'
+     */
+    struct block_ref ref = block_ref_take(uid, 0, oldfac,
+        G_FlagsGetFrom(s_move_work.gamestate.flags, uid));
+    M_NavBlockersDecref(ms->last_stop_pos, ms->last_stop_radius, ref.faction_id, ref.flags, s_map);
+    M_NavBlockersIncref(ms->last_stop_pos, ms->last_stop_radius, newfac, ref.flags, s_map);
+    block_ref_save(uid, 0, newfac, ref.flags);
 }
 
 static void do_update_selection_radius(uint32_t uid, float sel_radius)
@@ -5125,10 +5223,12 @@ static void do_update_selection_radius(uint32_t uid, float sel_radius)
     if(!ms->blocking)
         return;
 
-    int faction_id = G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid);
-    uint32_t flags = G_FlagsGetFrom(s_move_work.gamestate.flags, uid);
-    M_NavBlockersDecref(ms->last_stop_pos, ms->last_stop_radius, faction_id, flags, s_map);
-    M_NavBlockersIncref(ms->last_stop_pos, sel_radius, faction_id, flags, s_map);
+    struct block_ref ref = block_ref_take(uid, 0,
+        G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid),
+        G_FlagsGetFrom(s_move_work.gamestate.flags, uid));
+    M_NavBlockersDecref(ms->last_stop_pos, ms->last_stop_radius, ref.faction_id, ref.flags, s_map);
+    M_NavBlockersIncref(ms->last_stop_pos, sel_radius, ref.faction_id, ref.flags, s_map);
+    block_ref_save(uid, 0, ref.faction_id, ref.flags);
     ms->last_stop_radius = sel_radius;
 }
 
@@ -6142,6 +6242,7 @@ static void move_prepare_work(enum movement_hz hz)
     s_move_work.small_max_step[1] = 0.0f;
     s_move_work.max_radius = s_max_sel_radius;
     s_move_work.hz = hz;
+    s_move_work.sim_tick = G_SimTick();
     s_move_work.type = (s_use_gpu ? WORK_TYPE_GPU : WORK_TYPE_CPU);
 }
 
@@ -7319,14 +7420,21 @@ static void resume_waiting_units(void)
 {
     ASSERT_IN_MAIN_THREAD();
 
+    vec_entity_reset(&s_waking);
     for(khiter_t k = kh_begin(s_entity_state_table); k != kh_end(s_entity_state_table); k++) {
 
         if(!kh_exist(s_entity_state_table, k))
             continue;
-        uint32_t uid = kh_key(s_entity_state_table, k);
-        struct movestate *ms = &kh_value(s_entity_state_table, k);
-        if(ms->state != STATE_WAITING)
+        if(kh_value(s_entity_state_table, k).state != STATE_WAITING)
             continue;
+        vec_entity_push(&s_waking, kh_key(s_entity_state_table, k));
+    }
+    qsort(s_waking.array, vec_size(&s_waking), sizeof(uint32_t), compare_uids);
+
+    for(int i = 0; i < vec_size(&s_waking); i++) {
+
+        uint32_t uid = vec_AT(&s_waking, i);
+        struct movestate *ms = movestate_get(uid);
         if(!G_EntityExists(uid))
             continue;
 
@@ -7479,7 +7587,7 @@ void Move_TickPrepare(void)
     PERF_POP();
 }
 
-/* The read side of the submit, one slot per unit in table order, gathered in
+/* The read side of the submit, one slot per unit in UID order, gathered in
  * parallel; the side effects follow in the same order on the main thread. */
 struct submit_gather{
     uint32_t                      uid;
@@ -7553,13 +7661,12 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
     s_last_nav_tick_stats.nstate_seek = 0;
     s_last_nav_tick_stats.nstate_waiting = 0;
     s_last_nav_tick_stats.nstate_turning = 0;
-    size_t nunits = 0;
+    const vec_entity_t *units = movers();
+    size_t nunits = vec_size(units);
     struct submit_gather *gather = stalloc(&s_move_work.mem,
-        kh_size(s_entity_state_table) * sizeof(struct submit_gather));
-    for(khiter_t it = kh_begin(s_entity_state_table); it != kh_end(s_entity_state_table); it++) {
-        if(!kh_exist(s_entity_state_table, it))
-            continue;
-        gather[nunits++] = (struct submit_gather){ .uid = kh_key(s_entity_state_table, it) };
+        nunits * sizeof(struct submit_gather));
+    for(size_t i = 0; i < nunits; i++) {
+        gather[i] = (struct submit_gather){ .uid = vec_AT(units, i) };
     }
 
     /* Arrival fields are built on the main thread before the gather reads them. */
@@ -7936,6 +8043,9 @@ bool Move_Init(const struct map *map, const struct move_world *world)
     }
 
     vec_entity_init(&s_own_moves);
+    vec_entity_init(&s_movers);
+    s_movers_sorted = true;
+    vec_entity_init(&s_waking);
     vec_flock_init(&s_flocks);
     vec_step_init(&s_out_steps);
     vec_entity_init(&s_out_stopped);
@@ -7981,6 +8091,8 @@ void Move_Shutdown(void)
     vec_entity_destroy(&s_out_held_still);
     vec_facing_destroy(&s_out_facings);
     vec_entity_destroy(&s_own_moves);
+    vec_entity_destroy(&s_movers);
+    vec_entity_destroy(&s_waking);
     E_Args_Destroy(&s_eventargs);
     queue_cmd_destroy(&s_move_commands);
     stalloc_destroy(&s_move_work.mem);
@@ -7995,6 +8107,33 @@ void Move_Shutdown(void)
 bool Move_HasWork(void)
 {
     return (queue_size(s_move_commands) > 0);
+}
+
+void Move_SetWorldSource(const struct move_world *(*fill)(void))
+{
+    s_world_source = fill;
+}
+
+void Move_SaveBarrier(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    if(!s_map)
+        return;
+
+    /* The world and navigation snapshot are taken afresh, as a load takes them */
+    if(s_world_source) {
+        move_release_gamestate();
+        move_take_world(s_world_source());
+    }
+    for(int i = 0; i < vec_size(&s_flocks); i++) {
+        struct flock *flock = &vec_AT(&s_flocks, i);
+        khash_t(entity) *sorted = flock_members_sorted(flock->ents);
+        if(!sorted)
+            continue;
+        kh_destroy(entity, flock->ents);
+        flock->ents = sorted;
+    }
+    Move_Formation_SaveBarrier();
 }
 
 void Move_FlushWork(void)
@@ -8445,6 +8584,243 @@ void Move_SetUseGPU(bool use)
     s_use_gpu = use;
 }
 
+static bool save_int(struct SDL_RWops *stream, int val, const char *name)
+{
+    struct attr attr = (struct attr){ .type = TYPE_INT, .val.as_int = val };
+    return Attr_Write(stream, &attr, name);
+}
+
+static bool save_float(struct SDL_RWops *stream, float val, const char *name)
+{
+    struct attr attr = (struct attr){ .type = TYPE_FLOAT, .val.as_float = val };
+    return Attr_Write(stream, &attr, name);
+}
+
+static bool save_vec2(struct SDL_RWops *stream, vec2_t val, const char *name)
+{
+    struct attr attr = (struct attr){ .type = TYPE_VEC2, .val.as_vec2 = val };
+    return Attr_Write(stream, &attr, name);
+}
+
+static bool save_bool(struct SDL_RWops *stream, bool val, const char *name)
+{
+    struct attr attr = (struct attr){ .type = TYPE_BOOL, .val.as_bool = val };
+    return Attr_Write(stream, &attr, name);
+}
+
+static bool load_int(struct SDL_RWops *stream, int *out)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    *out = attr.val.as_int;
+    return true;
+}
+
+static bool load_float(struct SDL_RWops *stream, float *out)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_FLOAT);
+    *out = attr.val.as_float;
+    return true;
+}
+
+static bool load_vec2(struct SDL_RWops *stream, vec2_t *out)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_VEC2);
+    *out = attr.val.as_vec2;
+    return true;
+}
+
+static bool load_bool(struct SDL_RWops *stream, bool *out)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_BOOL);
+    *out = attr.val.as_bool;
+    return true;
+}
+
+/* Which of the cells a held unit waits on have had tiles freed since it
+ * stopped: bit 0 the cell it stands in, bit 1 the one ahead. The counts
+ * themselves start afresh with the navigation data of a loaded session.
+ */
+static int hold_freed_bits(uint32_t uid, const struct movestate_aux *aux)
+{
+    enum nav_layer layer = Entity_NavLayerWithRadius(G_FlagsGet(uid), G_GetSelectionRadius(uid));
+    int ret = 0;
+    if(M_NavCellFreedGeneration(s_map, layer, G_Pos_GetXZ(uid)) != aux->hold_gen_here)
+        ret |= 0x1;
+    if(M_NavCellFreedGeneration(s_map, layer, aux->hold_ahead) != aux->hold_gen_ahead)
+        ret |= 0x2;
+    return ret;
+}
+
+static void hold_restamp(uint32_t uid, struct movestate_aux *aux, int freed)
+{
+    enum nav_layer layer = Entity_NavLayerWithRadius(G_FlagsGet(uid), G_GetSelectionRadius(uid));
+    aux->hold_gen_here = M_NavCellFreedGeneration(s_map, layer, G_Pos_GetXZ(uid))
+                       - ((freed & 0x1) ? 1 : 0);
+    aux->hold_gen_ahead = M_NavCellFreedGeneration(s_map, layer, aux->hold_ahead)
+                        - ((freed & 0x2) ? 1 : 0);
+}
+
+static bool save_unit_extra(struct SDL_RWops *stream, uint32_t uid,
+                            const struct movestate *ms, const struct movestate_aux *aux)
+{
+    CHK_TRUE_RET(save_vec2(stream, ms->last_stop_pos, "last_stop_pos"));
+    CHK_TRUE_RET(save_float(stream, ms->last_stop_radius, "last_stop_radius"));
+    CHK_TRUE_RET(save_int(stream, aux->surround_requery_tick, "aux_surround_requery_tick"));
+    CHK_TRUE_RET(save_int(stream, aux->surround_resumes, "aux_surround_resumes"));
+    CHK_TRUE_RET(save_float(stream, aux->surround_on_dist, "aux_surround_on_dist"));
+    CHK_TRUE_RET(save_int(stream, aux->surround_shun_tick, "aux_surround_shun_tick"));
+    CHK_TRUE_RET(save_float(stream, aux->attack_reach, "aux_attack_reach"));
+    CHK_TRUE_RET(save_int(stream, aux->seek_pin_target, "aux_seek_pin_target"));
+    CHK_TRUE_RET(save_bool(stream, aux->seek_pin_held, "aux_seek_pin_held"));
+    CHK_TRUE_RET(save_int(stream, aux->cp_side, "aux_cp_side"));
+    CHK_TRUE_RET(save_int(stream, aux->cp_side_ticks, "aux_cp_side_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->seek_stuck_ticks, "aux_seek_stuck_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->seek_clear_ticks, "aux_seek_clear_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->field_void_ticks, "aux_field_void_ticks"));
+    CHK_TRUE_RET(save_bool(stream, aux->range_latched, "aux_range_latched"));
+    CHK_TRUE_RET(save_int(stream, aux->range_miss_ticks, "aux_range_miss_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->cp_stall_ticks, "aux_cp_stall_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->cp_relax_ticks, "aux_cp_relax_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->los_off_ticks, "aux_los_off_ticks"));
+    CHK_TRUE_RET(save_bool(stream, aux->seek_progressed, "aux_seek_progressed"));
+    CHK_TRUE_RET(save_bool(stream, aux->parked, "aux_parked"));
+    CHK_TRUE_RET(save_vec2(stream, aux->goal_ref, "aux_goal_ref"));
+    CHK_TRUE_RET(save_float(stream, aux->best_goal_dist, "aux_best_goal_dist"));
+    CHK_TRUE_RET(save_int(stream, aux->noapproach_ticks, "aux_noapproach_ticks"));
+    CHK_TRUE_RET(save_vec2(stream, aux->seg_start, "aux_seg_start"));
+    CHK_TRUE_RET(save_vec2(stream, aux->seg_last, "aux_seg_last"));
+    CHK_TRUE_RET(save_float(stream, aux->seg_path, "aux_seg_path"));
+    CHK_TRUE_RET(save_int(stream, aux->seg_ticks, "aux_seg_ticks"));
+    CHK_TRUE_RET(save_bool(stream, aux->way_void, "aux_way_void"));
+    CHK_TRUE_RET(save_bool(stream, aux->way_paced, "aux_way_paced"));
+    CHK_TRUE_RET(save_bool(stream, aux->way_gated, "aux_way_gated"));
+    CHK_TRUE_RET(save_bool(stream, aux->order_paused, "aux_order_paused"));
+    CHK_TRUE_RET(save_int(stream, aux->way_links, "aux_way_links"));
+    for(int i = 0; i < aux->way_links; i++) {
+        CHK_TRUE_RET(save_int(stream, aux->way[i], "aux_way"));
+    }
+    CHK_TRUE_RET(save_vec2(stream, aux->way_dir, "aux_way_dir"));
+    CHK_TRUE_RET(save_bool(stream, aux->hold_way, "aux_hold_way"));
+    CHK_TRUE_RET(save_int(stream, aux->hold_link, "aux_hold_link"));
+    CHK_TRUE_RET(save_vec2(stream, aux->hold_goal, "aux_hold_goal"));
+    CHK_TRUE_RET(save_vec2(stream, aux->hold_ahead, "aux_hold_ahead"));
+    CHK_TRUE_RET(save_int(stream, aux->hold_way ? hold_freed_bits(uid, aux) : 0, "aux_hold_freed"));
+    CHK_TRUE_RET(save_bool(stream, aux->facing_follows, "aux_facing_follows"));
+    CHK_TRUE_RET(save_int(stream, aux->phase_ticks, "aux_phase_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->veto_ticks, "aux_veto_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->wedge_ticks, "aux_wedge_ticks"));
+    CHK_TRUE_RET(save_bool(stream, aux->soft_blocking, "aux_soft_blocking"));
+    CHK_TRUE_RET(save_vec2(stream, aux->soft_block_pos, "aux_soft_block_pos"));
+    CHK_TRUE_RET(save_float(stream, aux->soft_block_radius, "aux_soft_block_radius"));
+    CHK_TRUE_RET(save_bool(stream, aux->motion_stopped, "aux_motion_stopped"));
+    CHK_TRUE_RET(save_int(stream, aux->standing_ticks, "aux_standing_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->band_held_ticks, "aux_band_held_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->band_yield_ticks, "aux_band_yield_ticks"));
+    return true;
+}
+
+/* The stop stamp and the blocks are put back as saved: the unit was added
+ * blocking at the position it was loaded at
+ */
+static bool load_unit_extra(struct SDL_RWops *stream, uint32_t uid,
+                            struct movestate *ms, struct movestate_aux *aux, int *out_freed)
+{
+    int tmp;
+    vec2_t stop_pos;
+    float stop_radius;
+    CHK_TRUE_RET(load_vec2(stream, &stop_pos));
+    CHK_TRUE_RET(load_float(stream, &stop_radius));
+    if(ms->blocking && (stop_pos.x != ms->last_stop_pos.x || stop_pos.z != ms->last_stop_pos.z
+                     || stop_radius != ms->last_stop_radius)) {
+        struct block_ref ref = block_ref_take(uid, 0,
+            G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid),
+            G_FlagsGetFrom(s_move_work.gamestate.flags, uid));
+        M_NavBlockersDecref(ms->last_stop_pos, ms->last_stop_radius, ref.faction_id, ref.flags, s_map);
+        M_NavBlockersIncref(stop_pos, stop_radius, ref.faction_id, ref.flags, s_map);
+        block_ref_save(uid, 0, ref.faction_id, ref.flags);
+    }
+    ms->last_stop_pos = stop_pos;
+    ms->last_stop_radius = stop_radius;
+
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->surround_requery_tick = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->surround_resumes = tmp;
+    CHK_TRUE_RET(load_float(stream, &aux->surround_on_dist));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->surround_shun_tick = tmp;
+    CHK_TRUE_RET(load_float(stream, &aux->attack_reach));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->seek_pin_target = tmp;
+    CHK_TRUE_RET(load_bool(stream, &aux->seek_pin_held));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->cp_side = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->cp_side_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->seek_stuck_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->seek_clear_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->field_void_ticks = tmp;
+    CHK_TRUE_RET(load_bool(stream, &aux->range_latched));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->range_miss_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->cp_stall_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->cp_relax_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->los_off_ticks = tmp;
+    CHK_TRUE_RET(load_bool(stream, &aux->seek_progressed));
+    CHK_TRUE_RET(load_bool(stream, &aux->parked));
+    CHK_TRUE_RET(load_vec2(stream, &aux->goal_ref));
+    CHK_TRUE_RET(load_float(stream, &aux->best_goal_dist));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->noapproach_ticks = tmp;
+    CHK_TRUE_RET(load_vec2(stream, &aux->seg_start));
+    CHK_TRUE_RET(load_vec2(stream, &aux->seg_last));
+    CHK_TRUE_RET(load_float(stream, &aux->seg_path));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->seg_ticks = tmp;
+    CHK_TRUE_RET(load_bool(stream, &aux->way_void));
+    CHK_TRUE_RET(load_bool(stream, &aux->way_paced));
+    CHK_TRUE_RET(load_bool(stream, &aux->way_gated));
+    CHK_TRUE_RET(load_bool(stream, &aux->order_paused));
+    CHK_TRUE_RET(load_int(stream, &tmp));
+    CHK_TRUE_RET(tmp >= 0 && tmp <= MAX_WAY_LINKS);
+    aux->way_links = tmp;
+    for(int i = 0; i < aux->way_links; i++) {
+        CHK_TRUE_RET(load_int(stream, &tmp));
+        aux->way[i] = tmp;
+    }
+    CHK_TRUE_RET(load_vec2(stream, &aux->way_dir));
+    CHK_TRUE_RET(load_bool(stream, &aux->hold_way));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->hold_link = tmp;
+    CHK_TRUE_RET(load_vec2(stream, &aux->hold_goal));
+    CHK_TRUE_RET(load_vec2(stream, &aux->hold_ahead));
+    CHK_TRUE_RET(load_int(stream, out_freed));
+    CHK_TRUE_RET(load_bool(stream, &aux->facing_follows));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->phase_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->veto_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->wedge_ticks = tmp;
+
+    bool soft_blocking;
+    vec2_t soft_pos;
+    float soft_radius;
+    CHK_TRUE_RET(load_bool(stream, &soft_blocking));
+    CHK_TRUE_RET(load_vec2(stream, &soft_pos));
+    CHK_TRUE_RET(load_float(stream, &soft_radius));
+    if(soft_blocking && !aux->soft_blocking) {
+        int faction_id = G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid);
+        uint32_t flags = G_FlagsGetFrom(s_move_work.gamestate.flags, uid);
+        M_NavBlockersIncref(soft_pos, soft_radius, faction_id, flags, s_map);
+        block_ref_save(uid, 1, faction_id, flags);
+    }
+    aux->soft_blocking = soft_blocking;
+    aux->soft_block_pos = soft_pos;
+    aux->soft_block_radius = soft_radius;
+
+    CHK_TRUE_RET(load_bool(stream, &aux->motion_stopped));
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->standing_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->band_held_ticks = tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));   aux->band_yield_ticks = tmp;
+    return true;
+}
+
 bool Move_SaveState(struct SDL_RWops *stream)
 {
     /* save flock info */
@@ -8490,6 +8866,7 @@ bool Move_SaveState(struct SDL_RWops *stream)
         CHK_TRUE_RET(Attr_Write(stream, &flock_dest, "flock_dest"));
 
         CHK_TRUE_RET(Move_Arrival_SaveState(stream, &curr_flock->arrival));
+        CHK_TRUE_RET(save_bool(stream, curr_flock->plan_pending, "flock_plan_pending"));
         Sched_TryYield();
     }
 
@@ -8667,9 +9044,11 @@ bool Move_SaveState(struct SDL_RWops *stream)
         CHK_TRUE_RET(Attr_Write(stream, &flee_prev, "flee_prev"));
 
         CHK_TRUE_RET(Move_Arrival_SaveUnitState(stream, &aux->arrival));
+        CHK_TRUE_RET(save_unit_extra(stream, key, &curr, aux));
         Sched_TryYield();
     });
 
+    CHK_TRUE_RET(save_int(stream, (int)s_rebuild_start, "rebuild_start"));
     return true;
 }
 
@@ -8691,7 +9070,8 @@ uint64_t Move_DetHash(const char *dump)
         h = h64_mix_quat(h, ms->next_rot);
         h = h64_mix_quat(h, ms->prev_rot);
         h = h64_mix_f(h, ms->step);
-        h = h64_mix(h, ms->blocking | (ms->using_surround_field << 1));
+        /* 'using_surround_field' is left out for the reason given below */
+        h = h64_mix(h, ms->blocking);
         h = h64_mix_vec2(h, ms->last_stop_pos);
         h = h64_mix_f(h, ms->last_stop_radius);
         h = h64_mix(h, ms->surround_target_uid);
@@ -8706,6 +9086,18 @@ uint64_t Move_DetHash(const char *dump)
             h = h64_mix(h, aux->flee_prev);
             h = h64_mix(h, aux->seek_pin_target);
             h = h64_mix(h, aux->standing_ticks);
+            h = h64_mix_f(h, aux->attack_reach);
+            /* Left out: 'range_latched' and the surround ticks, which the tick's
+             * task writes while the checkpoints of the ticks it spans are taken;
+             * they reach the simulation only through the next tick's task
+             */
+            h = h64_mix(h, (aux->order_paused << 1) | (aux->hold_way << 2)
+                         | (aux->soft_blocking << 3) | (aux->motion_stopped << 4) | (aux->parked << 5));
+            h = h64_mix(h, aux->hold_link);
+            h = h64_mix_vec2(h, aux->soft_block_pos);
+            h = h64_mix(h, (uint32_t)(int32_t)aux->cp_side | ((uint32_t)aux->cp_side_ticks << 8));
+            h = h64_mix(h, aux->seek_stuck_ticks | ((uint32_t)aux->seek_clear_ticks << 16));
+            h = h64_mix(h, aux->noapproach_ticks | ((uint32_t)aux->phase_ticks << 16));
         }
         sum += h64_final(h);
 
@@ -8725,10 +9117,36 @@ uint64_t Move_DetHash(const char *dump)
                     aux->target_dir.y, aux->target_dir.w,
                     aux->combat_facing.y, aux->combat_facing.w, aux->seek_pin_target,
                     (unsigned)aux->standing_ticks);
+                printf(" reach %a bits %d %d %d %d %d %d hold %d soft %a %a cp %d %d stuck %d %d"
+                    " noapproach %d phase %d surround_ticks %u %u",
+                    aux->attack_reach, (int)aux->range_latched, (int)aux->order_paused,
+                    (int)aux->hold_way, (int)aux->soft_blocking, (int)aux->motion_stopped,
+                    (int)aux->parked, (int)aux->hold_link, aux->soft_block_pos.x,
+                    aux->soft_block_pos.z, (int)aux->cp_side, (int)aux->cp_side_ticks,
+                    (int)aux->seek_stuck_ticks, (int)aux->seek_clear_ticks,
+                    (int)aux->noapproach_ticks, (int)aux->phase_ticks,
+                    aux->surround_requery_tick, aux->surround_shun_tick);
             }
             printf("\n");
         }
     });
+    for(int i = 0; i < vec_size(&s_flocks); i++) {
+        const struct flock *flock = &vec_AT(&s_flocks, i);
+        uint64_t h = h64_mix(H64_SEED, i);
+        h = h64_mix(h, flock->dest_id);
+        h = h64_mix_vec2(h, flock->target_xz);
+        h = h64_mix(h, flock->plan_pending);
+        uint64_t members = 0;
+        kh_foreach_key(flock->ents, uid, {
+            members += h64_final(h64_mix(H64_SEED, uid));
+        });
+        sum += h64_final(h64_mix(h, members));
+        if(dump) {
+            printf("%s flock%d dest %u target %a %a pending %d members %u\n", dump, i,
+                (unsigned)flock->dest_id, flock->target_xz.x, flock->target_xz.z,
+                (int)flock->plan_pending, (unsigned)kh_size(flock->ents));
+        }
+    }
     return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
 }
 
@@ -8760,13 +9178,19 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
         CHK_TRUE_JMP(attr.type == TYPE_INT, fail_flock);
         const int num_flock_ents = attr.val.as_int;
 
+        /* Added in the order of their UIDs, as the saving session's members were
+         * put back in its save barrier
+         */
+        vec_entity_reset(&s_waking);
         for(int j = 0; j < num_flock_ents; j++) {
 
             CHK_TRUE_JMP(Attr_Parse(stream, &attr, true), fail_flock);
             CHK_TRUE_JMP(attr.type == TYPE_INT, fail_flock);
-
-            uint32_t flock_ent_uid = attr.val.as_int;
-            flock_add(&new_flock, flock_ent_uid);
+            vec_entity_push(&s_waking, attr.val.as_int);
+        }
+        qsort(s_waking.array, vec_size(&s_waking), sizeof(uint32_t), compare_uids);
+        for(int j = 0; j < vec_size(&s_waking); j++) {
+            flock_add(&new_flock, vec_AT(&s_waking, j));
         }
 
         CHK_TRUE_JMP(Attr_Parse(stream, &attr, true), fail_flock);
@@ -8778,6 +9202,10 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
         new_flock.dest_id = attr.val.as_int;
 
         CHK_TRUE_JMP(Move_Arrival_LoadState(stream, &new_flock.arrival, s_map), fail_flock);
+
+        if(Attr_NextKeyIs(stream, "flock_plan_pending")) {
+            CHK_TRUE_JMP(load_bool(stream, &new_flock.plan_pending), fail_flock);
+        }
 
         flocks_push(new_flock);
         Sched_TryYield();
@@ -8794,6 +9222,7 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
     const int num_ents = attr.val.as_int;
     Sched_TryYield();
 
+    vec_entity_reset(&s_waking);
     for(int i = 0; i < num_ents; i++) {
 
         uint32_t uid;
@@ -8924,6 +9353,21 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
 
         CHK_TRUE_RET(Move_Arrival_LoadUnitState(stream, &aux->arrival));
 
+        /* The rest of the unit's state, which leaves nothing for the motion
+         * start and the held block below to make up for: they serve saves
+         * made before it was kept
+         */
+        if(Attr_NextKeyIs(stream, "last_stop_pos")) {
+            int freed;
+            CHK_TRUE_RET(load_unit_extra(stream, uid, ms, aux, &freed));
+            if(aux->hold_way) {
+                vec_entity_push(&s_waking, uid);
+                vec_entity_push(&s_waking, freed);
+            }
+            Sched_TryYield();
+            continue;
+        }
+
         /* Re-emit the start for an entity reloaded mid-move so client scripts resume
          * the movement animation. */
         if(!ent_still(ms)) {
@@ -8940,6 +9384,18 @@ bool Move_LoadState(struct SDL_RWops *stream, const struct move_world *world)
         Sched_TryYield();
     }
 
+    /* Held units count the frees from here on, once every unit's tiles are back */
+    for(int i = 0; i + 1 < vec_size(&s_waking); i += 2) {
+        uint32_t uid = vec_AT(&s_waking, i);
+        hold_restamp(uid, movestate_aux_get(uid), (int)vec_AT(&s_waking, i + 1));
+    }
+    vec_entity_reset(&s_waking);
+
+    if(Attr_NextKeyIs(stream, "rebuild_start")) {
+        int start;
+        CHK_TRUE_RET(load_int(stream, &start));
+        s_rebuild_start = start;
+    }
     return true;
 }
 

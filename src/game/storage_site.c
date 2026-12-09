@@ -251,8 +251,9 @@ struct strip{
 KHASH_MAP_INIT_INT64(strip, struct strip)
 
 /* What a pool, or a site in none, made in each of the last seconds: its
- * products and the units it trained, never what was only brought to it. Only
- * the strip reads it, and it is not saved, as it fills again in a minute. */
+ * products and the units it trained, never what was only brought to it. The
+ * strip shows it and the scripts' policies take their rates from it.
+ */
 #define MADE_WINDOW_S       (60)
 
 struct made{
@@ -270,8 +271,7 @@ struct made_record{
 
 KHASH_MAP_INIT_INT64(made, struct made_record)
 
-/* How much of each good was gathered in a district since the session began;
- * not saved, as the scripts only read how it grows */
+/* How much of each good was gathered in a district since the session began */
 struct gathered{
     const char *name;
     int         total;
@@ -387,7 +387,7 @@ static khash_t(state)  *s_entity_state_table;
 /* The pooled state of every cluster of storage sites */
 static khash_t(state)  *s_pools;
 static khash_t(res)    *s_global_resource_tables[MAX_FACTIONS];
-/* Seconds of play, for the draws' smoothing */
+/* Seconds of play, for the draws' smoothing: the simulation's 1 Hz ticks so far */
 static uint32_t         s_now_s;
 static khash_t(res)    *s_global_capacity_tables[MAX_FACTIONS];
 static khash_t(flow)   *s_flows;
@@ -1738,13 +1738,19 @@ static void advance_made(void)
     }
 }
 
+/* The 1 Hz ticks the simulation has run, which a loaded session takes up from the saved one */
+static uint32_t seconds_run(void)
+{
+    return (uint32_t)((G_SimTick() + 59) / 60);
+}
+
 static void on_1hz_tick(void *user, void *event)
 {
     uint32_t key;
     struct ss_state curr;
     (void)curr;
 
-    s_now_s++;
+    s_now_s = seconds_run();
     advance_made();
     s_strip_stamp++;
     kh_foreach(s_entity_state_table, key, curr, {
@@ -2170,6 +2176,14 @@ static bool save_draws(const struct ss_state *ss, SDL_RWops *stream)
         .val.as_float = ss->route_s
     };
     CHK_TRUE_RET(Attr_Write(stream, &route, "route_s"));
+
+    for(int i = 0; i < ss->ndraws; i++) {
+        struct attr set_s = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = ss->draws[i].set_s
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &set_s, "draw_set_s"));
+    }
     return true;
 }
 
@@ -2226,6 +2240,15 @@ static bool load_draws(struct ss_state *ss, SDL_RWops *stream)
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_FLOAT);
     ss->route_s = attr.val.as_float;
+
+    /* Saves made before the draws kept when they were set start their smoothing over */
+    for(int i = 0; i < num && Attr_NextKeyIs(stream, "draw_set_s"); i++) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        if(i < ss->ndraws) {
+            ss->draws[i].set_s = attr.val.as_int;
+        }
+    }
     return true;
 }
 
@@ -2298,6 +2321,7 @@ bool G_StorageSite_Init(void)
     if(!(s_made = kh_init(made)))
         goto fail_made;
     s_made_slot = 0;
+    s_now_s = seconds_run();
 
     if(!(s_gathered = kh_init(gathered)))
         goto fail_gathered;
@@ -2799,6 +2823,11 @@ size_t G_StorageSite_DrawMembers(uint32_t uid, const char *rname, size_t maxout,
 uint32_t G_StorageSite_NowS(void)
 {
     return s_now_s;
+}
+
+const char *G_StorageSite_InternName(const char *name)
+{
+    return si_intern(name, &s_stringpool, s_stridx);
 }
 
 void G_StorageSite_NoteRoute(uint32_t uid, float trip_s)
@@ -3672,6 +3701,183 @@ float G_StorageSite_Rate(uint32_t uid, const char *rname)
     return good_rate(uid, rname);
 }
 
+static bool save_made(SDL_RWops *stream)
+{
+    struct attr slot = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = s_made_slot
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &slot, "made_slot"));
+
+    struct attr num = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = kh_size(s_made)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num, "num_made"));
+
+    uint64_t key;
+    struct made_record *rec;
+    kh_foreach_val_ptr(s_made, key, rec, {
+        struct attr attrs[] = {
+            {.type = TYPE_INT, .val.as_int = (int)(key >> 32)},
+            {.type = TYPE_INT, .val.as_int = (int)(uint32_t)key},
+            {.type = TYPE_INT, .val.as_int = rec->nmade},
+        };
+        for(int i = 0; i < ARR_SIZE(attrs); i++) {
+            CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "made_record"));
+        }
+        for(int i = 0; i < rec->nmade; i++) {
+            const struct made *m = &rec->made[i];
+            struct attr name = (struct attr){ .type = TYPE_STRING };
+            pf_strlcpy(name.val.as_string, m->name, sizeof(name.val.as_string));
+            CHK_TRUE_RET(Attr_Write(stream, &name, "made_name"));
+
+            struct attr icon = (struct attr){ .type = TYPE_STRING, .val.as_string = {"null"} };
+            if(m->icon) {
+                pf_strlcpy(icon.val.as_string, m->icon, sizeof(icon.val.as_string));
+            }
+            CHK_TRUE_RET(Attr_Write(stream, &icon, "made_icon"));
+
+            for(int j = 0; j < MADE_WINDOW_S; j++) {
+                struct attr per_s = (struct attr){
+                    .type = TYPE_INT,
+                    .val.as_int = m->per_s[j]
+                };
+                CHK_TRUE_RET(Attr_Write(stream, &per_s, "made_per_s"));
+            }
+        }
+        Sched_TryYield();
+    });
+    return true;
+}
+
+static bool load_made(SDL_RWops *stream)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    CHK_TRUE_RET(attr.val.as_int >= 0 && attr.val.as_int < MADE_WINDOW_S);
+    s_made_slot = attr.val.as_int;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const int num = attr.val.as_int;
+
+    kh_clear(made, s_made);
+    for(int i = 0; i < num; i++) {
+
+        struct attr a[3];
+        for(int j = 0; j < ARR_SIZE(a); j++) {
+            CHK_TRUE_RET(Attr_Parse(stream, &a[j], true));
+            CHK_TRUE_RET(a[j].type == TYPE_INT);
+        }
+        uint64_t key = ((uint64_t)(uint32_t)a[0].val.as_int << 32) | (uint32_t)a[1].val.as_int;
+        CHK_TRUE_RET(a[2].val.as_int >= 0 && a[2].val.as_int <= ARR_SIZE(((struct made_record*)0)->made));
+
+        int status;
+        khiter_t k = kh_put(made, s_made, key, &status);
+        CHK_TRUE_RET(status != -1);
+        struct made_record *rec = &kh_value(s_made, k);
+        rec->nmade = a[2].val.as_int;
+
+        for(int j = 0; j < rec->nmade; j++) {
+            struct made *m = &rec->made[j];
+            *m = (struct made){0};
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_STRING);
+            m->name = si_intern(attr.val.as_string, &s_stringpool, s_stridx);
+            CHK_TRUE_RET(m->name);
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_STRING);
+            if(strcmp(attr.val.as_string, "null")) {
+                m->icon = si_intern(attr.val.as_string, &s_stringpool, s_stridx);
+            }
+
+            for(int n = 0; n < MADE_WINDOW_S; n++) {
+                CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+                CHK_TRUE_RET(attr.type == TYPE_INT);
+                m->per_s[n] = attr.val.as_int;
+                m->total += m->per_s[n];
+            }
+        }
+        Sched_TryYield();
+    }
+    return true;
+}
+
+static bool save_totals(khash_t(gathered) *table, const char *name, SDL_RWops *stream)
+{
+    struct attr num = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = kh_size(table)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num, name));
+
+    int district;
+    struct gathered_record *rec;
+    kh_foreach_val_ptr(table, district, rec, {
+        struct attr attrs[] = {
+            {.type = TYPE_INT, .val.as_int = district},
+            {.type = TYPE_INT, .val.as_int = rec->ngoods},
+        };
+        for(int i = 0; i < ARR_SIZE(attrs); i++) {
+            CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "totals_district"));
+        }
+        for(int i = 0; i < rec->ngoods; i++) {
+            struct attr good = (struct attr){ .type = TYPE_STRING };
+            pf_strlcpy(good.val.as_string, rec->goods[i].name, sizeof(good.val.as_string));
+            CHK_TRUE_RET(Attr_Write(stream, &good, "totals_good"));
+
+            struct attr total = (struct attr){
+                .type = TYPE_INT,
+                .val.as_int = rec->goods[i].total
+            };
+            CHK_TRUE_RET(Attr_Write(stream, &total, "totals_total"));
+        }
+    });
+    return true;
+}
+
+static bool load_totals(khash_t(gathered) *table, SDL_RWops *stream)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const int num = attr.val.as_int;
+
+    kh_clear(gathered, table);
+    for(int i = 0; i < num; i++) {
+
+        struct attr district, ngoods;
+        CHK_TRUE_RET(Attr_Parse(stream, &district, true));
+        CHK_TRUE_RET(district.type == TYPE_INT);
+        CHK_TRUE_RET(Attr_Parse(stream, &ngoods, true));
+        CHK_TRUE_RET(ngoods.type == TYPE_INT);
+
+        int status;
+        khiter_t k = kh_put(gathered, table, district.val.as_int, &status);
+        CHK_TRUE_RET(status != -1);
+        struct gathered_record *rec = &kh_value(table, k);
+        rec->ngoods = 0;
+
+        for(int j = 0; j < ngoods.val.as_int; j++) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_STRING);
+            const char *name = si_intern(attr.val.as_string, &s_stringpool, s_stridx);
+            CHK_TRUE_RET(name);
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            if(rec->ngoods < ARR_SIZE(rec->goods)) {
+                rec->goods[rec->ngoods++] = (struct gathered){name, attr.val.as_int};
+            }
+        }
+    }
+    return true;
+}
+
 bool G_StorageSite_SaveState(struct SDL_RWops *stream)
 {
     struct attr num_ents = (struct attr){
@@ -3909,6 +4115,10 @@ bool G_StorageSite_SaveState(struct SDL_RWops *stream)
     CHK_TRUE_RET(save_flows(stream));
     Sched_TryYield();
 
+    CHK_TRUE_RET(save_made(stream));
+    CHK_TRUE_RET(save_totals(s_gathered, "num_gathered", stream));
+    CHK_TRUE_RET(save_totals(s_imported, "num_imported", stream));
+    CHK_TRUE_RET(save_totals(s_exported, "num_exported", stream));
     return true;
 }
 
@@ -3923,6 +4133,15 @@ uint64_t G_StorageSite_DetHash(const char *dump)
         sum += hash_amounts(uid, "held", hs->held, dump);
         sum += hash_amounts(uid, "laid_up", hs->laid_up, dump);
     });
+    /* A pooled site's stock is its pool's, keyed apart from the uids */
+    int pool;
+    kh_foreach_val_ptr(s_pools, pool, hs, {
+        uint32_t key = (uint32_t)pool | (1u << 31);
+        sum += hash_amounts(key, "pool_curr", hs->curr, dump);
+        sum += hash_amounts(key, "pool_held", hs->held, dump);
+        sum += hash_amounts(key, "pool_laid_up", hs->laid_up, dump);
+    });
+    sum = h64_mix(sum, kh_size(s_pools));
     return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
 }
 
@@ -4229,6 +4448,14 @@ bool G_StorageSite_LoadState(struct SDL_RWops *stream)
         }
     }
 
+    /* Saves made before what was made and gathered was kept count it afresh */
+    if(Attr_NextKeyIs(stream, "made_slot")) {
+        CHK_TRUE_RET(load_made(stream));
+        CHK_TRUE_RET(load_totals(s_gathered, stream));
+        CHK_TRUE_RET(load_totals(s_imported, stream));
+        CHK_TRUE_RET(load_totals(s_exported, stream));
+    }
+    s_now_s = seconds_run();
     return true;
 }
 

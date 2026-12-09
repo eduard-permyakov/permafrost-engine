@@ -700,6 +700,8 @@ static bool arrival_save_one(struct SDL_RWops *stream, const struct arrival_stat
         CHK_TRUE_RET(save_int(stream, (int)(uint32_t)as->region_keys[i], "as_region_lo"));
         CHK_TRUE_RET(save_int(stream, (int)(uint32_t)(as->region_keys[i] >> 32), "as_region_hi"));
     }
+    CHK_TRUE_RET(save_bool(stream, as->reserved, "as_reserved"));
+    CHK_TRUE_RET(save_float(stream, as->reserve_radius, "as_reserve_radius"));
     return true;
 }
 
@@ -741,6 +743,16 @@ static bool arrival_load_one(struct SDL_RWops *stream, struct arrival_state *as)
         CHK_TRUE_RET(load_int(stream, &hi));
         as->region_keys[i] = ((uint64_t)(uint32_t)hi << 32) | (uint32_t)lo;
     }
+
+    /* The slots are reserved again at the radius they were reserved at, which
+     * the unit radius may have outgrown since
+     */
+    as->reserved = (as->num_slots > 0);
+    as->reserve_radius = as->unit_radius;
+    if(Attr_NextKeyIs(stream, "as_reserved")) {
+        CHK_TRUE_RET(load_bool(stream, &as->reserved));
+        CHK_TRUE_RET(load_float(stream, &as->reserve_radius));
+    }
     return true;
 }
 
@@ -757,14 +769,14 @@ static bool arrival_log_enabled(void)
     return (Settings_Get("pf.debug.log_perf_csv", &setting) == SS_OKAY) && setting.as_bool;
 }
 
-static void arrival_reserve_slots(struct arrival_state *as, const struct map *map)
+static void arrival_reserve_slots(struct arrival_state *as, const struct map *map, float radius)
 {
     for(int i = 0; i < as->num_slots; i++) {
-        M_NavReserveIncref(as->slots[i], as->unit_radius, as->layer, map);
+        M_NavReserveIncref(as->slots[i], radius, as->layer, map);
     }
     as->reserved = true;
     as->reserve_map = map;
-    as->reserve_radius = as->unit_radius;
+    as->reserve_radius = radius;
     if(arrival_log_enabled()) {
         fprintf(stdout, "[arrival-reserve] +,%d,%d,%.2f,%.1f,%.1f,%d\n", (int)as->layer,
             as->num_slots, as->unit_radius, as->centre.x, as->centre.z, (int)as->radius);
@@ -883,7 +895,7 @@ void Move_Arrival_UpdateFlock(struct arrival_state *as, const struct map *map, v
             }
             return;
         }
-        arrival_reserve_slots(as, map);
+        arrival_reserve_slots(as, map, as->unit_radius);
         /* COM of the kept slots + a dest field toward it - the fallback seek target. */
         vec2_t com = (vec2_t){0.0f, 0.0f};
         for(int si = 0; si < as->num_slots; si++) {
@@ -1294,8 +1306,9 @@ bool Move_Arrival_LoadState(struct SDL_RWops *stream, struct arrival_group *grp,
             PF_FREE(as);
             return false;
         }
-        if(as->phase != ARRIVAL_PHASE_INACTIVE && as->num_slots > 0) {
-            arrival_reserve_slots(as, map);
+        if(as->phase != ARRIVAL_PHASE_INACTIVE && as->reserved) {
+            as->reserved = false;
+            arrival_reserve_slots(as, map, as->reserve_radius);
         }
         grp->layers[l] = as;
     }

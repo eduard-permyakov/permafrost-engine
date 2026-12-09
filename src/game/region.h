@@ -51,10 +51,12 @@ void G_Region_RemoveRef(uint32_t uid, vec2_t oldpos);
 void G_Region_AddRef(uint32_t uid, vec2_t newpos);
 void G_Region_MoveRef(uint32_t uid, vec2_t oldpos, vec2_t newpos);
 void G_Region_RemoveEnt(uint32_t uid);
+void G_Region_LoadEnd(void);
 void G_Region_Update(void);
 
 bool G_Region_SaveState(struct SDL_RWops *stream);
 bool G_Region_LoadState(struct SDL_RWops *stream);
+uint64_t G_Region_DetHash(const char *dump);
 
 #endif
 

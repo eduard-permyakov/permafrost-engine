@@ -200,6 +200,7 @@ void        E_LastServiceTimes(uint64_t out_us[E_TIME_NBUCKETS]);
 void        E_Shutdown(void);
 void        E_DeleteScriptHandlers(void);
 size_t      E_GetScriptHandlers(size_t max_out, struct script_handler *out);
+size_t      E_NumScriptHandlers(void);
 void        E_ClearPendingEvents(void);
 /* Gives the script thread its turn at the events waiting for it */
 void        E_ServiceScriptEvents(void);

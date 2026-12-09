@@ -157,6 +157,10 @@ void            S_FrameUpkeep(void);
 void            S_CollectGarbageDue(void);
 /* While the simulation ticks: a collection every so many of its ticks */
 void            S_CollectGarbageOnTick(uint64_t tick);
+/* A full collection, where a session is saved and loaded, so both leave the collector as they found it */
+void            S_CollectGarbage(void);
+/* Hashes the script event handlers and the tasks for the determinism checks */
+uint64_t        S_DetHash(const char *dump);
 /* From C code a script task called: ends the task's slice where it stands */
 void            S_Task_YieldSlice(void);
 /* Bytecode instructions the script tasks' slices ran, from the start: a measure of their work that is the same in every run */

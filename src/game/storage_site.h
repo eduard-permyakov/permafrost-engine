@@ -62,6 +62,8 @@ bool G_StorageSite_Desires(uint32_t uid, const char *rname);
 bool G_StorageSite_SaveState(struct SDL_RWops *stream);
 bool G_StorageSite_LoadState(struct SDL_RWops *stream);
 void G_StorageSite_ClearState(void);
+/* The name as the sites hold it, interned, or NULL */
+const char *G_StorageSite_InternName(const char *name);
 uint64_t G_StorageSite_DetHash(const char *dump);
 /* Hashes what the sites are set to want, keep and draw for the determinism checks */
 uint64_t G_StorageSite_DetHashSettings(const char *dump);

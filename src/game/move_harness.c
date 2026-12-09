@@ -937,6 +937,7 @@ bool G_Move_Init(const struct map *map)
     s_drag_attacking = false;
     s_work_hz = MOVE_HZ_20;
 
+    Move_SetWorldSource(world_fill);
     if(!Move_Init(map, world_fill())) {
         unregister_callback_for_hz(s_move_hz);
         E_Global_Unregister(EVENT_UPDATE_START, on_update);
@@ -990,6 +991,8 @@ void G_Move_FlushWork(void)
 
     Move_FinishTick();
     Move_FlushWork();
+    /* The ticks owed stood for the work the flush dropped */
+    s_move_ticks_owed = 0;
 
     struct move_output out;
     Move_Output(&out);

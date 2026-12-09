@@ -62,6 +62,10 @@ uint64_t G_Automation_DetHashMemos(const char *dump);
 
 bool G_Automation_SaveState(struct SDL_RWops *stream);
 bool G_Automation_LoadState(struct SDL_RWops *stream);
+/* Completes the judging pass under way and forgets what a loaded session starts without */
+void G_Automation_SaveBarrier(void);
+/* Counts the workers' pools and lists the crews and carts afresh, as a load leaves them */
+void G_Automation_Settle(void);
 bool G_Automation_SavePriorities(struct SDL_RWops *stream);
 bool G_Automation_LoadPriorities(struct SDL_RWops *stream);
 /* The node the worker's own search would send it to for the good, or NULL_UID */

@@ -3024,6 +3024,16 @@ void Sched_SetWindowState(struct sched_window_state state)
     s_window_chain = state.window_chain;
 }
 
+uint32_t Sched_Birth(uint32_t tid)
+{
+    return s_tasks[tid - 1].birth;
+}
+
+void Sched_SetBirth(uint32_t tid, uint32_t birth)
+{
+    s_tasks[tid - 1].birth = birth;
+}
+
 uint64_t Sched_DetHashWindows(const char *dump)
 {
     (void)dump;

@@ -225,6 +225,9 @@ struct sched_window_state{
 struct sched_window_state Sched_GetWindowState(void);
 /* For a loaded session, after Sched_ClearState */
 void     Sched_SetWindowState(struct sched_window_state state);
+/* A script task's place among those the simulation made, which a session saves */
+uint32_t Sched_Birth(uint32_t tid);
+void     Sched_SetBirth(uint32_t tid, uint32_t birth);
 void     Sched_Flush(void);
 bool     Sched_HasBlocked(void);
 bool     Sched_IsReady(uint32_t tid);

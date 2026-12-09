@@ -66,6 +66,7 @@
 #include "../phys/public/collision.h"
 #include "../lib/public/SDL_vec_rwops.h"
 #include "../lib/public/pf_string.h"
+#include "../lib/public/hash64.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../lib/public/nk_file_browser.h"
 #include "../perf/public/mem.h"
@@ -8863,6 +8864,75 @@ bool S_ObjectsEqual(script_opaque_t a, script_opaque_t b)
     return (1 == PyObject_RichCompareBool(a, b, Py_EQ));
 }
 
+struct fwd_S_DetHash{
+    const char *dump;
+    uint64_t ret;
+};
+
+static void fwd_S_DetHash_thunk(void *arg)
+{
+    struct fwd_S_DetHash *a = arg;
+    a->ret = S_DetHash(a->dump);
+}
+
+uint64_t S_DetHash(const char *dump)
+{
+    if(ST_OFF_SCRIPT()) {
+        struct fwd_S_DetHash call = {dump};
+        S_Thread_Call(fwd_S_DetHash_thunk, &call);
+        return call.ret;
+    }
+    size_t nhandlers = E_NumScriptHandlers();
+    struct script_handler *handlers = PF_MALLOC(nhandlers * sizeof(struct script_handler) + 1);
+    if(!handlers)
+        return 0;
+    nhandlers = E_GetScriptHandlers(nhandlers, handlers);
+
+    /* Each (event, receiver) runs its handlers in order; the pairs themselves in none */
+    uint64_t sum = 0;
+    uint64_t h = H64_SEED;
+    for(size_t i = 0; i < nhandlers; i++) {
+        const struct script_handler *sh = &handlers[i];
+        if(i == 0 || sh->event != handlers[i-1].event || sh->id != handlers[i-1].id) {
+            sum += h64_final(h);
+            h = h64_mix(h64_mix(H64_SEED, (uint32_t)sh->event), sh->id);
+        }
+        PyObject *fn = (PyObject*)sh->handler;
+        const char *name = PyFunction_Check(fn) ? PyString_AS_STRING(((PyFunctionObject*)fn)->func_name)
+                                                : Py_TYPE(fn)->tp_name;
+        h = h64_mix_str(h64_mix(h, (uint32_t)sh->simmask), name);
+        h = h64_mix_str(h, Py_TYPE((PyObject*)sh->arg)->tp_name);
+        if(dump) {
+            printf("%s handler %d %u %s\n", dump, (int)sh->event, sh->id, name);
+        }
+    }
+    sum += h64_final(h);
+    PF_FREE(handlers);
+    if(dump) {
+        printf("%s handlers %zu\n", dump, nhandlers);
+    }
+    return h64_final(h64_mix(h64_mix(sum, nhandlers), S_Task_DetHash(dump)));
+}
+
+struct fwd_S_CollectGarbage{
+    int unused;
+};
+
+static void fwd_S_CollectGarbage_thunk(void *arg)
+{
+    S_CollectGarbage();
+}
+
+void S_CollectGarbage(void)
+{
+    if(ST_OFF_SCRIPT()) {
+        struct fwd_S_CollectGarbage call = {0};
+        S_Thread_Call(fwd_S_CollectGarbage_thunk, &call);
+        return;
+    }
+    PyGC_Collect();
+}
+
 struct fwd_S_ClearState{
     int unused;
 };
@@ -8903,17 +8973,19 @@ bool S_SaveState(SDL_RWops *stream)
         S_Thread_Call(fwd_S_SaveState_thunk, &call);
         return call.ret;
     }
-    PyGC_Collect();
 
     PyObject *modules_dict = PySys_GetObject("modules"); /* borrowed */
     assert(modules_dict);
     bool ret = false;
 
-    const size_t max_handlers = 65536;
-    struct script_handler *handlers = PF_MALLOC(max_handlers * sizeof(struct script_handler));
-    if(!handlers)
+    const size_t max_handlers = E_NumScriptHandlers();
+    struct script_handler *handlers = PF_MALLOC(max_handlers * sizeof(struct script_handler) + 1);
+    if(!handlers) {
+        fprintf(stderr, "Could not save the %zu script event handlers.\n", max_handlers);
         return false;
+    }
     size_t nhandlers = E_GetScriptHandlers(max_handlers, handlers);
+    assert(nhandlers == max_handlers);
 
     PyObject *saved_handlers = PyTuple_New(nhandlers);
     if(!saved_handlers)
@@ -8934,7 +9006,10 @@ bool S_SaveState(SDL_RWops *stream)
     if(!tasks)
         goto fail_tasks;
 
-    PyObject *state = Py_BuildValue("OOOOOOOOO", 
+    uint64_t block_seq, create_seq;
+    S_Task_GetSeqs(&block_seq, &create_seq);
+    struct sched_window_state window = Sched_GetWindowState();
+    PyObject *state = Py_BuildValue("OOOOOOOOO(KKKIK)", 
         interp->modules, 
         interp->sysdict, 
         interp->builtins,
@@ -8943,7 +9018,12 @@ bool S_SaveState(SDL_RWops *stream)
         interp->codec_search_cache,
         interp->codec_error_registry,
         saved_handlers,
-        tasks
+        tasks,
+        (unsigned long long)block_seq,
+        (unsigned long long)create_seq,
+        (unsigned long long)window.backlog_ticks,
+        (unsigned)window.births,
+        (unsigned long long)window.window_chain
     );
     if(!state)
         goto fail_state;
@@ -8990,12 +9070,24 @@ bool S_LoadState(SDL_RWops *stream)
 
     PyObject *state = S_UnpickleObjgraph(stream);
     if(!state) {
+        S_Task_DropLoaded();
         S_ShowLastError();
         return false;
     }
 
-    if(!PyTuple_Check(state) || (PyTuple_GET_SIZE(state) != 9))
+    if(!PyTuple_Check(state) || (PyTuple_GET_SIZE(state) != 9 && PyTuple_GET_SIZE(state) != 10))
         goto fail;
+    /* Saves made before the tasks' sequences were kept go on from the highest a task holds */
+    if(PyTuple_GET_SIZE(state) == 10) {
+        unsigned long long block_seq, create_seq, backlog = 0, chain = 0;
+        unsigned births = 0;
+        PyObject *seqs = PyTuple_GET_ITEM(state, 9);
+        if(!PyArg_ParseTuple(seqs, "KK|KIK", &block_seq, &create_seq, &backlog, &births, &chain))
+            goto fail;
+        S_Task_SetSeqs(block_seq, create_seq);
+        if(PyTuple_GET_SIZE(seqs) == 5)
+            Sched_SetWindowState((struct sched_window_state){backlog, births, chain});
+    }
 
     /* The fresh module's bindings are the ones indexed for pickling */
     PyObject *fresh_pf = PyDict_GetItemString(interp->modules, "pf");
@@ -9068,8 +9160,11 @@ bool S_LoadState(SDL_RWops *stream)
     }
     ret = true;
 
-    /* Tasks are already installed and retained during unpickling. We don't 
-     * need to do anything more with them. */
+    /* The tasks were installed and retained during unpickling; they block
+     * again now, with the whole session in and in the order they blocked
+     */
+    S_Task_RunLoaded();
+    PyGC_Collect();
 
     char tmp[1];
     SDL_RWread(stream, tmp, sizeof(tmp), 1); /* consume NULL byte */
@@ -9078,6 +9173,9 @@ bool S_LoadState(SDL_RWops *stream)
     }while(tmp[0] != '\n'); /* and newline (preceded by optional carriage return) */
 
 fail:
+    if(!ret) {
+        S_Task_DropLoaded();
+    }
     Py_DECREF(state);
     return ret;
 } 

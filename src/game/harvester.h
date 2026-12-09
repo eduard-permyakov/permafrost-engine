@@ -102,6 +102,10 @@ bool G_Harvester_CanSupply(uint32_t uid, uint32_t storage);
 
 bool G_Harvester_SaveState(struct SDL_RWops *stream);
 bool G_Harvester_LoadState(struct SDL_RWops *stream);
+/* Forgets the reach memo and lists those bound for each target as a load lists them */
+void G_Harvester_SaveBarrier(void);
+/* Counts the gatherers afresh, as a load leaves them */
+void G_Harvester_Settle(void);
 
 #endif
 

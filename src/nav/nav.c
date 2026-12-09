@@ -4503,7 +4503,15 @@ void N_Shutdown(void)
 
 void N_ClearState(void)
 {
+    N_SaveBarrier();
+}
+
+void N_SaveBarrier(void)
+{
     field_join_work();
+    astar_memo_clear();
+    vec_inval_reset(&s_pending_inval);
+    N_FC_ClearAll(N_FC_GetSingleton());
 }
 
 void N_DestroyCtx(void *nav_private)

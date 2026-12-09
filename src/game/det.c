@@ -42,14 +42,21 @@
 #include "duty.h"
 #include "harvester.h"
 #include "garrison.h"
+#include "posts.h"
+#include "region.h"
+#include "provision.h"
 #include "../main.h"
 #include "../entity.h"
 #include "../settings.h"
 #include "../event/public/event.h"
 #include "../move/public/movement.h"
+#include "../phys/public/phys.h"
+#include "../anim/public/anim.h"
 #include "../sched/public/sched.h"
+#include "../script/public/script.h"
 #include "../lib/public/hash64.h"
 #include "../lib/public/pf_string.h"
+#include "../lib/public/attr.h"
 
 #include <SDL.h>
 #include <stdio.h>
@@ -59,6 +66,12 @@
 #define DEFAULT_PERIOD      (60)
 #define MAX_LINE_LEN        (2048)
 #define MAX_PREFIX_LEN      (96)
+
+#define CHK_TRUE_RET(_pred)             \
+    do{                                 \
+        if(!(_pred))                    \
+            return false;               \
+    }while(0)
 
 struct det_module{
     const char  *name;
@@ -132,13 +145,20 @@ static bool dumping(void)
 }
 
 /* Per-frame and presentation events, which the frames' grouping of ticks and
- * the input decide rather than the simulation
+ * the input decide rather than the simulation, and the session's, which a
+ * saving run and the run that loads its save see differently
  */
 static bool chained_event(int type)
 {
     if(type <= (int)SDL_LASTEVENT)
         return false;
     switch(type) {
+    case EVENT_SESSION_SAVED:
+    case EVENT_SESSION_LOADED:
+    case EVENT_SESSION_POPPED:
+    case EVENT_SESSION_FAIL_SAVE:
+    case EVENT_SESSION_FAIL_LOAD:
+    case EVENT_GAME_SIMSTATE_CHANGED:
     case EVENT_UPDATE_START:
     case EVENT_UPDATE_END:
     case EVENT_UPDATE_UI:
@@ -161,9 +181,14 @@ static uint64_t hash_core(const char *dump)
     uint64_t sum = 0;
     uint32_t uid;
 
+    size_t nents = 0;
     kh_foreach_key(ents, uid, {
         uint32_t flags = G_FlagsGet(uid);
         int faction_id = G_GetFactionID(uid);
+        /* The move markers only show the player's orders, and no load makes them */
+        if(flags & ENTITY_FLAG_MARKER)
+            continue;
+        nents++;
 
         uint64_t h = h64_mix(H64_SEED, uid);
         h = h64_mix(h, flags);
@@ -177,10 +202,10 @@ static uint64_t hash_core(const char *dump)
 
     uint32_t next_uid = Entity_PeekNextUID();
     if(dump) {
-        printf("%s next_uid %u nents %u\n", dump, next_uid, (unsigned)kh_size(ents));
+        printf("%s next_uid %u nents %zu\n", dump, next_uid, nents);
     }
     sum = h64_mix(sum, next_uid);
-    return h64_final(h64_mix(sum, kh_size(ents)));
+    return h64_final(h64_mix(sum, nents));
 }
 
 static void checkpoint(bool dump)
@@ -278,6 +303,9 @@ bool G_Det_Init(void)
     ret &= G_Det_RegisterModule("pos", G_Pos_DetHash);
     ret &= G_Det_RegisterModule("rot", Entity_DetHash);
     ret &= G_Det_RegisterModule("move", Move_DetHash);
+    ret &= G_Det_RegisterModule("form", Move_Formation_DetHash);
+    ret &= G_Det_RegisterModule("proj", P_Projectile_DetHash);
+    ret &= G_Det_RegisterModule("anim", A_DetHash);
     ret &= G_Det_RegisterModule("combat", G_Combat_DetHash);
     ret &= G_Det_RegisterModule("store", G_StorageSite_DetHash);
     ret &= G_Det_RegisterModule("rng", G_SimRandDetHash);
@@ -289,6 +317,10 @@ bool G_Det_Init(void)
     ret &= G_Det_RegisterModule("harvmemo", G_Harvester_DetHashMemos);
     ret &= G_Det_RegisterModule("garrison", G_Garrison_DetHash);
     ret &= G_Det_RegisterModule("win", Sched_DetHashWindows);
+    ret &= G_Det_RegisterModule("posts", G_Posts_DetHash);
+    ret &= G_Det_RegisterModule("region", G_Region_DetHash);
+    ret &= G_Det_RegisterModule("prov", G_Provision_DetHash);
+    ret &= G_Det_RegisterModule("script", S_DetHash);
     return ret;
 }
 
@@ -298,11 +330,45 @@ void G_Det_ClearState(void)
     s_nevents = 0;
 }
 
+bool G_Det_SaveState(struct SDL_RWops *stream)
+{
+    struct attr attrs[] = {
+        {.type = TYPE_INT, .val.as_int = (int)(uint32_t)(s_event_chain >> 32)},
+        {.type = TYPE_INT, .val.as_int = (int)(uint32_t)s_event_chain},
+        {.type = TYPE_INT, .val.as_int = (int)(uint32_t)(s_nevents >> 32)},
+        {.type = TYPE_INT, .val.as_int = (int)(uint32_t)s_nevents},
+    };
+    for(int i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
+        CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "det_event_chain"));
+    }
+    return true;
+}
+
+bool G_Det_LoadState(struct SDL_RWops *stream)
+{
+    uint32_t words[4];
+    for(int i = 0; i < 4; i++) {
+        struct attr attr;
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        words[i] = (uint32_t)attr.val.as_int;
+    }
+    s_event_chain = ((uint64_t)words[0] << 32) | words[1];
+    s_nevents = ((uint64_t)words[2] << 32) | words[3];
+    return true;
+}
+
+bool G_Det_EventChained(int type)
+{
+    return chained_event(type);
+}
+
 void G_Det_TickEnd(void)
 {
     ASSERT_IN_MAIN_THREAD();
 
-    if(!s_on)
+    /* With no map the modules hashed are torn down */
+    if(!s_on || !G_MapLoaded())
         return;
 
     struct sval setting;

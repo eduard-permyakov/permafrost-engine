@@ -56,5 +56,7 @@ bool G_Provision_WantsFood(uint32_t uid);
 bool G_Provision_DueSoon(uint32_t uid);
 bool G_Provision_SaveState(struct SDL_RWops *stream);
 bool G_Provision_LoadState(struct SDL_RWops *stream);
+/* Hashes the provisions and quivers for the determinism checks */
+uint64_t G_Provision_DetHash(const char *dump);
 
 #endif

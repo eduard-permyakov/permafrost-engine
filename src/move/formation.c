@@ -55,6 +55,7 @@
 #include "../lib/public/stalloc.h"
 #include "../lib/public/attr.h"
 #include "../lib/public/shared_ptr.h"
+#include "../lib/public/hash64.h"
 #include "../nav/public/nav.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
@@ -4816,6 +4817,7 @@ static bool subformation_load_state(struct formation *parent, struct subformatio
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     uint32_t blocked_high = attr.val.as_int;
+    sub->blocked = ((uint64_t)blocked_high << 32) | blocked_low;
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
@@ -4838,6 +4840,8 @@ static bool subformation_load_state(struct formation *parent, struct subformatio
 
     vec_cell_resize(&sub->cells, ncells);
     sub->cells.size = ncells;
+    if(ncells > 0)
+        memset(sub->cells.array, 0, ncells * sizeof(struct cell));
 
     for(int i = 0; i < ncells; i++) {
         struct cell *cell = &vec_AT(&sub->cells, i);
@@ -5061,6 +5065,393 @@ static void dispatch_cell_assignment_work(struct formation *parent)
         struct cell_assignment_work *work = &vec_AT(&parent->work, i);
         dispatch_cell_assignment_task(work);
     }
+}
+
+static int compare_keys(const void *a, const void *b)
+{
+    khint32_t ka = *(const khint32_t*)a;
+    khint32_t kb = *(const khint32_t*)b;
+    return (ka > kb) - (ka < kb);
+}
+
+/* A copy of 'from' laid out as a load lays it out: its keys put in a new table
+ * in ascending order, so that its walks go the same way in both sessions
+ */
+#define SORTED_COPY_IMPL(name)                                                      \
+    static khash_t(name) *name##_sorted_copy(khash_t(name) *from)                   \
+    {                                                                               \
+        size_t n = kh_size(from), i = 0;                                            \
+        khint32_t *keys = PF_MALLOC((n ? n : 1) * sizeof(khint32_t));               \
+        if(!keys)                                                                   \
+            return NULL;                                                            \
+        for(khiter_t k = kh_begin(from); k != kh_end(from); k++) {                  \
+            if(kh_exist(from, k))                                                   \
+                keys[i++] = kh_key(from, k);                                        \
+        }                                                                           \
+        qsort(keys, n, sizeof(khint32_t), compare_keys);                            \
+        khash_t(name) *ret = kh_init(name);                                         \
+        for(i = 0; ret && i < n; i++) {                                             \
+            int status;                                                             \
+            khiter_t k = kh_put(name, ret, keys[i], &status);                       \
+            if(status == -1) {                                                      \
+                kh_destroy(name, ret);                                              \
+                ret = NULL;                                                         \
+                break;                                                              \
+            }                                                                       \
+            if(from->vals)                                                          \
+                kh_val(ret, k) = kh_val(from, kh_get(name, from, keys[i]));         \
+        }                                                                           \
+        PF_FREE(keys);                                                              \
+        return ret;                                                                 \
+    }
+
+SORTED_COPY_IMPL(entity)
+SORTED_COPY_IMPL(assignment)
+SORTED_COPY_IMPL(reverse)
+SORTED_COPY_IMPL(result)
+SORTED_COPY_IMPL(formation)
+SORTED_COPY_IMPL(mapping)
+SORTED_COPY_IMPL(type)
+
+#define RESORT(name, table)                                                         \
+    do{                                                                             \
+        khash_t(name) *sorted = name##_sorted_copy(table);                          \
+        if(sorted) {                                                                \
+            kh_destroy(name, table);                                                \
+            (table) = sorted;                                                       \
+        }                                                                           \
+    }while(0)
+
+static void sort_tables(void)
+{
+    RESORT(mapping, s_ent_formation_map);
+    RESORT(type, s_preferred);
+
+    struct formation *formation;
+    kh_foreach_ptr(s_formations, formation, {
+        RESORT(entity, formation->ents);
+        RESORT(assignment, formation->sub_assignment);
+        for(int i = 0; i < vec_size(&formation->subformations); i++) {
+            struct subformation *sub = &vec_AT(&formation->subformations, i);
+            RESORT(entity, sub->ents);
+            RESORT(assignment, sub->assignment);
+            RESORT(reverse, sub->reverse);
+            RESORT(result, sub->results);
+        }
+    });
+    RESORT(formation, s_formations);
+}
+
+static void publish_cell_field(struct subformation *sub, struct cell_field_work *work)
+{
+    int ret;
+    khiter_t k = kh_put(result, sub->results, work->uid, &ret);
+    assert(ret != -1);
+    kh_val(sub->results, k) = work->result;
+    work->consumed = true;
+}
+
+/* Joins the field's work and takes up its result as the 60 Hz tick would once
+ * it came due; a recompute waiting on it is run and taken up too
+ */
+static void finish_cell_field(struct formation *formation, struct subformation *sub,
+                              struct cell_field_work *work)
+{
+    for(int pass = 0; pass < 2; pass++) {
+
+        if(work->tid == NULL_TID && !Sched_FutureIsReady(&work->future))
+            return;
+        join_work("fcell", work->tid, &work->future, work->dispatch_tick, &work->done_pc);
+        work->tid = NULL_TID;
+
+        if(!work->recompute_pending || pass > 0)
+            break;
+        khiter_t k = kh_get(assignment, sub->assignment, work->uid);
+        if(k == kh_end(sub->assignment)) {
+            work->recompute_pending = false;
+            break;
+        }
+        struct coord coord = kh_val(sub->assignment, k);
+        struct cell *cell = &vec_AT(&sub->cells, CELL_IDX(coord.r, coord.c, sub->ncols));
+        dispatch_cell_task(formation, formation->center, work->uid, sub, work, cell,
+            cell_field_task);
+    }
+    if(!work->consumed && Sched_FutureIsReady(&work->future))
+        publish_cell_field(sub, work);
+}
+
+static void finish_formation_work(struct formation *formation)
+{
+    for(int i = 0; i < vec_size(&formation->work); i++) {
+        struct cell_assignment_work *work = &vec_AT(&formation->work, i);
+        if(work->destroyed)
+            continue;
+        struct subformation *sub = &vec_AT(&formation->subformations, i);
+        join_work("fasg", work->tid, &work->future, work->dispatch_tick, &work->done_pc);
+        collect_cell_assignment_result(work, formation, sub);
+        cell_assignment_work_destroy(work);
+
+        compute_all_blocked(formation);
+        dispatch_cell_field_work(formation, formation->center, sub);
+    }
+    for(int i = 0; i < vec_size(&formation->subformations); i++) {
+        struct subformation *sub = &vec_AT(&formation->subformations, i);
+        for(int j = 0; j < vec_size(&sub->futures); j++) {
+            finish_cell_field(formation, sub, &vec_AT(&sub->futures, j));
+        }
+    }
+}
+
+/* Writes 'size' bytes as hexadecimal strings, a line at a time: with its key,
+ * a line must fit in the MAX_LINE_LEN the attributes are read back with
+ */
+#define BLOB_LINE_BYTES (100)
+
+static bool save_blob(struct SDL_RWops *stream, const void *data, size_t size, const char *name)
+{
+    static const char digits[] = "0123456789abcdef";
+    const uint8_t *bytes = data;
+    for(size_t off = 0; off < size; off += BLOB_LINE_BYTES) {
+        struct attr attr = (struct attr){ .type = TYPE_STRING };
+        size_t n = MIN(size - off, BLOB_LINE_BYTES);
+        for(size_t i = 0; i < n; i++) {
+            attr.val.as_string[2 * i + 0] = digits[bytes[off + i] >> 4];
+            attr.val.as_string[2 * i + 1] = digits[bytes[off + i] & 0xf];
+        }
+        attr.val.as_string[2 * n] = '\0';
+        CHK_TRUE_RET(Attr_Write(stream, &attr, name));
+    }
+    return true;
+}
+
+static int hex_digit(char c)
+{
+    if(c >= '0' && c <= '9')
+        return c - '0';
+    if(c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    return -1;
+}
+
+static bool load_blob(struct SDL_RWops *stream, void *out, size_t size)
+{
+    uint8_t *bytes = out;
+    for(size_t off = 0; off < size; off += BLOB_LINE_BYTES) {
+        struct attr attr;
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_STRING);
+        size_t n = MIN(size - off, BLOB_LINE_BYTES);
+        CHK_TRUE_RET(strlen(attr.val.as_string) == 2 * n);
+        for(size_t i = 0; i < n; i++) {
+            int hi = hex_digit(attr.val.as_string[2 * i + 0]);
+            int lo = hex_digit(attr.val.as_string[2 * i + 1]);
+            CHK_TRUE_RET(hi >= 0 && lo >= 0);
+            bytes[off + i] = (uint8_t)((hi << 4) | lo);
+        }
+    }
+    return true;
+}
+
+static bool save_int(struct SDL_RWops *stream, int val, const char *name)
+{
+    struct attr attr = (struct attr){ .type = TYPE_INT, .val.as_int = val };
+    return Attr_Write(stream, &attr, name);
+}
+
+static bool save_bool(struct SDL_RWops *stream, bool val, const char *name)
+{
+    struct attr attr = (struct attr){ .type = TYPE_BOOL, .val.as_bool = val };
+    return Attr_Write(stream, &attr, name);
+}
+
+static bool load_int(struct SDL_RWops *stream, int *out)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    *out = attr.val.as_int;
+    return true;
+}
+
+static bool load_bool(struct SDL_RWops *stream, bool *out)
+{
+    struct attr attr;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_BOOL);
+    *out = attr.val.as_bool;
+    return true;
+}
+
+/* The slot of 'raster' in the subformation's block of rasters, or -1 */
+static int raster_slot(const struct formation *formation, const struct subformation *sub,
+                       const uint8_t *raster)
+{
+    size_t arrival_res = formation->field_res + 1;
+    size_t raster_size = arrival_res * arrival_res / 2;
+    size_t nslots = 2 * vec_size(&sub->futures);
+    if(!raster || !sub->cell_rasters || raster < sub->cell_rasters
+    || raster >= sub->cell_rasters + nslots * raster_size)
+        return -1;
+    return (int)((raster - sub->cell_rasters) / raster_size);
+}
+
+/* What the cell fields of a subformation stand at: which unit each slot of
+ * work is for, where it is in its refreshes, and the field each published
+ */
+static bool save_cell_fields(struct formation *formation, struct subformation *sub,
+                             struct SDL_RWops *stream)
+{
+    size_t arrival_res = formation->field_res + 1;
+    size_t raster_size = arrival_res * arrival_res / 2;
+
+    CHK_TRUE_RET(save_int(stream, vec_size(&sub->futures), "num_fields"));
+    CHK_TRUE_RET(save_bool(stream, sub->cell_rasters != NULL, "fields_allocated"));
+    for(int i = 0; i < vec_size(&sub->futures); i++) {
+        struct cell_field_work *work = &vec_AT(&sub->futures, i);
+        CHK_TRUE_RET(save_int(stream, work->uid, "field_uid"));
+        CHK_TRUE_RET(save_bool(stream, work->consumed, "field_consumed"));
+        CHK_TRUE_RET(save_bool(stream, work->recompute_pending, "field_recompute_pending"));
+        CHK_TRUE_RET(save_bool(stream, work->stale, "field_stale"));
+        CHK_TRUE_RET(save_int(stream, work->last_update_ticks, "field_last_update_ticks"));
+        CHK_TRUE_RET(save_int(stream, (int)work->due_tick, "field_due_tick"));
+        CHK_TRUE_RET(save_bool(stream, Sched_FutureIsReady(&work->future), "field_ready"));
+        CHK_TRUE_RET(save_int(stream, raster_slot(formation, sub, work->result), "field_result"));
+
+        khiter_t k = kh_get(result, sub->results, work->uid);
+        const uint8_t *published = (k != kh_end(sub->results)) ? kh_val(sub->results, k) : NULL;
+        int slot = raster_slot(formation, sub, published);
+        /* Only a field of this slot of work is its own */
+        if(slot != i && slot != vec_size(&sub->futures) + i)
+            slot = -1;
+        CHK_TRUE_RET(save_int(stream, slot, "field_published"));
+        if(slot >= 0) {
+            CHK_TRUE_RET(save_blob(stream, published, raster_size, "field_raster"));
+        }
+    }
+    return true;
+}
+
+static bool load_cell_fields(struct formation *formation, struct subformation *sub,
+                             struct SDL_RWops *stream)
+{
+    size_t arrival_res = formation->field_res + 1;
+    size_t raster_size = arrival_res * arrival_res / 2;
+    int nfields;
+    bool allocated;
+
+    CHK_TRUE_RET(load_int(stream, &nfields));
+    CHK_TRUE_RET(nfields >= 0);
+    CHK_TRUE_RET(load_bool(stream, &allocated));
+
+    vec_work_resize(&sub->futures, nfields);
+    sub->futures.size = nfields;
+    if(nfields > 0)
+        memset(sub->futures.array, 0, nfields * sizeof(struct cell_field_work));
+    PF_FREE(sub->cell_rasters);
+    sub->cell_rasters = NULL;
+    if(allocated && nfields > 0) {
+        CHK_TRUE_RET(sub->cell_rasters = PF_CALLOC(2 * nfields, raster_size));
+    }
+    kh_clear(result, sub->results);
+
+    for(int i = 0; i < nfields; i++) {
+        struct cell_field_work *work = &vec_AT(&sub->futures, i);
+        int tmp;
+        bool ready;
+        work->tid = NULL_TID;
+        if(sub->cell_rasters) {
+            work->rasters[0] = sub->cell_rasters + i * raster_size;
+            work->rasters[1] = sub->cell_rasters + (nfields + i) * raster_size;
+        }
+        CHK_TRUE_RET(load_int(stream, &tmp));   work->uid = tmp;
+        CHK_TRUE_RET(load_bool(stream, &work->consumed));
+        CHK_TRUE_RET(load_bool(stream, &work->recompute_pending));
+        CHK_TRUE_RET(load_bool(stream, &work->stale));
+        CHK_TRUE_RET(load_int(stream, &tmp));   work->last_update_ticks = tmp;
+        CHK_TRUE_RET(load_int(stream, &tmp));   work->due_tick = (uint32_t)tmp;
+        CHK_TRUE_RET(load_bool(stream, &ready));
+        LF_STORE(&work->future.status, ready ? FUTURE_COMPLETE : FUTURE_INCOMPLETE, LF_SC);
+        CHK_TRUE_RET(load_int(stream, &tmp));
+        CHK_TRUE_RET(tmp < 2 * nfields);
+        work->result = (tmp >= 0 && sub->cell_rasters) ? sub->cell_rasters + tmp * raster_size : NULL;
+
+        CHK_TRUE_RET(load_int(stream, &tmp));
+        CHK_TRUE_RET(tmp < 2 * nfields);
+        if(tmp >= 0) {
+            CHK_TRUE_RET(sub->cell_rasters);
+            uint8_t *published = sub->cell_rasters + tmp * raster_size;
+            CHK_TRUE_RET(load_blob(stream, published, raster_size));
+            int ret;
+            khiter_t k = kh_put(result, sub->results, work->uid, &ret);
+            CHK_TRUE_RET(ret != -1);
+            kh_val(sub->results, k) = published;
+        }
+        work->overlay = (struct nav_cell_overlay){sub->blocked_tiles.array,
+            vec_size(&sub->blocked_tiles)};
+    }
+    return true;
+}
+
+/* The state of a formation that a load does not work out again from the rest */
+static bool save_formation_extra(struct formation *formation, struct SDL_RWops *stream)
+{
+    CHK_TRUE_RET(save_int(stream, formation->created_tick, "created_tick"));
+    CHK_TRUE_RET(save_bool(stream, formation->laid_out_on_arrival, "laid_out_on_arrival"));
+
+    for(int i = 0; i < vec_size(&formation->subformations); i++) {
+        struct subformation *sub = &vec_AT(&formation->subformations, i);
+        CHK_TRUE_RET(save_int(stream, sub->state, "sub_state"));
+        CHK_TRUE_RET(save_int(stream, vec_size(&sub->blocked_tiles), "num_blocked_tiles"));
+        CHK_TRUE_RET(save_blob(stream, sub->blocked_tiles.array,
+            vec_size(&sub->blocked_tiles) * sizeof(struct tile_desc), "blocked_tiles"));
+        for(int j = 0; j < vec_size(&sub->cells); j++) {
+            CHK_TRUE_RET(save_int(stream, vec_AT(&sub->cells, j).member, "cell_member"));
+        }
+        CHK_TRUE_RET(save_cell_fields(formation, sub, stream));
+        Sched_TryYield();
+    }
+    return true;
+}
+
+static bool load_formation_extra(struct formation *formation, struct SDL_RWops *stream)
+{
+    int tmp;
+    CHK_TRUE_RET(load_int(stream, &tmp));
+    formation->created_tick = tmp;
+    CHK_TRUE_RET(load_bool(stream, &formation->laid_out_on_arrival));
+
+    for(int i = 0; i < vec_size(&formation->subformations); i++) {
+        struct subformation *sub = &vec_AT(&formation->subformations, i);
+        CHK_TRUE_RET(load_int(stream, &tmp));
+        sub->state = tmp;
+
+        int ntiles;
+        CHK_TRUE_RET(load_int(stream, &ntiles));
+        CHK_TRUE_RET(ntiles >= 0);
+        vec_tile_resize(&sub->blocked_tiles, ntiles);
+        sub->blocked_tiles.size = ntiles;
+        CHK_TRUE_RET(load_blob(stream, sub->blocked_tiles.array, ntiles * sizeof(struct tile_desc)));
+
+        for(int j = 0; j < vec_size(&sub->cells); j++) {
+            CHK_TRUE_RET(load_int(stream, &tmp));
+            vec_AT(&sub->cells, j).member = tmp;
+        }
+        CHK_TRUE_RET(load_cell_fields(formation, sub, stream));
+        Sched_TryYield();
+    }
+
+    /* No assignment work is under way after a save */
+    size_t nsub = vec_size(&formation->subformations);
+    vec_assignment_work_init(&formation->work);
+    vec_assignment_work_resize(&formation->work, nsub);
+    formation->work.size = nsub;
+    for(int i = 0; i < nsub; i++) {
+        vec_AT(&formation->work, i) = (struct cell_assignment_work){
+            .destroyed = true,
+            .tid = NULL_TID
+        };
+    }
+    return true;
 }
 
 /*****************************************************************************/
@@ -5365,7 +5756,11 @@ void Move_Formation_RemoveUnit(uint32_t uid)
         return;
 
     khiter_t k = kh_get(formation, s_formations, fid);
-    assert(k != kh_end(s_formations));
+    /* A load that failed part way leaves units mapped to formations it did not keep */
+    if(k == kh_end(s_formations)) {
+        kh_del(mapping, s_ent_formation_map, kh_get(mapping, s_ent_formation_map, uid));
+        return;
+    }
     struct formation *formation = &kh_val(s_formations, k);
     struct subformation *sub = subformation_for_ent(formation, uid);
 
@@ -6062,6 +6457,85 @@ void Move_Formation_RenderPlacement(const vec_entity_t *ents, vec2_t target, vec
     M_AL_FreeCopyWithFields(map);
 }
 
+void Move_Formation_SaveBarrier(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    if(!s_map)
+        return;
+
+    struct formation *formation;
+    kh_foreach_ptr(s_formations, formation, {
+        finish_formation_work(formation);
+    });
+    /* The refreshes queued for the next 1 Hz tick are taken up now */
+    on_1hz_tick(NULL, NULL);
+    kh_foreach_ptr(s_formations, formation, {
+        finish_formation_work(formation);
+    });
+    sort_tables();
+}
+
+uint64_t Move_Formation_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    formation_id_t fid;
+    struct formation *formation;
+
+    kh_foreach_val_ptr(s_formations, fid, formation, {
+        uint64_t h = h64_mix(H64_SEED, fid);
+        h = h64_mix(h, formation->type);
+        h = h64_mix(h, (uint32_t)formation->refcount);
+        h = h64_mix(h, formation->created_tick);
+        h = h64_mix(h, formation->laid_out_on_arrival);
+        h = h64_mix(h, kh_size(formation->ents));
+        h = h64_mix_f(h, formation->speed);
+        h = h64_mix_vec2(h, formation->center);
+
+        size_t arrival_res = formation->field_res + 1;
+        size_t raster_words = arrival_res * arrival_res / 2 / sizeof(uint64_t);
+        for(int i = 0; i < vec_size(&formation->subformations); i++) {
+            struct subformation *sub = &vec_AT(&formation->subformations, i);
+            h = h64_mix(h, sub->blocked);
+            h = h64_mix(h, sub->state | (vec_size(&sub->blocked_tiles) << 8));
+            for(int j = 0; j < vec_size(&sub->cells); j++) {
+                const struct cell *cell = &vec_AT(&sub->cells, j);
+                h = h64_mix(h, cell->state | (cell->member << 8));
+                h = h64_mix_vec2(h, cell->pos);
+            }
+            uint64_t assigned = 0;
+            uint32_t uid;
+            struct coord coord;
+            kh_foreach(sub->assignment, uid, coord, {
+                assigned += h64_final(h64_mix(h64_mix(H64_SEED, uid), (coord.r << 16) | coord.c));
+            });
+            h = h64_mix(h, assigned);
+            for(int j = 0; j < vec_size(&sub->futures); j++) {
+                const struct cell_field_work *work = &vec_AT(&sub->futures, j);
+                h = h64_mix(h, work->uid);
+                h = h64_mix(h, work->consumed | (work->recompute_pending << 1) | (work->stale << 2));
+                h = h64_mix(h, work->last_update_ticks);
+                khiter_t k = kh_get(result, sub->results, work->uid);
+                if(k == kh_end(sub->results))
+                    continue;
+                const uint8_t *raster = kh_val(sub->results, k);
+                for(size_t w = 0; w < raster_words; w++) {
+                    uint64_t word;
+                    memcpy(&word, raster + w * sizeof(uint64_t), sizeof(word));
+                    h = h64_mix(h, word);
+                }
+            }
+        }
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s %u type %d ents %u subs %u center %a %a\n", dump, fid, (int)formation->type,
+                (unsigned)kh_size(formation->ents), (unsigned)vec_size(&formation->subformations),
+                formation->center.x, formation->center.z);
+        }
+    });
+    sum = h64_mix(sum, s_field_due_tick);
+    return h64_final(h64_mix(h64_mix(sum, kh_size(s_formations)), s_field_due_count));
+}
+
 bool Move_Formation_SaveState(struct SDL_RWops *stream)
 {
     /* Save next formation ID */
@@ -6248,6 +6722,18 @@ bool Move_Formation_SaveState(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Write(stream, &island_state, "island_state"));
         }}}
         Sched_TryYield();
+
+        CHK_TRUE_RET(save_formation_extra(formation, stream));
+    });
+
+    CHK_TRUE_RET(save_int(stream, (int)s_field_due_tick, "field_due_tick"));
+    CHK_TRUE_RET(save_int(stream, s_field_due_count, "field_due_count"));
+    CHK_TRUE_RET(save_int(stream, kh_size(s_preferred), "num_preferred"));
+    uint32_t pref_uid;
+    enum formation_type type;
+    kh_foreach(s_preferred, pref_uid, type, {
+        CHK_TRUE_RET(save_int(stream, pref_uid, "preferred_uid"));
+        CHK_TRUE_RET(save_int(stream, type, "preferred_type"));
     });
     return true;
 }
@@ -6290,6 +6776,7 @@ bool Move_Formation_LoadState(struct SDL_RWops *stream)
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     size_t nformations = attr.val.as_int;
+    bool restored = false;
 
     for(int i = 0; i < nformations; i++) {
 
@@ -6423,6 +6910,12 @@ bool Move_Formation_LoadState(struct SDL_RWops *stream)
             new->islands[FIELD_IDX3(new->field_res, l, r, c)] = attr.val.as_int;
         }}}
 
+        /* Saves made before the work was finished and kept: it is done afresh */
+        if(Attr_NextKeyIs(stream, "created_tick")) {
+            CHK_TRUE_JMP(load_formation_extra(new, stream), fail_load_subformations);
+            restored = true;
+        }
+
         Sched_TryYield();
         continue;
 
@@ -6439,6 +6932,30 @@ bool Move_Formation_LoadState(struct SDL_RWops *stream)
         PF_FREE(new->islands);
         kh_del(formation, s_formations, k);
         return false;
+    }
+
+    /* Saves made before the trailer was kept end here; it follows even when no formation was saved */
+    if(Attr_NextKeyIs(stream, "field_due_tick")) {
+        int tmp;
+        CHK_TRUE_RET(load_int(stream, &tmp));
+        s_field_due_tick = (uint32_t)tmp;
+        CHK_TRUE_RET(load_int(stream, &s_field_due_count));
+        CHK_TRUE_RET(load_int(stream, &tmp));
+        size_t npreferred = tmp;
+        for(int i = 0; i < npreferred; i++) {
+            int uid, type;
+            CHK_TRUE_RET(load_int(stream, &uid));
+            CHK_TRUE_RET(load_int(stream, &type));
+            int ret;
+            khiter_t k = kh_put(type, s_preferred, uid, &ret);
+            CHK_TRUE_RET(ret != -1);
+            kh_val(s_preferred, k) = type;
+        }
+    }
+
+    if(restored) {
+        sort_tables();
+        return true;
     }
 
     /* Re-compute all necessary cell fields */

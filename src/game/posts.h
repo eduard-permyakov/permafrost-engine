@@ -71,5 +71,9 @@ int    G_Posts_CurrContextualAction(void);
 size_t G_Posts_Vacancies(size_t maxout, struct post_vacancy out[]);
 bool   G_Posts_SaveState(struct SDL_RWops *stream);
 bool   G_Posts_LoadState(struct SDL_RWops *stream);
+/* Forgets the vacancies found and lists each workshop's holders as a load lists them */
+void   G_Posts_SaveBarrier(void);
+/* Hashes the workshops and their holders for the determinism checks */
+uint64_t G_Posts_DetHash(const char *dump);
 
 #endif

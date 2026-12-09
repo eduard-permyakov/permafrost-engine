@@ -54,6 +54,7 @@
 #include "../lib/public/khash.h"
 #include "../lib/public/SDL_vec_rwops.h"
 #include "../lib/public/pf_string.h"
+#include "../lib/public/hash64.h"
 #include "../perf/public/mem.h"
 
 #include <stdint.h>
@@ -71,6 +72,7 @@
 #define CALL_FLAG_KW    2
 /* The kinds of task named when they become the frame's */
 #define MAX_NAMED_CLASS_SWITCHES (128)
+#define MAX(a, b)       ((a) > (b) ? (a) : (b))
 
 
 #define CHK_TRUE(_pred, _label)         \
@@ -128,6 +130,13 @@ typedef struct {
     /* The tick the sleep under way ends in, or 0, and its place among the sleeps due then */
     uint64_t wake_tick;
     uint64_t sleep_order;
+    /* When it made the request it is blocked on, and when it was first
+     * scheduled, among every task's: a load runs the tasks in the first's
+     * order, so they block again in the order they did, and the passes
+     * over every task go in the second's
+     */
+    uint64_t block_seq;
+    uint64_t create_seq;
     bool small_stack;
     bool realtime;
     /* The engine's own task: it runs while the game is paused and is not saved */
@@ -183,6 +192,11 @@ static PyObject *PyTask_who_is(PyTaskObject *self, PyObject *args, PyObject *kwa
 static PyObject *PyTask_get_completed(PyTaskObject *self, void *closure);
 static PyObject *PyTask_get_ui(PyTaskObject *self, void *closure);
 static int PyTask_set_ui(PyTaskObject *self, PyObject *value, void *closure);
+static int       compare_block_seq(const void *a, const void *b);
+static int       compare_create_seq(const void *a, const void *b);
+static size_t    pytask_sorted(PyTaskObject ***out, int (*compare)(const void*, const void*));
+static int       pytask_awaited_event(const PyTaskObject *task);
+static bool      pytask_frame_bound(const PyTaskObject *task);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -307,6 +321,12 @@ static uint64_t       s_nstarted;
 static uint64_t       s_work;
 static int            s_slice_ticks;
 static PyTaskObject  *s_slice_task;
+static uint64_t       s_block_seq;
+static uint64_t       s_create_seq;
+/* The running tasks a load made, run once the whole session is in */
+static PyTaskObject **s_loaded;
+static size_t         s_nloaded;
+static size_t         s_loaded_cap;
 
 
 /* An error left set by an earlier call would surface in the next Python code
@@ -379,6 +399,9 @@ static uint32_t pytask_schedule(PyTaskObject *task, int prio, task_func_t code,
         buff[len - 2] = '\0';
     }
     Py_DECREF(repr);
+    if(task->create_seq == 0) {
+        task->create_seq = ++s_create_seq;
+    }
     return Sched_Create(prio, code, arg, buff, result, flags);
 }
 
@@ -757,6 +780,7 @@ static void pytask_req_set(PyTaskObject *task, PyObject *args, PyObject *kwargs,
     Py_XINCREF(args);
     Py_XINCREF(kwargs);
     task->req = (struct pyrequest){args, kwargs, type};
+    task->block_seq = ++s_block_seq;
 }
 
 static void pytask_req_clear(PyTaskObject *task)
@@ -974,9 +998,11 @@ static PyObject *PyTask_pickle(PyTaskObject *self, PyObject *args, PyObject *kwa
      * bits; beside it, the tick a sleep under way ends in and its place
      */
     uint64_t wake = (self->req.type == PYREQ_SLEEP) ? self->wake_tick : 0;
-    PyObject *small_stack = Py_BuildValue("(iKK)", self->small_stack | (self->realtime << 1)
+    uint32_t birth = (self->state == PYTASK_STATE_RUNNING) ? Sched_Birth(self->tid) : 0;
+    PyObject *small_stack = Py_BuildValue("(iKKKKI)", self->small_stack | (self->realtime << 1)
         | (self->view << 2) | (self->ui << 3), (unsigned long long)wake,
-        (unsigned long long)self->sleep_order);
+        (unsigned long long)self->sleep_order, (unsigned long long)self->block_seq,
+        (unsigned long long)self->create_seq, (unsigned)birth);
     CHK_TRUE(small_stack, fail_pickle);
     status = ctx->pickle_obj(ctx->private_ctx, small_stack, ctx->stream);
     ctx->deferred_free(ctx->private_ctx, small_stack);
@@ -1105,9 +1131,12 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
     ret->sleep_elapsed = PyInt_AS_LONG(sleep_elapsed);
     ret->sleep_start = G_ClockTicks() - ret->sleep_elapsed;
     int word = 0;
-    unsigned long long wake = 0, order = 0;
+    unsigned long long wake = 0, order = 0, block = 0, created = 0;
+    unsigned birth = 0;
+    bool has_birth = false;
     if(PyTuple_Check(small_stack)) {
-        CHK_TRUE(PyArg_ParseTuple(small_stack, "iKK", &word, &wake, &order), fail_unpickle);
+        CHK_TRUE(PyArg_ParseTuple(small_stack, "iKK|KKI", &word, &wake, &order, &block, &created, &birth), fail_unpickle);
+        has_birth = (PyTuple_GET_SIZE(small_stack) == 6);
     }else{
         word = PyInt_AS_LONG(small_stack);
     }
@@ -1117,6 +1146,10 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
     ret->ui = (word >> 3) & 0x1;
     ret->wake_tick = wake;
     ret->sleep_order = order;
+    ret->block_seq = block;
+    ret->create_seq = created;
+    s_block_seq = MAX(s_block_seq, block);
+    s_create_seq = MAX(s_create_seq, created);
     ret->stack_depth = PyInt_AS_LONG(stack_depth);
 
     if(ret->state == PYTASK_STATE_RUNNING) {
@@ -1131,6 +1164,19 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
         if(ret->ui)
             flags |= TASK_FRAME;
 
+        /* Room in the list of loaded tasks first, so that a task is never registered and then dropped */
+        if(s_nloaded == s_loaded_cap) {
+            size_t cap = s_loaded_cap ? s_loaded_cap * 2 : 64;
+            PyTaskObject **loaded = PF_REALLOC(s_loaded, cap * sizeof(PyTaskObject*));
+            if(!loaded) {
+                PyErr_NoMemory();
+                Py_CLEAR(ret);
+                goto fail_unpickle;
+            }
+            s_loaded = loaded;
+            s_loaded_cap = cap;
+        }
+
         assert(ret->ts->frame->f_stacktop);
         ret->tid = pytask_schedule(ret, 16, py_task, ret, NULL, flags);
 
@@ -1139,6 +1185,8 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
             Py_CLEAR(ret);
             goto fail_unpickle;
         }
+        if(has_birth)
+            Sched_SetBirth(ret->tid, birth);
 
         /* Retain a running task object until it finishes */
         Py_INCREF(ret);
@@ -1148,9 +1196,7 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
         assert(status != -1 && status != 0);
         kh_value(s_tid_task_map, k) = ret;
         ret->started = ++s_nstarted;
-
-        bool success = Sched_RunSync(ret->tid);
-        assert(success);
+        s_loaded[s_nloaded++] = ret;
     }
 
     SDL_RWops *stream = SDL_RWFromConstMem(str, len);
@@ -1254,7 +1300,7 @@ static PyObject *PyTask_wait(PyTaskObject *self, PyObject *args)
         return NULL;
     }
 
-    pytask_req_set(self, NULL, NULL, PYREQ_YIELD);
+    pytask_req_set(self, args, NULL, PYREQ_WAIT);
     pytask_pop_ctx(self);
 
     PyObject *arg = NULL;
@@ -1690,6 +1736,134 @@ void S_Task_Shutdown(void)
 {
     kh_destroy(task, s_tid_task_map);
     s_tid_task_map = NULL;
+    PF_FREE(s_loaded);
+    s_loaded = NULL;
+    s_nloaded = s_loaded_cap = 0;
+}
+
+static int compare_block_seq(const void *a, const void *b)
+{
+    const PyTaskObject *ta = *(PyTaskObject* const*)a, *tb = *(PyTaskObject* const*)b;
+    uint64_t sa = ta->block_seq, sb = tb->block_seq;
+    if(sa != sb)
+        return (sa > sb) - (sa < sb);
+    /* Tasks from saves made before the sequences were kept all have 0 */
+    return (ta->started > tb->started) - (ta->started < tb->started);
+}
+
+static int compare_create_seq(const void *a, const void *b)
+{
+    const PyTaskObject *ta = *(PyTaskObject* const*)a, *tb = *(PyTaskObject* const*)b;
+    uint64_t sa = ta->create_seq, sb = tb->create_seq;
+    if(sa != sb)
+        return (sa > sb) - (sa < sb);
+    /* Tasks from saves made before the sequences were kept all have 0 */
+    return (ta->started > tb->started) - (ta->started < tb->started);
+}
+
+/* Every task in the table, in the order 'compare' gives; the caller frees the list */
+static size_t pytask_sorted(PyTaskObject ***out, int (*compare)(const void*, const void*))
+{
+    *out = PF_MALLOC(kh_size(s_tid_task_map) * sizeof(PyTaskObject*) + 1);
+    if(!*out)
+        return 0;
+    size_t ret = 0;
+    PyTaskObject *curr;
+    kh_foreach(s_tid_task_map, (uint32_t){0}, curr, {
+        (*out)[ret++] = curr;
+    });
+    qsort(*out, ret, sizeof(PyTaskObject*), compare);
+    return ret;
+}
+
+void S_Task_RunLoaded(void)
+{
+    assert(!ST_OFF_SCRIPT());
+    qsort(s_loaded, s_nloaded, sizeof(PyTaskObject*), compare_block_seq);
+    size_t nloaded = s_nloaded;
+    s_nloaded = 0;
+    for(size_t i = 0; i < nloaded; i++) {
+        bool success = Sched_RunSync(s_loaded[i]->tid);
+        assert(success);
+        (void)success;
+    }
+}
+
+void S_Task_DropLoaded(void)
+{
+    s_nloaded = 0;
+}
+
+void S_Task_GetSeqs(uint64_t *out_block, uint64_t *out_create)
+{
+    *out_block = s_block_seq;
+    *out_create = s_create_seq;
+}
+
+void S_Task_SetSeqs(uint64_t block, uint64_t create)
+{
+    s_block_seq = MAX(s_block_seq, block);
+    s_create_seq = MAX(s_create_seq, create);
+}
+
+static int pytask_awaited_event(const PyTaskObject *task)
+{
+    PyObject *args = task->req.args;
+    if(task->req.type != PYREQ_AWAIT_EVENT || !args || !PyTuple_Check(args)
+    || PyTuple_GET_SIZE(args) == 0 || !PyInt_Check(PyTuple_GET_ITEM(args, 0)))
+        return -1;
+    return (int)PyInt_AS_LONG(PyTuple_GET_ITEM(args, 0));
+}
+
+static bool pytask_frame_bound(const PyTaskObject *task)
+{
+    int event = pytask_awaited_event(task);
+    return event >= 0 && !G_Det_EventChained(event);
+}
+
+uint64_t S_Task_DetHash(const char *dump)
+{
+    assert(!ST_OFF_SCRIPT());
+
+    /* The frame's tasks, and those waiting on an event of the frames', run with
+     * the frames, which differ from run to run, so only the others are hashed,
+     * and the sequences by their order alone
+     */
+    PyTaskObject **tasks;
+    size_t nall = pytask_sorted(&tasks, compare_block_seq);
+    if(!tasks)
+        return 0;
+    size_t ntasks = 0;
+    for(size_t i = 0; i < nall; i++) {
+        if(!tasks[i]->internal && !tasks[i]->ui && !pytask_frame_bound(tasks[i])) {
+            tasks[ntasks++] = tasks[i];
+        }
+    }
+    uint64_t h = H64_SEED;
+    for(size_t i = 0; i < ntasks; i++) {
+        h = h64_mix_str(h, Py_TYPE(tasks[i])->tp_name);
+        h = h64_mix(h, (uint32_t)tasks[i]->req.type);
+        if(dump) {
+            printf("%s blocked %zu %s req %d event %d\n", dump, i, Py_TYPE(tasks[i])->tp_name,
+                tasks[i]->req.type, pytask_awaited_event(tasks[i]));
+        }
+    }
+    qsort(tasks, ntasks, sizeof(PyTaskObject*), compare_create_seq);
+    for(size_t i = 0; i < ntasks; i++) {
+        PyTaskObject *curr = tasks[i];
+        h = h64_mix_str(h, Py_TYPE(curr)->tp_name);
+        h = h64_mix(h64_mix(h, (uint32_t)curr->state), (uint32_t)curr->req.type);
+        h = h64_mix(h, curr->wake_tick);
+        if(dump) {
+            printf("%s task %zu %s state %d req %d wake %llu\n", dump, i, Py_TYPE(curr)->tp_name,
+                (int)curr->state, curr->req.type, (unsigned long long)curr->wake_tick);
+        }
+    }
+    PF_FREE(tasks);
+    if(dump) {
+        printf("%s tasks %zu\n", dump, ntasks);
+    }
+    return h64_final(h64_mix(h, ntasks));
 }
 
 /* Unwind every blocked task by injecting SystemExit into its thread state and
@@ -1719,24 +1893,27 @@ void S_Task_KillAll(void)
     int safety = 16;
     while(kh_size(s_tid_task_map) > 0 && safety-- > 0) {
 
-        size_t cap = kh_size(s_tid_task_map);
-        uint32_t *tids = PF_MALLOC(cap * sizeof(uint32_t));
-        if(!tids)
+        PyTaskObject **tasks;
+        size_t ntasks = pytask_sorted(&tasks, compare_create_seq);
+        if(!tasks)
             return;
+        uint32_t *tids = PF_MALLOC(ntasks * sizeof(uint32_t) + 1);
+        if(!tids) {
+            PF_FREE(tasks);
+            return;
+        }
 
         size_t ntids = 0;
-        PyTaskObject *curr;
-        uint32_t key;
-        (void)key;
-
-        kh_foreach(s_tid_task_map, key, curr, {
+        for(size_t i = 0; i < ntasks; i++) {
+            PyTaskObject *curr = tasks[i];
             if(curr->state == PYTASK_STATE_RUNNING) {
                 PyThreadState *saved = PyThreadState_Swap(curr->ts);
                 PyErr_SetNone(PyExc_SystemExit);
                 PyThreadState_Swap(saved);
                 tids[ntids++] = curr->tid;
             }
-        });
+        }
+        PF_FREE(tasks);
 
         if(ntids == 0) {
             PF_FREE(tids);

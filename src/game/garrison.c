@@ -61,6 +61,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "../perf/public/mem.h"
 
@@ -170,6 +171,8 @@ static khash_t(garrison)     *s_garrison_state_table;
 static khash_t(garrisonable) *s_garrisonable_state_table;
 static bool                   s_evict_on_lclick = false;
 static vec_evict_t            s_evicting;
+/* The units or garrisonables a tick looks at */
+static vec_entity_t           s_due;
 
 static char                   s_garrison_icon_path[512] = {0};
 static struct nk_style_item   s_bg_style = {0};
@@ -529,13 +532,57 @@ static bool adjacent(uint32_t unit, uint32_t garrisonable)
     }
 }
 
+static int compare_due(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
+/* A tick visits the units and the garrisonables in the order of their uids,
+ * not of the tables' slots, which a load lays out afresh; only those in a
+ * state the tick has work for, which are few
+ */
+static void due_sorted_garrisons(void)
+{
+    uint32_t uid;
+    struct garrison_state *gu;
+    vec_entity_reset(&s_due);
+    kh_foreach_val_ptr(s_garrison_state_table, uid, gu, {
+        if(gu->state == STATE_MOVING_TO_GARRISONABLE || gu->state == STATE_AWAITING_PICKUP) {
+            vec_entity_push(&s_due, uid);
+        }
+    });
+    if(vec_size(&s_due) > 1) {
+        qsort(&vec_AT(&s_due, 0), vec_size(&s_due), sizeof(uint32_t), compare_due);
+    }
+}
+
+static void due_sorted_garrisonables(void)
+{
+    uint32_t uid;
+    struct garrisonable_state *gb;
+    vec_entity_reset(&s_due);
+    kh_foreach_val_ptr(s_garrisonable_state_table, uid, gb, {
+        if(gb->state != STATE_IDLE) {
+            vec_entity_push(&s_due, uid);
+        }
+    });
+    if(vec_size(&s_due) > 1) {
+        qsort(&vec_AT(&s_due, 0), vec_size(&s_due), sizeof(uint32_t), compare_due);
+    }
+}
+
 static void on_20hz_tick(void *user, void *event)
 {
     uint32_t uid;
 
     /* Process GARRISON entities */
     struct garrison_state *gu_state;
-    kh_foreach_val_ptr(s_garrison_state_table, uid, gu_state, {
+    due_sorted_garrisons();
+    for(int i = 0; i < vec_size(&s_due); i++) {
+        uid = vec_AT(&s_due, i);
+        if(!(gu_state = gu_state_get(uid)))
+            continue;
         switch(gu_state->state) {
         case STATE_GARRISONED:
         case STATE_NOT_GARRISONED:
@@ -629,11 +676,15 @@ static void on_20hz_tick(void *user, void *event)
         }
         default: assert(0);
         }
-    });
+    }
 
     /* Process GARRISONABLE entities */
     struct garrisonable_state *gb_state;
-    kh_foreach_val_ptr(s_garrisonable_state_table, uid, gb_state, {
+    due_sorted_garrisonables();
+    for(int i = 0; i < vec_size(&s_due); i++) {
+        uid = vec_AT(&s_due, i);
+        if(!(gb_state = gb_state_get(uid)))
+            continue;
 
         enum nav_layer garrisonable_layer = Entity_NavLayer(uid);
         float garrisonable_radius = G_GetSelectionRadius(uid);
@@ -711,7 +762,7 @@ static void on_20hz_tick(void *user, void *event)
         }
         default: assert(0);
         }
-    });
+    }
 }
 
 static bool compare_uids(uint32_t *a, uint32_t *b)
@@ -888,6 +939,7 @@ bool G_Garrison_Init(const struct map *map)
     if((s_garrisonable_state_table = kh_init(garrisonable)) == NULL)
         goto fail_garrisonable;
     vec_evict_init(&s_evicting);
+    vec_entity_init(&s_due);
 
     struct nk_context ctx;
     nk_style_default(&ctx);
@@ -914,6 +966,7 @@ void G_Garrison_Shutdown(void)
     E_Global_Unregister(SDL_MOUSEBUTTONDOWN, on_mousedown);
     E_Global_Unregister(EVENT_UPDATE_UI, on_update_ui);
     vec_evict_destroy(&s_evicting);
+    vec_entity_destroy(&s_due);
     kh_destroy(garrisonable, s_garrisonable_state_table);
     kh_destroy(garrison, s_garrison_state_table);
 }

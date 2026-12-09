@@ -91,6 +91,13 @@ void Move_Shutdown(void);
 bool Move_HasWork(void);
 /* Drop the tick in flight and take up the orders given */
 void Move_FlushWork(void);
+/* After the flush of a save: finishes the formations' work under way and lays
+ * out the tables whose walks decide the order of the simulation as a load
+ * lays them out, so that the saving session goes on as the loaded one does
+ */
+void Move_SaveBarrier(void);
+/* Where the save barrier gets the world from, filled as for a tick */
+void Move_SetWorldSource(const struct move_world *(*fill)(void));
 
 int  Move_HzCount(enum movement_hz hz);
 /* The configured rate, which the next tick submitted runs at */
@@ -249,6 +256,8 @@ void           Move_Formation_RenderPlacement(const vec_entity_t *ents, vec2_t p
 
 bool           Move_Formation_SaveState(struct SDL_RWops *stream);
 bool           Move_Formation_LoadState(struct SDL_RWops *stream);
+/* Hashes the formations for the determinism checks (G_Det_RegisterModule) */
+uint64_t       Move_Formation_DetHash(const char *dump);
 
 /*###########################################################################*/
 /* MOVEMENT WANDERING                                                        */

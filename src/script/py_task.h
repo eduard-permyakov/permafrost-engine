@@ -50,6 +50,15 @@ void      S_Task_Flush(void);
 uint64_t  S_Task_SliceWork(void);
 /* Ends the running script task's slice where it stands, as its yield_ would, once it has run 'bound' of them */
 bool      S_Task_GiveWay(uint64_t bound);
+/* Runs the tasks a load made, in the order they blocked in before the save */
+void      S_Task_RunLoaded(void);
+/* Forgets the tasks a failed load made */
+void      S_Task_DropLoaded(void);
+/* The counters the tasks' block and creation sequences are drawn from */
+void      S_Task_GetSeqs(uint64_t *out_block, uint64_t *out_create);
+void      S_Task_SetSeqs(uint64_t block, uint64_t create);
+/* Hashes the tasks for the determinism checks */
+uint64_t  S_Task_DetHash(const char *dump);
 
 /* From inside a view task's slice: gives the script thread up, to take a call
  * or to run on in the next world window */

@@ -60,6 +60,8 @@ uint32_t G_Resource_Changes(const char *rname);
 
 bool G_Resource_SaveState(struct SDL_RWops *stream);
 bool G_Resource_LoadState(struct SDL_RWops *stream);
+/* Forgets the distances to the nearest stores, which a loaded session works out afresh */
+void G_Resource_SaveBarrier(void);
 
 #endif
 

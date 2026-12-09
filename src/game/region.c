@@ -52,6 +52,7 @@
 #include "../lib/public/pf_string.h"
 #include "../lib/public/khash.h"
 #include "../lib/public/vec.h"
+#include "../lib/public/hash64.h"
 #include "../perf/public/mem.h"
 
 #include <SDL.h>
@@ -126,6 +127,10 @@ KHASH_SET_INIT_STR(name)
 static const struct map *s_map;
 static khash_t(region)  *s_regions;
 static bool              s_render = false;
+/* The saved members stand until the entities are loaded: the loading places
+ * entities in an order that is not the one in which they met the regions
+ */
+static bool              s_loading = false;
 /* Keep track of which regions intersect every chunk, 
  * making a poor man's 2-level tree */
 static vec_str_t        *s_intersecting;
@@ -819,6 +824,7 @@ static void on_render_3d(void *user, void *event)
 
 bool G_Region_Init(const struct map *map)
 {
+    s_loading = false;
     s_regions = kh_init(region);
     if(!s_regions)
         goto fail_regions;
@@ -897,6 +903,9 @@ void G_Region_Shutdown(void)
 
     kh_destroy(name, s_dirty);
     kh_destroy(region, s_regions);
+    /* A session saved or loaded with no map finds no regions */
+    s_dirty = NULL;
+    s_regions = NULL;
     E_Global_Unregister(EVENT_RENDER_3D_POST, on_render_3d);
     s_map = NULL;
 }
@@ -1145,21 +1154,34 @@ bool G_Region_ContainsEnt(const char *name, uint32_t uid)
 
 void G_Region_RemoveRef(uint32_t uid, vec2_t oldpos)
 {
+    if(s_loading)
+        return;
     regions_remove_ent(uid, oldpos);
+}
+
+void G_Region_LoadEnd(void)
+{
+    s_loading = false;
 }
 
 void G_Region_AddRef(uint32_t uid, vec2_t newpos)
 {
+    if(s_loading)
+        return;
     regions_add_ent(uid, newpos);
 }
 
 void G_Region_MoveRef(uint32_t uid, vec2_t oldpos, vec2_t newpos)
 {
+    if(s_loading)
+        return;
     regions_move_ent(uid, oldpos, newpos);
 }
 
 void G_Region_RemoveEnt(uint32_t uid)
 {
+    if(s_loading)
+        return;
     vec2_t pos = G_Pos_GetXZ(uid);
     regions_remove_ent(uid, pos);
 }
@@ -1463,12 +1485,102 @@ bool G_Region_SaveState(struct SDL_RWops *stream)
         Sched_TryYield();
     }
 
+    /* Who carries each region's aura: those a loaded session would give it to afresh have it already */
+    struct attr num_aura_regions = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = kh_size(s_regions)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_aura_regions, "num_aura_regions"));
+
+    const char *key;
+    struct region *reg;
+    kh_foreach_val_ptr(s_regions, key, reg, {
+
+        struct attr reg_name = (struct attr){ .type = TYPE_STRING, };
+        pf_strlcpy(reg_name.val.as_string, key, sizeof(reg_name.val.as_string));
+        CHK_TRUE_RET(Attr_Write(stream, &reg_name, "reg_name"));
+
+        struct attr num_aura = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = reg->aura_ents ? kh_size(reg->aura_ents) : 0
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &num_aura, "num_aura"));
+        if(!reg->aura_ents)
+            continue;
+
+        uint32_t member;
+        kh_foreach_key(reg->aura_ents, member, {
+            struct attr aura_ent = (struct attr){
+                .type = TYPE_INT,
+                .val.as_int = member
+            };
+            CHK_TRUE_RET(Attr_Write(stream, &aura_ent, "aura_ent"));
+        });
+        Sched_TryYield();
+    });
+
     return true;
+}
+
+static uint64_t members_hash(khash_t(uid) *members, size_t *count)
+{
+    vec_entity_t sorted;
+    vec_entity_init(&sorted);
+    uint32_t uid;
+    kh_foreach_key(members, uid, {
+        vec_entity_push(&sorted, uid);
+    });
+    if(vec_size(&sorted) > 1) {
+        qsort(sorted.array, vec_size(&sorted), sizeof(uint32_t), compare_uids);
+    }
+    uint64_t h = H64_SEED;
+    for(int i = 0; i < vec_size(&sorted); i++) {
+        h = h64_mix(h, vec_AT(&sorted, i));
+    }
+    *count = vec_size(&sorted);
+    vec_entity_destroy(&sorted);
+    return h64_final(h);
+}
+
+uint64_t G_Region_DetHash(const char *dump)
+{
+    if(!s_regions)
+        return 0;
+
+    vec_str_t names;
+    vec_str_init(&names);
+    const char *key;
+    kh_foreach_key(s_regions, key, {
+        vec_str_push(&names, key);
+    });
+    qsort(names.array, vec_size(&names), sizeof(const char*), compare_names);
+
+    uint64_t h = H64_SEED;
+    for(int i = 0; i < vec_size(&names); i++) {
+        const char *name = vec_AT(&names, i);
+        struct region *reg = &kh_value(s_regions, kh_get(region, s_regions, name));
+        size_t ncurr, nprev, naura = 0;
+        uint64_t curr = members_hash(reg->curr_ents, &ncurr);
+        uint64_t prev = members_hash(reg->prev_ents, &nprev);
+        uint64_t aura = reg->aura_ents ? members_hash(reg->aura_ents, &naura) : 0;
+        bool dirty = kh_get(name, s_dirty, name) != kh_end(s_dirty);
+        h = h64_mix_str(h, name);
+        h = h64_mix(h64_mix(h64_mix(h, curr), prev), aura);
+        h = h64_mix(h, dirty);
+        if(dump) {
+            printf("%s %s curr %zu %016llx prev %zu %016llx aura %zu dirty %d\n", dump, name,
+                ncurr, (unsigned long long)curr, nprev, (unsigned long long)prev, naura, dirty);
+        }
+    }
+    h = h64_mix(h, vec_size(&names));
+    vec_str_destroy(&names);
+    return h64_final(h);
 }
 
 bool G_Region_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
+    s_loading = true;
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_BOOL);
@@ -1584,6 +1696,12 @@ bool G_Region_LoadState(struct SDL_RWops *stream)
         Sched_TryYield();
     }
 
+    /* The regions the load itself dirtied were not, but for those the save lists */
+    kh_clear(name, s_dirty);
+
+    /* A session saved with no regions ends here */
+    if(!Attr_NextKeyIs(stream, "num_dirty"))
+        return true;
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     const size_t num_dirty = attr.val.as_int;
@@ -1602,6 +1720,36 @@ bool G_Region_LoadState(struct SDL_RWops *stream)
         Sched_TryYield();
     }
 
+    /* Saves made before the auras' carriers were kept end here */
+    if(!Attr_NextKeyIs(stream, "num_aura_regions"))
+        return true;
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const size_t num_aura_regions = attr.val.as_int;
+
+    for(int i = 0; i < num_aura_regions; i++) {
+
+        struct attr name;
+        CHK_TRUE_RET(Attr_Parse(stream, &name, true));
+        CHK_TRUE_RET(name.type == TYPE_STRING);
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        const size_t num_aura = attr.val.as_int;
+
+        khiter_t k = kh_get(region, s_regions, name.val.as_string);
+        CHK_TRUE_RET(k != kh_end(s_regions));
+        struct region *reg = &kh_val(s_regions, k);
+
+        for(int j = 0; j < num_aura; j++) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            if(reg->aura_ents) {
+                kh_put(uid, reg->aura_ents, attr.val.as_int, &(int){0});
+            }
+        }
+        Sched_TryYield();
+    }
     return true;
 }
 

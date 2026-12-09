@@ -140,6 +140,11 @@ static bool uids_equal(const uint32_t *a, const uint32_t *b)
     return (*a == *b);
 }
 
+static int uids_order(const uint32_t *a, const uint32_t *b)
+{
+    return (*a > *b) - (*a < *b);
+}
+
 static void wide_remove(uint32_t uid, bool positioned, vec2_t xz);
 
 static int filter_garrisoned(khash_t(id) *flags, uint32_t *candidates, int count)
@@ -550,7 +555,14 @@ uint64_t G_Pos_DetHash(const char *dump)
     uint32_t uid;
     vec3_t pos;
 
+    size_t nmarkers = 0;
+
+    /* Move markers are the saving session's alone */
     kh_foreach(s_postable, uid, pos, {
+        if(G_FlagsGet(uid) & ENTITY_FLAG_MARKER) {
+            nmarkers++;
+            continue;
+        }
         uint64_t h = h64_mix(H64_SEED, uid);
         h = h64_mix_vec3(h, pos);
         sum += h64_final(h);
@@ -559,7 +571,19 @@ uint64_t G_Pos_DetHash(const char *dump)
             printf("%s %u pos %a %a %a\n", dump, uid, pos.x, pos.y, pos.z);
         }
     });
-    return h64_final(h64_mix(sum, kh_size(s_postable)));
+
+    /* The order the grid's cells keep their entities in, which queries return */
+    if(!s_postree.dirty) {
+        uint64_t layout = H64_SEED;
+        for(size_t i = 0; i < s_postree.nrecs; i++) {
+            uint32_t curr = s_postree.records[i];
+            if(G_FlagsGet(curr) & ENTITY_FLAG_MARKER)
+                continue;
+            layout = h64_mix(layout, curr);
+        }
+        sum += h64_final(layout);
+    }
+    return h64_final(h64_mix(sum, kh_size(s_postable) - nmarkers));
 }
 
 void G_Pos_Garrison(uint32_t uid)
@@ -643,6 +667,7 @@ bool G_Pos_Init(const struct map *map)
     float zmax = center.z + (res.tile_h * res.chunk_h * Z_COORDS_PER_TILE) / 2.0f;
 
     bg_ent_init(&s_postree, xmin, xmax, zmin, zmax, uids_equal);
+    bg_ent_set_order(&s_postree, uids_order);
     if(!bg_ent_reserve(&s_postree, POSBUF_INIT_SIZE)) {
         kh_destroy(pos, s_postable);
         return false;
@@ -655,6 +680,7 @@ bool G_Pos_Init(const struct map *map)
     }
     for(int i = 0; i < NREACH_BANDS; i++) {
         bg_ent_init(&s_widetree[i], xmin, xmax, zmin, zmax, uids_equal);
+        bg_ent_set_order(&s_widetree[i], uids_order);
         s_wide_count[i] = 0;
         s_wide_max[i] = 0.0f;
     }

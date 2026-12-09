@@ -43,5 +43,8 @@
 bool G_Det_Init(void);
 /* The event stream's hash starts anew with the session */
 void G_Det_ClearState(void);
+/* The event stream's hash goes on from the saved session's */
+bool G_Det_SaveState(struct SDL_RWops *stream);
+bool G_Det_LoadState(struct SDL_RWops *stream);
 
 #endif

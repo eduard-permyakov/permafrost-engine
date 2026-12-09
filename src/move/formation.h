@@ -109,6 +109,10 @@ void           Move_Formation_SetGatherActive(bool active);
  * was given, whose shared view a publish of the map's changes would rewrite
  */
 void           Move_Formation_FinishSnapshotReaders(void);
+/* Finishes the assignment and cell field work under way and takes up its
+ * results and the queued refreshes, then lays the tables out as a load does
+ */
+void           Move_Formation_SaveBarrier(void);
 
 /* Size one shell per group, from the innermost group outwards. 'counts' is
  * ordered from the outermost group to the innermost and must hold no zeroes.

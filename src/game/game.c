@@ -70,6 +70,7 @@
 #include "../anim/public/anim.h"
 #include "../map/public/map.h"
 #include "../map/public/tile.h"
+#include "../nav/public/nav.h"
 #include "../audio/public/audio.h"
 #include "../phys/public/phys.h"
 #include "../phys/public/collision.h"
@@ -2682,6 +2683,38 @@ bool G_HasWork(void)
     return G_Combat_HasWork() || Move_HasWork();
 }
 
+void G_ApplyPendingRemovals(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    g_remove_queued_from_sim();
+}
+
+bool G_HasPendingRemovals(void)
+{
+    return vec_size(&s_gs.removed) > 0;
+}
+
+void G_SaveBarrier(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    G_ScriptView_Invalidate();
+    /* Without a map the modules hold nothing */
+    if(!s_gs.map)
+        return;
+    G_Automation_SaveBarrier();
+    G_Harvester_SaveBarrier();
+    G_Duty_SaveBarrier();
+    G_Posts_SaveBarrier();
+    G_Resource_SaveBarrier();
+    /* In the order a load settles them */
+    G_District_Settle();
+    G_Automation_Settle();
+    G_Harvester_Settle();
+    N_SaveBarrier();
+    Move_SaveBarrier();
+    G_Pos_Cleanup();
+}
+
 void G_ClearRenderWork(void)
 {
     Engine_WaitRenderWorkDone();
@@ -3062,6 +3095,9 @@ void G_SimTickBegin(void)
 {
     ASSERT_IN_MAIN_THREAD();
     Perf_RecordSimTick(G_SimTick());
+    /* A failed load can leave the modules torn down */
+    if(!s_gs.map)
+        return;
     /* What was let go of in the last tick, or between ticks, leaves at the
      * same point of every run
      */
@@ -3080,9 +3116,9 @@ void G_SimTickEnd(void)
 {
     ASSERT_IN_MAIN_THREAD();
 
-    if(s_gs.map) {
-        G_Region_Update();
-    }
+    if(!s_gs.map)
+        return;
+    G_Region_Update();
     G_Fog_FlushUpdates();
     G_Pos_Cleanup();
 }
@@ -3511,6 +3547,9 @@ void G_FlagsSet(uint32_t uid, uint32_t flags)
     ASSERT_IN_MAIN_THREAD();
 
     khiter_t k = kh_get(id, s_gs.ent_flag_map, uid);
+    /* The pickler writes attributes back to test them; that changes nothing */
+    if(k != kh_end(s_gs.ent_flag_map) && kh_value(s_gs.ent_flag_map, k) == flags)
+        return;
     int rehash = 0;
     if(k == kh_end(s_gs.ent_flag_map)) {
         int status;
@@ -5155,7 +5194,37 @@ bool G_SaveEntityState(SDL_RWops *stream)
     };
     CHK_TRUE_RET(Attr_Write(stream, &sim_rng, "sim_rng"));
 
+    CHK_TRUE_RET(G_Det_SaveState(stream));
+
+    struct attr district_rules = (struct attr){
+        .type = TYPE_BOOL,
+        .val.as_bool = G_District_GetRules()
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &district_rules, "district_rules"));
+
     return true;
+}
+
+/* A unit inside a building is re-created where it stood, seen and counted
+ * there, as it was not once it went in: it is taken out of sight again
+ */
+static void g_hide_garrisoned(void)
+{
+    vec_entity_t garrisoned;
+    vec_entity_init(&garrisoned);
+    uint32_t uid;
+    kh_foreach_key(s_gs.active, uid, {
+        if(G_FlagsGet(uid) & ENTITY_FLAG_GARRISONED) {
+            vec_entity_push(&garrisoned, uid);
+        }
+    });
+    if(vec_size(&garrisoned) > 1) {
+        qsort(&vec_AT(&garrisoned, 0), vec_size(&garrisoned), sizeof(uint32_t), compare_uids);
+    }
+    for(int i = 0; i < vec_size(&garrisoned); i++) {
+        G_Pos_Garrison(vec_AT(&garrisoned, i));
+    }
+    vec_entity_destroy(&garrisoned);
 }
 
 bool G_LoadEntityState(SDL_RWops *stream)
@@ -5292,6 +5361,29 @@ bool G_LoadEntityState(SDL_RWops *stream)
         }
     }
 
+    /* Saves made before the event chain and the district rules were kept end here */
+    if(Attr_NextKeyIs(stream, "det_event_chain") && !G_Det_LoadState(stream)) {
+        fprintf(stderr, "Could not load the determinism checks' event chain.\n");
+        return false;
+    }
+    if(Attr_NextKeyIs(stream, "district_rules")) {
+        struct attr attr;
+        if(!Attr_Parse(stream, &attr, true) || attr.type != TYPE_BOOL) {
+            fprintf(stderr, "Could not load the district rules.\n");
+            return false;
+        }
+        G_District_SetRules(attr.val.as_bool);
+    }
+
+    if(s_gs.map) {
+        g_hide_garrisoned();
+        G_District_Settle();
+        G_Automation_Settle();
+        G_Harvester_Settle();
+        G_Fog_FlushUpdates();
+        G_Pos_Cleanup();
+    }
+    G_Region_LoadEnd();
     return true;
 }
 

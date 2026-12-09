@@ -42,5 +42,7 @@ struct map;
 
 bool G_District_Init(const struct map *map);
 void G_District_Shutdown(void);
+/* Brings the fields up to date at once, where a save leaves them and a load takes them up */
+void G_District_Settle(void);
 
 #endif

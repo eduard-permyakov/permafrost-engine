@@ -58,6 +58,7 @@
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "../perf/public/mem.h"
 
 #undef PF_MALLOC
@@ -68,6 +69,7 @@
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_GAME, MEM_SUB_GAME_DUTY)
 
 #define ARR_SIZE(a)         (sizeof(a)/sizeof((a)[0]))
+#define MIN(a, b)           ((a) < (b) ? (a) : (b))
 #define MAX_GOODS           (16)
 /* Resumes that come to nothing in a row before the duty is given up */
 #define MAX_FAILS           (3)
@@ -79,6 +81,7 @@
 #define GATHER_WAIT_CHECKS  (30)
 /* How long a tag waits for the duty it was set for */
 #define TAG_TICKS           (1)
+#define WAIT_CHECK_MAX      (512)
 
 #define CHK_TRUE_RET(_pred)             \
     do{                                 \
@@ -112,6 +115,7 @@ struct tag {
 KHASH_MAP_INIT_INT(tag, struct tag)
 
 static void on_20hz_tick(void *user, void *event);
+static int  compare_uids(const void *a, const void *b);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -122,6 +126,8 @@ static khash_t(counts) *s_counts;
 /* Who gives a unit's next duty, set by the one about to give it */
 static khash_t(tag)    *s_tags;
 static uint32_t         s_tick;
+/* The uid the last capped pass of the waiting duties checked, which the next begins after */
+static uint32_t         s_wait_cursor;
 static const struct map *s_map;
 
 /*****************************************************************************/
@@ -381,23 +387,40 @@ static void resume_waiting_gatherer(uint32_t uid, struct duty *d)
     }
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
 static void check_waiting(void)
 {
-    uint32_t waiting[512];
+    uint32_t *waiting = PF_MALLOC(kh_size(s_duties) * sizeof(uint32_t) + 1);
     size_t nwaiting = 0;
+    if(!waiting)
+        return;
 
     uint32_t uid;
     struct duty *d;
     kh_foreach_val_ptr(s_duties, uid, d, {
-        if(nwaiting == ARR_SIZE(waiting))
-            break;
         if(d->waiting) {
             waiting[nwaiting++] = uid;
         }
     });
+    /* In the order of the uids, not of the table's slots. A check takes at most
+     * WAIT_CHECK_MAX of them, going on after the last one the check before took
+     */
+    qsort(waiting, nwaiting, sizeof(uint32_t), compare_uids);
+    size_t first = 0;
+    if(nwaiting > WAIT_CHECK_MAX) {
+        while(first < nwaiting && waiting[first] <= s_wait_cursor)
+            first++;
+    }
+    size_t ncheck = MIN(nwaiting, WAIT_CHECK_MAX);
+    s_wait_cursor = (nwaiting > WAIT_CHECK_MAX) ? waiting[(first + ncheck - 1) % nwaiting] : 0;
 
-    for(int i = 0; i < nwaiting; i++) {
-        uid = waiting[i];
+    for(size_t i = 0; i < ncheck; i++) {
+        uid = waiting[(first + i) % nwaiting];
         d = duty_get(uid);
         if(!d || !G_EntityExists(uid) || G_EntityIsZombie(uid))
             continue;
@@ -413,6 +436,7 @@ static void check_waiting(void)
             resume_supply(uid, d);
         }
     }
+    PF_FREE(waiting);
 }
 
 /* The 20 Hz ticks the simulation has run, which a loaded session takes up from the saved one */
@@ -443,6 +467,7 @@ bool G_Duty_Init(const struct map *map)
     if(!(s_tags = kh_init(tag)))
         goto fail_tags;
     s_tick = ticks_run();
+    s_wait_cursor = 0;
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     return true;
 
@@ -815,15 +840,43 @@ bool G_Duty_SaveState(struct SDL_RWops *stream)
         struct attr good = (struct attr){ .type = TYPE_STRING };
         pf_strlcpy(good.val.as_string, d.good, sizeof(good.val.as_string));
         CHK_TRUE_RET(Attr_Write(stream, &good, "duty_good"));
+
+        struct attr fails = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = d.fails
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &fails, "duty_fails"));
         Sched_TryYield();
     });
+
+    struct attr cursor = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = (int)s_wait_cursor
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &cursor, "duty_wait_cursor"));
     return true;
+}
+
+void G_Duty_SaveBarrier(void)
+{
+    kh_clear(tag, s_tags);
 }
 
 bool G_Duty_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
     s_tick = ticks_run();
+    kh_clear(tag, s_tags);
+
+    /* The saved duties are all there were: those other modules' loads gave out go */
+    uint32_t key;
+    struct duty *given;
+    (void)key;
+    kh_foreach_val_ptr(s_duties, key, given, {
+        count_add(given->target, given->kind, given->good, -1);
+    });
+    kh_clear(duty, s_duties);
+
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     const size_t num_duties = attr.val.as_int;
@@ -841,6 +894,13 @@ bool G_Duty_LoadState(struct SDL_RWops *stream)
         bool waiting = attr.val.as_bool;
         CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
         CHK_TRUE_RET(attr.type == TYPE_STRING);
+
+        /* Saves made before the failures were kept count them afresh */
+        struct attr fails = (struct attr){ .type = TYPE_INT, .val.as_int = 0 };
+        if(Attr_NextKeyIs(stream, "duty_fails")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &fails, true));
+            CHK_TRUE_RET(fails.type == TYPE_INT);
+        }
 
         uint32_t uid = vals[0];
         CHK_TRUE_RET(vals[1] > DUTY_NONE && vals[1] <= DUTY_INGREDIENT);
@@ -865,7 +925,16 @@ bool G_Duty_LoadState(struct SDL_RWops *stream)
         };
         pf_strlcpy(d->good, attr.val.as_string, sizeof(d->good));
         count_add(d->target, d->kind, d->good, 1);
+        d->fails = fails.val.as_int;
         Sched_TryYield();
+    }
+
+    /* Saves made before the waiting duties' cursor was kept begin from the first */
+    s_wait_cursor = 0;
+    if(Attr_NextKeyIs(stream, "duty_wait_cursor")) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        s_wait_cursor = (uint32_t)attr.val.as_int;
     }
     return true;
 }

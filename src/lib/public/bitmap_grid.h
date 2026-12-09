@@ -295,6 +295,10 @@ static inline uint64_t bg_keep_bits_below(uint64_t w, int bit_hi)
         /* Caller-supplied equality test on payloads (delete uses this to                  */  \
         /* disambiguate when multiple records share a position).                           */  \
         bool    (*comparator)(const type *a, const type *b);                                   \
+        /* Optional order cleanup() puts the records of each cell in, so that              */  \
+        /* the layout after it is a function of the records alone, not of                  */  \
+        /* the order they were put in (NULL: keep that order).                             */  \
+        int     (*order)(const type *a, const type *b);                                        \
         /* True when there are deletes-since-last-cleanup or unmerged                      */  \
         /* overflow. The wide-query fast path requires dirty == false so                   */  \
         /* that [0, nrecs) covers exactly the live elements.                               */  \
@@ -334,6 +338,8 @@ static inline uint64_t bg_keep_bits_below(uint64_t w, int bit_hi)
                                           float miny, float maxy,                              \
                                           type *out, int maxout);                              \
     scope void   bg_##name##_cleanup(bg(name) *bg);                                            \
+    scope void   bg_##name##_set_order(bg(name) *bg,                                           \
+                                       int (*order)(const type*, const type*));                \
     scope void   bg_##name##_print(bg(name) *bg);
 
 /* ============================================================================
@@ -1571,6 +1577,34 @@ static inline uint64_t bg_keep_bits_below(uint64_t w, int bit_hi)
     /* is fine -- correctness is unaffected, only the wide-query fast path                 */  \
     /* requires a clean tree.                                                              */  \
                                                                                                \
+    /* Insertion sort of one cell's run: the runs are short and come mostly                */  \
+    /* in order, with the records inserted since the last cleanup at the end.              */  \
+    static inline void _bg_##name##_sort_run(const bg(name) *bg, int32_t *xs, int32_t *ys,     \
+                                             type *records, int32_t start, int32_t n)          \
+    {                                                                                          \
+        for(int32_t i = start + 1; i < start + n; i++) {                                       \
+            int32_t x = xs[i], y = ys[i];                                                      \
+            type rec = records[i];                                                             \
+            int32_t j = i;                                                                     \
+            while(j > start && bg->order(&records[j - 1], &rec) > 0) {                         \
+                xs[j] = xs[j - 1];                                                             \
+                ys[j] = ys[j - 1];                                                             \
+                records[j] = records[j - 1];                                                   \
+                j--;                                                                           \
+            }                                                                                  \
+            xs[j] = x;                                                                         \
+            ys[j] = y;                                                                         \
+            records[j] = rec;                                                                  \
+        }                                                                                      \
+    }                                                                                          \
+                                                                                               \
+    scope void bg_##name##_set_order(bg(name) *bg,                                             \
+                                     int (*order)(const type*, const type*))                   \
+    {                                                                                          \
+        bg->order = order;                                                                     \
+        bg->dirty = true;                                                                      \
+    }                                                                                          \
+                                                                                               \
     scope void bg_##name##_cleanup(bg(name) *bg)                                               \
     {                                                                                          \
         if(bg->dirty) {                                                                        \
@@ -1618,6 +1652,8 @@ static inline uint64_t bg_keep_bits_below(uint64_t w, int bit_hi)
                     curr = bg->nexts[curr];                                                    \
                 }                                                                              \
                 int32_t cell_size = cursor - cell_start;                                       \
+                if(bg->order && cell_size > 1)                                                 \
+                    _bg_##name##_sort_run(bg, nxs, nys, nrec, cell_start, cell_size);          \
                 if(cell_size > 0) {                                                            \
                     c->packed_start = cell_start;                                              \
                     c->packed_size  = cell_size;                                               \

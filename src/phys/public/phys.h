@@ -99,6 +99,8 @@ bool     P_Projectile_VelocityForTarget(vec3_t src, vec3_t dst, float init_speed
 
 bool     P_Projectile_SaveState(struct SDL_RWops *stream);
 bool     P_Projectile_LoadState(struct SDL_RWops *stream);
+/* Hashes the projectiles in flight for the determinism checks (G_Det_RegisterModule) */
+uint64_t P_Projectile_DetHash(const char *dump);
 void     P_Projectile_ClearState(void);
 
 #endif

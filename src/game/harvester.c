@@ -60,6 +60,7 @@
 #include "../lib/public/hash64.h"
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
@@ -139,6 +140,8 @@ static void *pmalloc(size_t size);
 static void *pcalloc(size_t n, size_t size);
 static void *prealloc(void *ptr, size_t size);
 static void  pfree(void *ptr);
+static int   compare_uids(const void *a, const void *b);
+static void  places_forget(void);
 
 #undef kmalloc
 #undef kcalloc
@@ -3181,13 +3184,32 @@ static void counts_rebuild(void)
     }
     uint32_t uid;
     struct hstate *hs;
+
+    /* Counted in the order of the uids, not of the table's slots, which a load lays out afresh */
+    vec_entity_t uids;
+    vec_entity_init(&uids);
     kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
+        vec_entity_push(&uids, uid);
+    });
+    if(vec_size(&uids) > 1) {
+        qsort(&vec_AT(&uids, 0), vec_size(&uids), sizeof(uint32_t), compare_uids);
+    }
+    for(int i = 0; i < vec_size(&uids); i++) {
+        uid = vec_AT(&uids, i);
+        hs = hstate_get(uid);
         hs->counted_node = NULL_UID;
         hs->counted_name = NULL;
         hs->counted_faction = -1;
         gather_sync(uid, hs);
-    });
+    }
+    vec_entity_destroy(&uids);
     s_counts_stale = false;
+}
+
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
 }
 
 static void counts_update(void)
@@ -4930,7 +4952,8 @@ uint64_t G_Harvester_DetHashMemos(const char *dump)
         printf("%s tick %u clears %llu places_tick %u stale %d nreach %u\n", dump, s_tick,
             (unsigned long long)s_reach_clears, s_places_tick, s_counts_stale, (unsigned)kh_size(s_reach_memo));
     }
-    uint64_t h = h64_mix(h64_mix(h64_mix(sum, s_tick), s_reach_clears), s_places_tick);
+    /* The clears are the process's count, which a load does not restore */
+    uint64_t h = h64_mix(h64_mix(sum, s_tick), s_places_tick);
     return h64_final(h64_mix(h, s_counts_stale));
 }
 
@@ -5164,9 +5187,62 @@ bool G_Harvester_SaveState(struct SDL_RWops *stream)
             .val.as_int = curr.gather_for
         };
         CHK_TRUE_RET(Attr_Write(stream, &gather_for, "gather_for"));
+
+        struct attr trip[] = {
+            {.type = TYPE_INT,  .val.as_int = curr.trip_start_s},
+            {.type = TYPE_INT,  .val.as_int = curr.top_ups},
+            {.type = TYPE_INT,  .val.as_int = curr.reach_site},
+            {.type = TYPE_INT,  .val.as_int = curr.reach_fails},
+            {.type = TYPE_INT,  .val.as_int = curr.still_ticks},
+            {.type = TYPE_INT,  .val.as_int = curr.press_ticks},
+            {.type = TYPE_VEC2, .val.as_vec2 = curr.press_pos},
+            {.type = TYPE_INT,  .val.as_int = curr.press_target},
+            {.type = TYPE_INT,  .val.as_int = curr.nfailed},
+        };
+        for(int i = 0; i < ARR_SIZE(trip); i++) {
+            CHK_TRUE_RET(Attr_Write(stream, &trip[i], "trip_state"));
+        }
+        for(int i = 0; i < curr.nfailed; i++) {
+            struct attr failed = (struct attr){
+                .type = TYPE_INT,
+                .val.as_int = curr.failed[i]
+            };
+            CHK_TRUE_RET(Attr_Write(stream, &failed, "trip_failed"));
+        }
         Sched_TryYield();
     });
     return true;
+}
+
+void G_Harvester_SaveBarrier(void)
+{
+    kh_clear(reach, s_reach_memo);
+    places_forget();
+
+    /* The lists come out as a load notes them, in the order the save writes the harvesters */
+    bound_clear(s_enroute);
+    bound_clear(s_pickups);
+    bound_clear(s_feeders);
+    uint32_t uid;
+    struct hstate *hs;
+    kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
+        bound_note(s_pickups, uid, hs->transport_src_uid);
+        bound_note(s_enroute, uid, hs->transport_dest_uid);
+        bound_note(s_feeders, uid, hs->gather_for);
+    });
+}
+
+static void places_forget(void)
+{
+    if(s_places) {
+        kh_clear(places, s_places);
+    }
+    s_places_tick = UINT32_MAX;
+}
+
+void G_Harvester_Settle(void)
+{
+    counts_rebuild();
 }
 
 bool G_Harvester_LoadState(struct SDL_RWops *stream)
@@ -5174,6 +5250,7 @@ bool G_Harvester_LoadState(struct SDL_RWops *stream)
     struct attr attr;
     s_counts_stale = true;
     s_tick = ticks_run();
+    places_forget();
     bound_clear(s_enroute);
     bound_clear(s_pickups);
     bound_clear(s_feeders);
@@ -5423,6 +5500,31 @@ bool G_Harvester_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(attr.type == TYPE_INT);
             hs->gather_for = attr.val.as_int;
             bound_note(s_feeders, uid, hs->gather_for);
+        }
+        /* Saves made before a trip's own state was kept start it over */
+        if(Attr_NextKeyIs(stream, "trip_state")) {
+            struct attr a[9];
+            static const int types[ARR_SIZE(a)] = {TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT,
+                                                   TYPE_INT, TYPE_VEC2, TYPE_INT, TYPE_INT};
+            for(int j = 0; j < ARR_SIZE(a); j++) {
+                CHK_TRUE_RET(Attr_Parse(stream, &a[j], true));
+                CHK_TRUE_RET(a[j].type == types[j]);
+            }
+            hs->trip_start_s = a[0].val.as_int;
+            hs->top_ups = a[1].val.as_int;
+            hs->reach_site = a[2].val.as_int;
+            hs->reach_fails = a[3].val.as_int;
+            hs->still_ticks = a[4].val.as_int;
+            hs->press_ticks = a[5].val.as_int;
+            hs->press_pos = a[6].val.as_vec2;
+            hs->press_target = a[7].val.as_int;
+            CHK_TRUE_RET(a[8].val.as_int >= 0 && a[8].val.as_int <= MAX_FAILED);
+            hs->nfailed = a[8].val.as_int;
+            for(int j = 0; j < hs->nfailed; j++) {
+                CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+                CHK_TRUE_RET(attr.type == TYPE_INT);
+                hs->failed[j] = attr.val.as_int;
+            }
         }
         Sched_TryYield();
     };
