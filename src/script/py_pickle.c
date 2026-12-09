@@ -2730,7 +2730,8 @@ static int method_pickle(struct pickle_ctx *ctx, PyObject *obj, SDL_RWops *rw)
     }else{
         CHK_TRUE(pickle_obj(ctx, meth->im_self, rw), fail);
     }
-    CHK_TRUE(pickle_obj(ctx, meth->im_class, rw), fail);
+    /* One made as instancemethod(func, obj) has no class */
+    CHK_TRUE(pickle_obj(ctx, meth->im_class ? meth->im_class : Py_None, rw), fail);
 
     const char ops[] = {PF_EXTEND, PF_INSTMETHOD};
     CHK_TRUE(rw->write(rw, ops, ARR_SIZE(ops), 1), fail);
@@ -5523,7 +5524,7 @@ static int op_ext_instmethod(struct unpickle_ctx *ctx, SDL_RWops *rw)
     PyObject *self = vec_pobj_pop(&ctx->stack);
     PyObject *func = vec_pobj_pop(&ctx->stack);
 
-    PyObject *newmeth = PyMethod_New(func, (self == Py_None ? NULL : self), klass);
+    PyObject *newmeth = PyMethod_New(func, (self == Py_None ? NULL : self), (klass == Py_None ? NULL : klass));
     CHK_TRUE(newmeth, fail);
     vec_pobj_push(&ctx->stack, newmeth);
     ret = 0;
