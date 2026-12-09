@@ -241,12 +241,14 @@ ss_e Settings_Create(struct setting sett)
 
     khiter_t k = kh_get(setting, s_settings_table, sett.name);
     struct sval saved;
+    bool kept = false;
 
     if((k != kh_end(s_settings_table))
     && (saved = kh_value(s_settings_table, k).val, true)
     && (sett.validate && sett.validate(&saved)) ){
     
         sett.val = saved;
+        kept = true;
 
     }else {
 
@@ -266,7 +268,9 @@ ss_e Settings_Create(struct setting sett)
     if(sett.commit)
         sett.commit(&sett.val);
 
-    sett_priv_clear(sett.name);;
+    /* A value kept from one set for this run only stays out of the saved file */
+    if(!kept)
+        sett_priv_clear(sett.name);
     return SS_OKAY;
 }
 
