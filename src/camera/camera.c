@@ -39,6 +39,7 @@
 #include "public/camera.h"
 #include "../config.h"
 #include "../main.h"
+#include "../input.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
 #include "../phys/public/collision.h"
@@ -273,9 +274,9 @@ void Camera_MoveLeftTick(struct camera *cam)
     vec3_t   vdelta, left;
     
     if(!cam->prev_frame_ts)
-        cam->prev_frame_ts = SDL_GetTicks();
+        cam->prev_frame_ts = Input_Ticks();
 
-    uint32_t curr = SDL_GetTicks();
+    uint32_t curr = Input_Ticks();
     tdelta = curr - cam->prev_frame_ts;
 
     PFM_Vec3_Cross(&cam->front, &cam->up, &left);
@@ -296,9 +297,9 @@ void Camera_MoveRightTick(struct camera *cam)
     vec3_t   vdelta, left;
     
     if(!cam->prev_frame_ts)
-        cam->prev_frame_ts = SDL_GetTicks();
+        cam->prev_frame_ts = Input_Ticks();
 
-    uint32_t curr = SDL_GetTicks();
+    uint32_t curr = Input_Ticks();
     tdelta = curr - cam->prev_frame_ts;
 
     PFM_Vec3_Cross(&cam->front, &cam->up, &left);
@@ -319,9 +320,9 @@ void Camera_MoveFrontTick(struct camera *cam)
     vec3_t   vdelta;
     
     if(!cam->prev_frame_ts)
-        cam->prev_frame_ts = SDL_GetTicks();
+        cam->prev_frame_ts = Input_Ticks();
 
-    uint32_t curr = SDL_GetTicks();
+    uint32_t curr = Input_Ticks();
     tdelta = curr - cam->prev_frame_ts;
 
     PFM_Vec3_Scale(&cam->front, tdelta * cam->speed, &vdelta);
@@ -339,9 +340,9 @@ void Camera_MoveBackTick(struct camera *cam)
     vec3_t   vdelta;
     
     if(!cam->prev_frame_ts)
-        cam->prev_frame_ts = SDL_GetTicks();
+        cam->prev_frame_ts = Input_Ticks();
 
-    uint32_t curr = SDL_GetTicks();
+    uint32_t curr = Input_Ticks();
     tdelta = curr - cam->prev_frame_ts;
 
     PFM_Vec3_Scale(&cam->front, tdelta * cam->speed, &vdelta);
@@ -359,7 +360,7 @@ void Camera_MoveDirectionTick(struct camera *cam, vec3_t dir)
     vec3_t   vdelta;
 
     if(!cam->prev_frame_ts)
-        cam->prev_frame_ts = SDL_GetTicks();
+        cam->prev_frame_ts = Input_Ticks();
 
     float mag = sqrt(pow(dir.x,2) + pow(dir.y,2) + pow(dir.z,2));
     if(mag < EPSILON)
@@ -367,7 +368,7 @@ void Camera_MoveDirectionTick(struct camera *cam, vec3_t dir)
 
     PFM_Vec3_Normal(&dir, &dir);
 
-    uint32_t curr = SDL_GetTicks();
+    uint32_t curr = Input_Ticks();
     tdelta = curr - cam->prev_frame_ts;
 
     PFM_Vec3_Scale(&dir, tdelta * cam->speed, &vdelta);
@@ -432,7 +433,7 @@ void Camera_TickFinishPerspective(struct camera *cam)
     });
 
     /* Update our last timestamp */
-    cam->prev_frame_ts = SDL_GetTicks();
+    cam->prev_frame_ts = Input_Ticks();
 }
 
 void Camera_TickFinishPerspectiveUpsideDown(struct camera *cam)
@@ -472,7 +473,7 @@ void Camera_TickFinishPerspectiveUpsideDown(struct camera *cam)
     });
 
     /* Update our last timestamp */
-    cam->prev_frame_ts = SDL_GetTicks();
+    cam->prev_frame_ts = Input_Ticks();
 }
 
 void Camera_TickFinishOrthographic(struct camera *cam, vec2_t bot_left, vec2_t top_right)
@@ -503,7 +504,7 @@ void Camera_TickFinishOrthographic(struct camera *cam, vec2_t bot_left, vec2_t t
     });
 
     /* Update our last timestamp */
-    cam->prev_frame_ts = SDL_GetTicks();
+    cam->prev_frame_ts = Input_Ticks();
 }
 
 enum cam_projection Camera_GetProjection(const struct camera *cam)

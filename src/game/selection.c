@@ -47,6 +47,7 @@
 #include "../config.h"
 #include "../camera/public/camera.h"
 #include "../main.h"
+#include "../input.h"
 #include "../perf/public/perf.h"
 #include "../sched/public/sched.h"
 
@@ -173,7 +174,7 @@ static void on_render_ui(void *user, void *event)
         return;
 
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
 
     vec2_t signed_size = (vec2_t){mouse_x - s_ctx.mouse_down_coord.x, mouse_y - s_ctx.mouse_down_coord.y};
     const float width = 2.0f;
@@ -275,13 +276,13 @@ static void sel_make_frustum(struct camera *cam, vec2_t mouse_down, vec2_t mouse
 
 static bool sel_shift_pressed(void)
 {
-    const Uint8 *state = SDL_GetKeyboardState(NULL);
+    const Uint8 *state = Input_GetKeyboardState(NULL);
     return (state[SDL_SCANCODE_LSHIFT] || state[SDL_SCANCODE_RSHIFT]);
 }
 
 static bool sel_ctrl_pressed(void)
 {
-    const Uint8 *state = SDL_GetKeyboardState(NULL);
+    const Uint8 *state = Input_GetKeyboardState(NULL);
     return (state[SDL_SCANCODE_LCTRL] || state[SDL_SCANCODE_RCTRL]);
 }
 
@@ -291,7 +292,7 @@ static void sel_compute_hovered(struct camera *cam, const vec_entity_t *visible,
         return;
 
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
 
     vec3_t ray_origin = sel_unproject_mouse_coords(cam, (vec2_t){mouse_x, mouse_y}, -1.0f);
     vec3_t ray_far    = sel_unproject_mouse_coords(cam, (vec2_t){mouse_x, mouse_y}, 1.0f);

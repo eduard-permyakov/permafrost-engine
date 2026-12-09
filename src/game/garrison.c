@@ -47,6 +47,7 @@
 #include "builder.h"
 #include "position.h"
 #include "../main.h"
+#include "../input.h"
 #include "../ui.h"
 #include "../entity.h"
 #include "../event/public/event.h"
@@ -1406,7 +1407,7 @@ int G_Garrison_CurrContextualAction(void)
         return CTX_ACTION_NONE;
 
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
     if(S_UI_MouseOverWindow(mouse_x, mouse_y))
         return CTX_ACTION_NONE;
 

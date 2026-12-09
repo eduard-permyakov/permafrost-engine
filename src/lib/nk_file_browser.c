@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2020-2023 Eduard Permyakov 
+ *  Copyright (C) 2020-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -43,6 +43,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 
 #if defined(_WIN32)
@@ -69,6 +70,20 @@
 #define DEFAULT_DISK_ICON       "assets/icons/hard-drive-icon.png"
 #define SELECTOR_BAR_HEIGHT     (25)
 #define BUTTONS_PER_ROW         (6)
+#define PLACE_NAME_LEN          (32)
+#define MIN(a, b)               ((a) < (b) ? (a) : (b))
+#define ARR_SIZE(a)             (sizeof(a)/sizeof((a)[0]))
+
+/*****************************************************************************/
+/* STATIC VARIABLES                                                          */
+/*****************************************************************************/
+
+static nk_fb_read_hook  s_read_hook;
+static const char      *s_place_icons[] = {
+    DEFAULT_HOME_ICON,
+    DEFAULT_DESKTOP_ICON,
+    DEFAULT_DISK_ICON,
+};
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -371,6 +386,90 @@ static void fb_sort_list(struct file *files, size_t nfiles)
     }
 }
 
+static size_t fb_count_lines(const char *text)
+{
+    size_t ret = 0;
+    for(const char *nl = strchr(text, '\n'); nl; nl = strchr(nl + 1, '\n'))
+        ret++;
+    return ret;
+}
+
+/* The entries as the hook gives them back: a line each, 'd' or 'f' and the
+ * name. Names that would break a line are left out.
+ */
+static struct file *fb_list_through_hook(struct file *files, size_t *inout_size)
+{
+    size_t len = 1;
+    for(size_t i = 0; files && i < *inout_size; i++)
+        len += strlen(files[i].name) + 2;
+    char *joined = PF_MALLOC(len);
+    if(!joined)
+        return files;
+    char *end = joined;
+    *end = '\0';
+    for(size_t i = 0; files && i < *inout_size; i++) {
+        if(strchr(files[i].name, '\n'))
+            continue;
+        end += sprintf(end, "%c%s\n", files[i].is_dir ? 'd' : 'f', files[i].name);
+    }
+
+    const char *text = s_read_hook(NK_FB_READ_LIST, files ? joined : NULL);
+    size_t n = text ? fb_count_lines(text) : 0;
+    struct file *ret = text ? PF_MALLOC(sizeof(struct file) * (n + 1)) : NULL;
+    for(size_t i = 0; ret && i < n; i++) {
+        const char *nl = strchr(text, '\n');
+        ret[i].is_dir = (text[0] == 'd');
+        size_t namelen = (nl - text > 0) ? (size_t)(nl - text - 1) : 0;
+        pf_strlcpy(ret[i].name, text + 1, MIN(namelen + 1, NK_MAX_PATH_LEN));
+        text = nl + 1;
+    }
+    *inout_size = ret ? n : 0;
+    if(files)
+        PF_FREE(files);
+    PF_FREE(joined);
+    return ret;
+}
+
+/* The places as the hook gives them back: a line each, the icon's index, the
+ * name and the path, apart by tabs
+ */
+static size_t fb_places_through_hook(size_t nplaces, size_t maxout, char out[][NK_MAX_PATH_LEN],
+                                     char *icons[], char names[][PLACE_NAME_LEN])
+{
+    size_t len = 1;
+    for(size_t i = 0; i < nplaces; i++)
+        len += strlen(out[i]) + PLACE_NAME_LEN + 8;
+    char *joined = PF_MALLOC(len);
+    if(!joined)
+        return nplaces;
+    char *end = joined;
+    *end = '\0';
+    for(size_t i = 0; i < nplaces; i++) {
+        int icon = 0;
+        while(icon < (int)ARR_SIZE(s_place_icons) - 1 && 0 != strcmp(s_place_icons[icon], icons[i]))
+            icon++;
+        end += sprintf(end, "%d\t%s\t%s\n", icon, names[i], out[i]);
+    }
+
+    const char *text = s_read_hook(NK_FB_READ_PLACES, joined);
+    size_t ret = 0;
+    while(text && ret < maxout) {
+        const char *nl = strchr(text, '\n');
+        const char *tab1 = strchr(text, '\t');
+        const char *tab2 = tab1 ? strchr(tab1 + 1, '\t') : NULL;
+        if(!nl || !tab2 || tab2 > nl)
+            break;
+        int icon = atoi(text);
+        icons[ret] = (char*)s_place_icons[(icon >= 0 && icon < (int)ARR_SIZE(s_place_icons)) ? icon : 0];
+        pf_strlcpy(names[ret], tab1 + 1, MIN((size_t)(tab2 - tab1), PLACE_NAME_LEN));
+        pf_strlcpy(out[ret], tab2 + 1, MIN((size_t)(nl - tab2), NK_MAX_PATH_LEN));
+        ret++;
+        text = nl + 1;
+    }
+    PF_FREE(joined);
+    return ret;
+}
+
 static size_t fb_selector_rows(const char *path)
 {
     size_t ret = 0;
@@ -388,8 +487,11 @@ static void fb_file_list(struct nk_context *ctx, struct nk_fb_state *state)
     float height = total_space.h - ctx->style.window.spacing.y 
         - fb_selector_rows(state->directory) * (SELECTOR_BAR_HEIGHT + ctx->style.window.spacing.y);
 
-    size_t nfiles;
+    size_t nfiles = 0;
     struct file *files = fb_get_list(state->directory, &nfiles);
+    if(s_read_hook) {
+        files = fb_list_through_hook(files, &nfiles);
+    }
     if(!files) {
         return;
     }
@@ -444,6 +546,10 @@ static void fb_places_list(struct nk_context *ctx, struct nk_fb_state *state)
     size_t nplaces = fb_get_places(max_places, 
         (char(*)[NK_MAX_PATH_LEN])paths, icons, 
         (char(*)[32])names);
+    if(s_read_hook) {
+        nplaces = fb_places_through_hook(nplaces, max_places,
+            (char(*)[NK_MAX_PATH_LEN])paths, icons, (char(*)[PLACE_NAME_LEN])names);
+    }
 
     for(int i = 0; i < nplaces; i++) {
 
@@ -501,5 +607,10 @@ void nk_file_browser(struct nk_context *ctx, struct nk_fb_state *state)
 struct file *nk_file_list(const char *dir, size_t *out_size)
 {
     return fb_get_list(dir, out_size);
+}
+
+void nk_file_browser_set_read_hook(nk_fb_read_hook hook)
+{
+    s_read_hook = hook;
 }
 

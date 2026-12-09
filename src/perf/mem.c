@@ -427,6 +427,7 @@ const char *Mem_SysName(uint16_t sys)
         [MEM_SYS_SCRIPT]         = "script",
         [MEM_SYS_CURSOR]         = "cursor",
         [MEM_SYS_ENTITY]         = "entity",
+        [MEM_SYS_INPUT]          = "input",
         [MEM_SYS_LOADING_SCREEN] = "loading_screen",
         [MEM_SYS_MAIN]           = "main",
         [MEM_SYS_SCENE]          = "scene",

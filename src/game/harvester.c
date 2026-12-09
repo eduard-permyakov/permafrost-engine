@@ -49,6 +49,7 @@
 #include "../event/public/event.h"
 #include "../entity.h"
 #include "../cursor.h"
+#include "../input.h"
 #include "../settings.h"
 #include "../camera/public/camera.h"
 #include "../lib/public/vec.h"
@@ -4745,7 +4746,7 @@ int G_Harvester_CurrContextualAction(void)
         return CTX_ACTION_NONE;
 
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
     if(S_UI_MouseOverWindow(mouse_x, mouse_y))
         return CTX_ACTION_NONE;
 

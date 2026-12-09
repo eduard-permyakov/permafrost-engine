@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2020-2023 Eduard Permyakov 
+ *  Copyright (C) 2020-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -53,8 +53,20 @@ struct file{
     char name[NK_MAX_PATH_LEN];
 };
 
+enum nk_fb_read{
+    NK_FB_READ_LIST,
+    NK_FB_READ_PLACES,
+};
+
+/* What the browser reads from the machine, as lines of text: a directory's
+ * entries, or the places. Returns what the browser shows in their place, as a
+ * journal of the input may have it.
+ */
+typedef const char *(*nk_fb_read_hook)(enum nk_fb_read what, const char *live);
+
 void         nk_file_browser(struct nk_context *ctx, struct nk_fb_state *state);
 struct file *nk_file_list(const char *dir, size_t *out_size);
+void         nk_file_browser_set_read_hook(nk_fb_read_hook hook);
 
 #endif
 

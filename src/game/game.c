@@ -3172,6 +3172,11 @@ float G_SimTickFraction(void)
     return s_tick_fraction;
 }
 
+void G_SetSimTickFraction(float fraction)
+{
+    s_tick_fraction = fraction;
+}
+
 uint32_t G_SimRand(void)
 {
     s_sim_rng ^= s_sim_rng << 13;

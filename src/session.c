@@ -39,6 +39,7 @@
 #include "session.h"
 #include "event/public/event.h"
 #include "main.h"
+#include "input.h"
 #include "ui.h"
 #include "sched/public/sched.h"
 #include "cursor.h"
@@ -606,6 +607,9 @@ static struct result session_task(void* arg)
         if(s_current == SESH_REQ_SAVE || s_current == SESH_REQ_LOAD) {
             S_CollectGarbage();
         }
+        if(s_current == SESH_REQ_LOAD) {
+            Input_NoteSessionLoaded(s_req_path);
+        }
         E_Global_Notify(success_event, NULL, ES_ENGINE);
     }else {
         E_Global_Notify(failure_event, s_errbuff, ES_ENGINE);
@@ -628,13 +632,13 @@ static struct result session_task(void* arg)
 void Session_RequestSave(const char *path)
 {
     s_request = SESH_REQ_SAVE;
-    pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
+    Input_SessionSavePath(path, s_req_path, sizeof(s_req_path));
 }
 
 void Session_RequestLoad(const char *path)
 {
     s_request = SESH_REQ_LOAD;
-    pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
+    Input_SessionLoadPath(path, s_req_path, sizeof(s_req_path));
 }
 
 void Session_RequestPush(const char *script, int argc, char **argv)

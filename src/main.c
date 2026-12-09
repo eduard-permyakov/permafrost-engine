@@ -60,6 +60,7 @@
 #include "lib/public/pf_math.h"
 #include "settings.h"
 #include "session.h"
+#include "input.h"
 #include "perf/public/perf.h"
 #include "sched/public/sched.h"
 #include "sprite.h"
@@ -155,6 +156,16 @@ static char                    **s_argv;
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
 
+/* The ticks the frame runs: the clock's, or a replay's of the input */
+static int frame_ticks(void)
+{
+    int due = G_ClockTicksDue();
+    float fraction = G_SimTickFraction();
+    int ret = Input_FrameSchedule(due, &fraction);
+    G_SetSimTickFraction(fraction);
+    return ret;
+}
+
 static void process_sdl_events(void)
 {
     PERF_ENTER();
@@ -162,7 +173,7 @@ static void process_sdl_events(void)
     vec_event_reset(&s_prev_tick_events);
 
     SDL_Event event;
-    while(SDL_PollEvent(&event)) {
+    while(Input_PollEvent(&event)) {
 
         if(vec_size(&s_prev_tick_events) == EVENT_VEC_SIZE)
             break;
@@ -574,6 +585,7 @@ static bool engine_init(void)
         fprintf(stderr, "Failed to initialize session module.\n");
         goto fail_sesh;
     }
+    Input_Init(s_window, s_argv[2]);
 
     if(!AL_Init()) {
         fprintf(stderr, "Failed to initialize asset-loading module.\n");
@@ -713,6 +725,7 @@ fail_resize:
 static void engine_shutdown(void)
 {
     s_shutting_down = true;
+    Input_Shutdown();
     /* Unwind the scripting tasks instead of letting Sched_Flush run their
      * queued message backlog to exhaustion.
      */
@@ -823,7 +836,7 @@ void Engine_WinDrawableSize(int *out_w, int *out_h)
     static int s_w, s_h;
     if(SDL_ThreadID() == g_main_thread_id) {
         int w, h;
-        SDL_GL_GetDrawableSize(s_window, &w, &h);
+        Input_DrawableSize(&w, &h);
         LF_STORE(&s_w, w, LF_RLX);
         LF_STORE(&s_h, h, LF_RLX);
     }
@@ -952,6 +965,7 @@ int main(int argc, char **argv)
 
     Audio_PlayMusicFirst();
     LoadingScreen_SetStatusText("Interpreting script: %s", argv[2]);
+    Input_ApplyRecordedSettings();
     S_RunFileAsync(argv[2], 0, NULL, &s_request_done);
     s_state = ENGINE_STATE_WAITING;
     enum render_status render_status = RSTAT_NONE;
@@ -986,6 +1000,7 @@ int main(int argc, char **argv)
 
         bool request = Session_ServiceRequests(&s_request_done);
         if(request) {
+            Input_SegmentEnd(false);
             s_state = ENGINE_STATE_WAITING;
         }
 
@@ -994,8 +1009,9 @@ int main(int argc, char **argv)
 
         {
             frame_stamp(FT_EVENTS);
+            Input_FrameBegin();
             process_sdl_events();
-            E_ServiceQueue(G_ClockTicksDue());
+            E_ServiceQueue(frame_ticks());
             /* The script thread's turn at the frame's events and at its view
              * tasks, against the world as the events left it
              */
@@ -1022,6 +1038,7 @@ int main(int argc, char **argv)
             Sched_QuiesceWorkers();
             G_SwapBuffers();
             frame_stamp(FT_SWAP_DONE);
+            Input_FrameEnd();
 
             frame_prof_report(frame_prof);
             break;
@@ -1047,6 +1064,8 @@ int main(int argc, char **argv)
             render_status = render_thread_wait_done();
             Sched_QuiesceWorkers();
             if(render_status == RSTAT_DONE) {
+                Input_SegmentBegin();
+                Input_ReplayFrameIdx(&g_frame_idx);
                 s_resume_tick = g_frame_idx;
                 s_state = ENGINE_STATE_RUNNING;
                 SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);

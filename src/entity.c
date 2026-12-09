@@ -41,6 +41,7 @@
 #include "sched/public/task.h"
 #include "event/public/event.h"
 #include "main.h"
+#include "input.h"
 #include "camera/public/camera.h"
 #include "asset/public/asset_load.h"
 #include "render/public/render.h"
@@ -278,13 +279,13 @@ static struct result ping_task(void *arg)
     Entity_CurrentOBB(uid, &obb, false);
 
     uint32_t elapsed = 0;
-    uint32_t start = SDL_GetTicks();
+    uint32_t start = Input_Ticks();
     int source;
 
     while(elapsed < 1200) {
         Task_AwaitEvent(EVENT_RENDER_3D_POST, &source);
 
-        uint32_t curr = SDL_GetTicks();
+        uint32_t curr = Input_Ticks();
         elapsed = curr - start;
 
         if((elapsed / 400) == 1)

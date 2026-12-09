@@ -76,6 +76,7 @@ enum mem_system{
     /* One per file at the top of src */
     MEM_SYS_CURSOR,
     MEM_SYS_ENTITY,
+    MEM_SYS_INPUT,
     MEM_SYS_LOADING_SCREEN,
     MEM_SYS_MAIN,
     MEM_SYS_SCENE,

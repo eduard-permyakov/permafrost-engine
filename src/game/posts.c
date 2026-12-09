@@ -48,6 +48,7 @@
 #include "builder.h"
 #include "provision.h"
 #include "../main.h"
+#include "../input.h"
 #include "../event/public/event.h"
 #include "../entity.h"
 #include "../sched/public/sched.h"
@@ -914,7 +915,7 @@ int G_Posts_CurrContextualAction(void)
         return CTX_ACTION_NONE;
 
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
     if(S_UI_MouseOverWindow(mouse_x, mouse_y))
         return CTX_ACTION_NONE;
 

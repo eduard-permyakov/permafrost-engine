@@ -115,6 +115,8 @@ bool            S_UI_MouseOverWindow(int mouse_x, int mouse_y);
 bool            S_UI_MouseOverObscuringWindow(int mouse_x, int mouse_y);
 /* Called once a frame by the main thread: the scripts' windows are drawn */
 void            S_UI_Frame(void);
+/* Set while a journal of the input is kept: the windows are drawn with the main thread waiting */
+void            S_UI_SetFrameSync(bool on);
 void            S_UpdateErrorWindow(void);
 bool            S_ErrorShown(void);
 /* On the script thread, when the main thread has asked for a frame */

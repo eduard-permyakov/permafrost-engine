@@ -44,6 +44,7 @@
 #include "../game/public/game.h"
 #include "../event/public/event.h"
 #include "../main.h"
+#include "../input.h"
 #include "../ui.h"
 #include "../camera/public/camera.h"
 
@@ -213,7 +214,7 @@ static vec2_t m_minimap_mouse_coords_to_world(const struct map *map, vec2_t virt
 bool m_mouse_over_screen_rect(const struct map *map, struct quad quad)
 {
     int x, y;
-    SDL_GetMouseState(&x, &y);
+    Input_GetMouseState(&x, &y);
 
     int w, h;
     Engine_WinDrawableSize(&w, &h);
@@ -430,7 +431,7 @@ bool M_MinimapMouseMapCoords(const struct map *map, vec3_t *out)
         return false;
 
     int x, y;
-    SDL_GetMouseState(&x, &y);
+    Input_GetMouseState(&x, &y);
 
     int w, h;
     Engine_WinDrawableSize(&w, &h);

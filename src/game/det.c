@@ -91,6 +91,7 @@ static uint64_t          s_dump_from = 1;
 static uint64_t          s_dump_to = 0;
 static uint64_t          s_event_chain = H64_SEED;
 static uint64_t          s_nevents;
+static det_checkpoint_hook_t s_checkpoint_hook;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -169,6 +170,7 @@ static bool chained_event(int type)
     case EVENT_SELECTED_TILE_CHANGED:
     case EVENT_UI_FRAME:
     case EVENT_SCRIPT_DISPATCH:
+    case EVENT_INPUT_REPLAY_ENDED:
         return false;
     default:
         return true;
@@ -218,6 +220,8 @@ static void checkpoint(bool dump)
     char line[MAX_LINE_LEN];
     size_t len = pf_snprintf(line, sizeof(line), "[det] %llu f=%lu",
         (unsigned long long)tick, g_frame_idx);
+    const char *names[MAX_DET_MODULES];
+    uint64_t hashes[MAX_DET_MODULES];
 
     for(size_t i = 0; i < s_nmodules; i++) {
 
@@ -226,6 +230,8 @@ static void checkpoint(bool dump)
             (unsigned long long)tick, s_modules[i].name);
 
         uint64_t hash = s_modules[i].hash(dump ? prefix : NULL);
+        names[i] = s_modules[i].name;
+        hashes[i] = hash;
         if(len < sizeof(line)) {
             len += pf_snprintf(line + len, sizeof(line) - len, " %s=%016llx",
                 s_modules[i].name, (unsigned long long)hash);
@@ -236,6 +242,8 @@ static void checkpoint(bool dump)
     printf("%s ev=%016llx nev=%llu us=%.0f\n", line, (unsigned long long)h64_final(s_event_chain),
         (unsigned long long)s_nevents, us);
     fflush(stdout);
+    if(s_checkpoint_hook)
+        s_checkpoint_hook(tick, s_nmodules, names, hashes, h64_final(s_event_chain));
 }
 
 /*****************************************************************************/
@@ -395,6 +403,11 @@ bool G_Det_RegisterModule(const char *name, det_module_t hash)
 bool G_Det_On(void)
 {
     return s_on;
+}
+
+void G_Det_SetCheckpointHook(det_checkpoint_hook_t hook)
+{
+    s_checkpoint_hook = hook;
 }
 
 bool G_Det_LogWindows(void)

@@ -61,6 +61,7 @@
 #include "../config.h"
 #include "../settings.h"
 #include "../main.h"
+#include "../input.h"
 #include "../ui.h"
 #include "../entity.h"
 
@@ -283,6 +284,7 @@ struct hit_state{
 
 static int                s_hit_seq;    /* atomic: odd while the state is written */
 static struct hit_state   s_hit;
+static bool               s_frame_sync;
 
 static PyMethodDef PyWindow_methods[] = {
     {"layout_row_static", 
@@ -1203,7 +1205,7 @@ static PyObject *PyWindow_animated_button_label(PyWindowObject *self, PyObject *
     /* Render animated indicator going around the inner perimeter of 
      * the button.
      */
-    uint32_t curr_ts = SDL_GetTicks();
+    uint32_t curr_ts = Input_Ticks();
     uint32_t delta = curr_ts - last_ts;
     delta %= INDICATOR_PERIOD_MS;
     float delta_fraction = (float)delta / INDICATOR_PERIOD_MS;
@@ -3369,11 +3371,17 @@ void S_UI_Frame(void)
     UI_ScriptFrameAsk();
     struct sval sync = {.as_bool = false};
     Settings_Get("pf.debug.script_ui_sync", &sync);
-    if(sync.as_bool || !S_Thread_Running()) {
+    if(sync.as_bool || s_frame_sync || !S_Thread_Running()) {
         S_Thread_Call(ui_frame, NULL);
         return;
     }
     S_Thread_Poke(S_POKE_UI);
+}
+
+void S_UI_SetFrameSync(bool on)
+{
+    ASSERT_IN_MAIN_THREAD();
+    s_frame_sync = on;
 }
 
 void S_UI_PyRegister(PyObject *module)

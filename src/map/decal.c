@@ -41,6 +41,7 @@
 #include "map_private.h"
 #include "pfchunk.h"
 #include "../main.h"
+#include "../input.h"
 #include "../settings.h"
 #include "../camera/public/camera.h"
 #include "../event/public/event.h"
@@ -764,7 +765,7 @@ static void on_render_ui(void *user, void *event)
         return;
 
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
 
     vec2_t signed_size = (vec2_t){ mouse_x - s_drag_box_start.x, mouse_y - s_drag_box_start.z };
     const float width = 2.0f;

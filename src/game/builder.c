@@ -52,6 +52,7 @@
 #include "../perf/public/perf.h"
 #include "../event/public/event.h"
 #include "../cursor.h"
+#include "../input.h"
 #include "../phys/public/collision.h"
 #include "../map/public/map.h"
 #include "../lib/public/khash.h"
@@ -909,7 +910,7 @@ int G_Builder_CurrContextualAction(void)
         return CTX_ACTION_NONE;
 
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
     if(S_UI_MouseOverWindow(mouse_x, mouse_y))
         return CTX_ACTION_NONE;
 

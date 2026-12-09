@@ -52,6 +52,7 @@
 #include "../event/public/event.h"
 #include "../entity.h"
 #include "../main.h"
+#include "../input.h"
 #include "../perf/public/perf.h"
 #include "../settings.h"
 #include "../sched/public/sched.h"
@@ -3971,7 +3972,7 @@ int G_Combat_CurrContextualAction(void)
         return CTX_ACTION_NONE;
 
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
     if(S_UI_MouseOverWindow(mouse_x, mouse_y))
         return CTX_ACTION_NONE;
 

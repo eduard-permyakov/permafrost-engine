@@ -359,6 +359,11 @@ struct ev_waiters{
 #define SCRIPT_TASK_WINDOW_SLICES (3)
 /* The script tasks made ready at a time the frames decided that are named in the log */
 #define STRAY_LOG_MAX           (50)
+/* While a journal of the input is kept, the frame's task loop is cut by these
+ * counts of slices and of rounds, never by the clock
+ */
+#define JOURNAL_FRAME_SLICES    (64)
+#define JOURNAL_FRAME_ROUNDS    (4)
 
 PQUEUE_TYPE(task, struct task*)
 PQUEUE_IMPL(static, task, struct task*)
@@ -972,6 +977,8 @@ static int s_view_backlog;
 /* Whether the simulation runs, as the main thread last saw: the script
  * thread picks its view tasks by it, without reading the world */
 static int s_sim_running;
+/* An enum sched_frame_mode */
+static int s_frame_mode;
 
 /* The home a thread serves, if any */
 static struct home *thread_home(const struct sched_thread *self)
@@ -991,6 +998,11 @@ static struct home *run_home(const struct sched_thread *self)
     if(self->idx == SCRIPT_IDX && !s_in_tick_window)
         return FRAME_HOME;
     return thread_home(self);
+}
+
+static bool frame_counted(void)
+{
+    return LF_LOAD(&s_frame_mode, LF_RLX) != SCHED_FRAME_TIMED;
 }
 
 static void heap_push(struct home *home, struct task *task)
@@ -2378,6 +2390,9 @@ static bool pop_runnable(pq_task_t *heap, struct task **out, bool pred(void*))
 
 static bool general_fits(const struct home *home)
 {
+    /* A counted frame leaves the general work to the workers, whatever the clock says */
+    if(frame_counted())
+        return false;
     uint64_t room = (uint64_t)(GENERAL_ROOM_US * SDL_GetPerformanceFrequency() / 1e6);
     return SDL_GetPerformanceCounter() + room <= home->deadline;
 }
@@ -3056,6 +3071,29 @@ bool Sched_InFrameWork(void)
     return frame_work(LF_LOAD(&curr->flags, LF_RLX));
 }
 
+void Sched_SetFrameMode(enum sched_frame_mode mode)
+{
+    LF_STORE(&s_frame_mode, (int)mode, LF_RLX);
+}
+
+uint64_t Sched_FrameTaskHash(void)
+{
+    uint64_t sum = 0;
+    for(int i = 0; i < MAX_TASKS; i++) {
+        const struct task *task = &s_tasks[i];
+        uint64_t st = LF_LOAD(&task->state, LF_ACQ);
+        uint32_t flags = LF_LOAD(&task->flags, LF_RLX);
+        if(ST_KIND(st) == TK_FREE || !(flags & TASK_SCRIPT))
+            continue;
+        if(!(flags & TASK_FRAME))
+            continue;
+        uint64_t h = h64_mix_str(H64_SEED, task->name ? task->name : "?");
+        h = h64_mix(h, ST_KIND(st));
+        sum += h64_final(h);
+    }
+    return sum;
+}
+
 uint64_t Sched_ScriptWakeTick(int ms)
 {
     return G_SimTick() + ((uint64_t)(ms > 0 ? ms : 0) * SIM_TICK_HZ + 999) / 1000;
@@ -3159,8 +3197,10 @@ static void script_tick(void *arg)
      * does not tick
      */
     bool ticking = Sched_ScriptTasksTick();
-    SCRIPT_HOME->deadline = deadline;
-    FRAME_HOME->deadline = deadline;
+    /* A counted frame is cut by counts alone, and no handoff in it looks at the clock */
+    bool counted = frame_counted();
+    SCRIPT_HOME->deadline = counted ? UINT64_MAX : deadline;
+    FRAME_HOME->deadline = counted ? UINT64_MAX : deadline;
     if(!ticking)
         flush_crossings();
     if(tick->realtime) {
@@ -3174,8 +3214,9 @@ static void script_tick(void *arg)
      * tick's join
      */
     bool view = G_ScriptView_Current();
+    int nslices = 0;
     struct task *curr;
-    while(SDL_GetPerformanceCounter() < deadline
+    while((counted ? nslices++ < JOURNAL_FRAME_SLICES : SDL_GetPerformanceCounter() < deadline)
     && ((curr = home_pick(FRAME_HOME))
      || (!ticking && (curr = script_home_pick_untimed()))
      || (!view && !ticking && (curr = home_pick(VIEW_HOME))))) {
@@ -3183,7 +3224,7 @@ static void script_tick(void *arg)
          * for the next frame; the frame's first slice
          * runs whatever its length, so that every task gets on
          */
-        if(tick->started && !(curr->flags & TASK_REALTIME)
+        if(!counted && tick->started && !(curr->flags & TASK_REALTIME)
         && SDL_GetPerformanceCounter() + curr->slice_est > deadline) {
             home_unpick(curr);
             break;
@@ -3211,6 +3252,35 @@ static bool script_ready_for_frame(void)
 {
     return LF_LOAD(&FRAME_HOME->inbox, LF_SC)
         || (!Sched_ScriptTasksTick() && LF_LOAD(&SCRIPT_HOME->inbox, LF_SC));
+}
+
+/* The frame's task loop while a journal of the input is kept: what is ready,
+ * by count, and no wait for what the workers may or may not finish in the
+ * frame. A recording still keeps to the frame's budget, idle.
+ */
+static void sched_frame_counted(struct sched_thread *self, struct script_tick *tick, uint64_t deadline)
+{
+    for(int i = 0; i < JOURNAL_FRAME_ROUNDS; i++) {
+        bool ran = false;
+        int nmain = 0;
+        struct task *curr;
+        while(nmain++ < JOURNAL_FRAME_SLICES && (curr = home_pick(MAIN_HOME))) {
+            run_task(self, curr);
+            ran = true;
+        }
+        if(script_ready_for_frame()) {
+            tick->ran = false;
+            S_Thread_Call(script_tick, tick);
+            ran |= tick->ran;
+        }
+        if(!ran)
+            break;
+    }
+    if(LF_LOAD(&s_frame_mode, LF_RLX) == SCHED_FRAME_COUNTED_UNPACED)
+        return;
+    while(SDL_GetPerformanceCounter() < deadline) {
+        SDL_Delay(1);
+    }
 }
 
 /* The script thread's turn in a tick of the simulation, run while the main
@@ -3317,7 +3387,8 @@ void Sched_Tick(void)
     if(deadline < min_deadline)
         deadline = min_deadline;
 
-    MAIN_HOME->deadline = deadline;
+    const bool counted = frame_counted();
+    MAIN_HOME->deadline = counted ? UINT64_MAX : deadline;
     LF_STORE(&s_sim_running, G_GetSimState() == G_RUNNING, LF_REL);
     SchedStats_Set(SS_SCHED);
     sched_run_realtime(self, MAIN_HOME);
@@ -3326,8 +3397,9 @@ void Sched_Tick(void)
     S_Thread_Call(script_tick, &tick);
     tick.realtime = false;
 
-    /* Use a do-while to ensure we're always making at least _some_ forward progress */
-    do{
+    if(counted) {
+        sched_frame_counted(self, &tick, deadline);
+    }else do{
         struct task *curr = home_pick(MAIN_HOME);
         if(curr) {
             uint64_t t0 = SDL_GetPerformanceCounter();

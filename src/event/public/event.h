@@ -151,6 +151,8 @@ enum eventtype{
      * thread for the task that runs them
      */
     EVENT_SCRIPT_DISPATCH,
+    /* A replayed journal ran out: the window's input and the clock are live again */
+    EVENT_INPUT_REPLAY_ENDED,
 
     EVENT_ENGINE_LAST = 0x1ffff,
 };
@@ -177,6 +179,12 @@ struct script_handler{
 bool        E_Init(void);
 /* The frame's events, and those of the simulation's ticks it runs */
 void        E_ServiceQueue(int nticks);
+/* Set while a journal of the input is kept: the view tasks run only in the
+ * joins each frame makes, never alongside it, and the script side's events
+ * are handled with the main thread waiting
+ */
+void        E_SetViewsHeldAcrossFrames(bool on);
+void        E_SetScriptEventsSync(bool on);
 /* Where the last E_ServiceQueue spent its time, in microseconds, by kind of
  * event (enum e_time_bucket order).
  */

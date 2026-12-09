@@ -41,6 +41,7 @@
 #include "config.h"
 #include "event/public/event.h"
 #include "main.h"
+#include "input.h"
 #include "sched/public/sched.h"
 #include "game/public/game.h"
 #include "lib/public/pf_string.h"
@@ -250,7 +251,7 @@ static void cursor_rts_set_active(int mouse_x, int mouse_y)
 static void cursor_on_mousemove(void *unused1, void *unused2)
 {
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
     
     s_moved = true;
     cursor_rts_set_active(mouse_x, mouse_y); 
@@ -423,7 +424,7 @@ void Cursor_SetRTSPointer(enum cursortype type)
     s_rts_pointer = curr->cursor;
 
     int x, y;
-    SDL_GetMouseState(&x, &y);
+    Input_GetMouseState(&x, &y);
     cursor_rts_set_active(x, y);
 }
 
@@ -437,7 +438,7 @@ bool Cursor_NamedSetRTSPointer(const char *name)
     s_rts_pointer = entry->cursor;
 
     int x, y;
-    SDL_GetMouseState(&x, &y);
+    Input_GetMouseState(&x, &y);
     cursor_rts_set_active(x, y);
     return true;
 }

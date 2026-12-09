@@ -214,6 +214,7 @@ static const char *s_event_str_table[] = {
     STR(EVENT_DUTY_CHANGED),
     STR(EVENT_UI_FRAME),
     STR(EVENT_SCRIPT_DISPATCH),
+    STR(EVENT_INPUT_REPLAY_ENDED),
 };
 
 static khash_t(handler_desc) *s_event_handler_table;
@@ -260,6 +261,8 @@ static queue(event)           s_frame_queues[2];
 static int                    s_front_frame_idx = 0;
 /* How many times a queue was taken to be served */
 static uint64_t               s_queue_takes = 0;
+static bool                   s_views_held_across_frames;
+static bool                   s_script_events_sync;
 /* What the script side has ever listened to, by event: sticky bits, so that
  * the dispatching thread decides what to send it without reading its tables */
 #define SCRIPT_EVENT_SPACE  (0x30000)
@@ -1046,6 +1049,8 @@ void E_ServiceQueue(int nticks)
      */
     if(nticks > 0)
         e_join_views();
+    else if(s_views_held_across_frames)
+        e_join_views();
     else
         S_Thread_HoldViews(true);
 
@@ -1087,13 +1092,29 @@ void E_ServiceQueue(int nticks)
         G_Det_TickEnd();
     }
     LF_STORE(&s_in_ticks, 0, LF_RLX);
-    S_Thread_HoldViews(false);
+    /* Held across the frames, the views run only in the joins, where the
+     * frames cannot move them
+     */
+    if(!s_views_held_across_frames)
+        S_Thread_HoldViews(false);
 
     uint64_t t3 = SDL_GetPerformanceCounter();
     e_handle_event( (struct event){EVENT_UPDATE_END, NULL, ES_ENGINE, GLOBAL_ID, ticks}, false);
     s_service_ticks[E_TIME_UPDATE_END] += SDL_GetPerformanceCounter() - t3;
 
     PERF_RETURN_VOID();
+}
+
+void E_SetViewsHeldAcrossFrames(bool on)
+{
+    ASSERT_IN_MAIN_THREAD();
+    s_views_held_across_frames = on;
+}
+
+void E_SetScriptEventsSync(bool on)
+{
+    ASSERT_IN_MAIN_THREAD();
+    s_script_events_sync = on;
 }
 
 void E_LastServiceTimes(uint64_t out_us[E_TIME_NBUCKETS])
@@ -1144,7 +1165,7 @@ void E_PostScriptEvents(void)
     Settings_Get("pf.debug.script_events_sync", &sync);
 
     uint64_t t0 = SDL_GetPerformanceCounter();
-    if(sync.as_bool || !S_Thread_Running()) {
+    if(sync.as_bool || s_script_events_sync || !S_Thread_Running()) {
         E_ServiceScriptEvents();
     }else if(E_ScriptEventsWaiting()) {
         S_Thread_Poke(S_POKE_EVENTS);
@@ -1203,6 +1224,7 @@ bool E_IsFrameEvent(int type)
     case EVENT_SELECTED_TILE_CHANGED:
     case EVENT_UI_FRAME:
     case EVENT_SCRIPT_DISPATCH:
+    case EVENT_INPUT_REPLAY_ENDED:
         return true;
     default:
         return false;

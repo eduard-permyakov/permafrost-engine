@@ -155,6 +155,17 @@ bool     Sched_InFrameWork(void);
 void     Sched_MakeFrameClass(uint32_t tid);
 /* The order-sensitive hash of every tick window's slices, a det module */
 uint64_t Sched_DetHashWindows(const char *dump);
+/* The script tasks the frame woke, by name and state, for comparing two runs */
+uint64_t Sched_FrameTaskHash(void);
+/* How the frame's task loop is cut: by the clock, or by counts while a journal
+ * of the input is kept; an unpaced one does not wait out the frame's budget
+ */
+enum sched_frame_mode{
+    SCHED_FRAME_TIMED,
+    SCHED_FRAME_COUNTED,
+    SCHED_FRAME_COUNTED_UNPACED,
+};
+void     Sched_SetFrameMode(enum sched_frame_mode mode);
 /* Called on the script thread between its calls: runs one slice of a view
  * task, alongside the main thread or, with 'join', in the join before a tick.
  * Returns false when none is ready. */

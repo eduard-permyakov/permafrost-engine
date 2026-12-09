@@ -280,6 +280,8 @@ int             G_ClockTicksDue(void);
  * [0, 1]: frozen while the game does not run
  */
 float           G_SimTickFraction(void);
+/* For a replay of the input, which gives the recorded frame's */
+void            G_SetSimTickFraction(float fraction);
 /* The simulation's random stream, seeded anew with every session and saved */
 uint32_t        G_SimRand(void);
 void            G_SetSimState(enum simstate ss);
@@ -2035,6 +2037,10 @@ bool        G_Det_On(void);
 bool        G_Det_LogWindows(void);
 /* Whether the event is one of the simulation's, which come at the same ticks in every run */
 bool        G_Det_EventChained(int type);
+/* Given every checkpoint's module hashes and event chain, as a journal of the input notes them */
+typedef void (*det_checkpoint_hook_t)(uint64_t tick, size_t nmodules, const char **names,
+                                      const uint64_t *hashes, uint64_t event_chain);
+void        G_Det_SetCheckpointHook(det_checkpoint_hook_t hook);
 
 #endif
 

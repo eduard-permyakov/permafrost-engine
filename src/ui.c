@@ -41,6 +41,7 @@
 #include "config.h"
 #include "event/public/event.h"
 #include "main.h"
+#include "input.h"
 #include "entity.h"
 
 #include "lib/public/pf_nuklear.h"
@@ -131,6 +132,11 @@ struct script_frame{
     bool                filled;
     /* In the order they were converted */
     vec_run_t           runs;
+};
+
+struct clipboard_read{
+    char       *live;
+    const char *text;
 };
 
 KHASH_MAP_INIT_STR(font, struct nk_font*)
@@ -574,7 +580,14 @@ static void ui_init_font_stash(struct nk_context *ctx)
 /* The clipboard goes through the window, which only the main thread may touch */
 static void clipboard_get_main(void *arg)
 {
-    *(const char**)arg = SDL_GetClipboardText();
+    struct clipboard_read *read = arg;
+    read->live = SDL_GetClipboardText();
+    read->text = Input_External(INPUT_EXT_CLIPBOARD, read->live);
+}
+
+static const char *ui_fb_read(enum nk_fb_read what, const char *live)
+{
+    return Input_External(what == NK_FB_READ_LIST ? INPUT_EXT_FB_LIST : INPUT_EXT_FB_PLACES, live);
 }
 
 static void clipboard_set_main(void *arg)
@@ -584,11 +597,12 @@ static void clipboard_set_main(void *arg)
 
 static void ui_clipboard_paste(nk_handle usr, struct nk_text_edit *edit)
 {
-    const char *text = NULL;
+    struct clipboard_read read = {0};
     S_View_RequireWorld();
-    S_Thread_CallMain(clipboard_get_main, &text);
-    if(text) 
-        nk_textedit_paste(edit, text, nk_strlen(text));
+    S_Thread_CallMain(clipboard_get_main, &read);
+    if(read.text) 
+        nk_textedit_paste(edit, read.text, nk_strlen(read.text));
+    SDL_free(read.live);
 }
 
 static void ui_clipboard_copy(nk_handle usr, const char *text, int len)
@@ -616,7 +630,7 @@ static struct nk_vec2i ui_get_drawable_size(void)
 static struct nk_vec2i ui_get_screen_size(void)
 {
     SDL_DisplayMode dm;
-    SDL_GetDesktopDisplayMode(0, &dm);
+    Input_DesktopDisplayMode(&dm);
     return (struct nk_vec2i){dm.w, dm.h};
 }
 
@@ -627,7 +641,7 @@ static void ui_handle_event(struct nk_context *ctx, SDL_Event *evt, bool covered
 
         /* key events */
         int down = evt->type == SDL_KEYDOWN;
-        const Uint8* state = SDL_GetKeyboardState(0);
+        const Uint8* state = Input_GetKeyboardState(0);
         SDL_Keycode sym = evt->key.keysym.sym;
 
         if(sym == SDLK_RSHIFT || sym == SDLK_LSHIFT)
@@ -1091,6 +1105,7 @@ bool UI_Init(const char *basedir, SDL_Window *win)
     s_fontmap = kh_init(font);
     if(!s_fontmap)
         return false;
+    nk_file_browser_set_read_hook(ui_fb_read);
 
     s_image_sizes = kh_init(imgsize);
     if(!s_image_sizes) {
@@ -1344,7 +1359,7 @@ void UI_HandleEvent(SDL_Event *evt)
         covered = S_UI_MouseOverObscuringWindow(evt->button.x, evt->button.y);
     }else if(evt->type == SDL_MOUSEWHEEL) {
         int x, y;
-        SDL_GetMouseState(&x, &y);
+        Input_GetMouseState(&x, &y);
         covered = S_UI_MouseOverObscuringWindow(x, y);
     }
     ui_handle_event(&s_ctx, evt, covered);

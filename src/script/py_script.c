@@ -76,6 +76,7 @@
 #include "../scene.h"
 #include "../settings.h"
 #include "../main.h"
+#include "../input.h"
 #include "../ui.h"
 #include "../session.h"
 #include "../perf/public/perf.h"
@@ -209,6 +210,7 @@ static PyObject *PyPf_get_active_window(PyObject *self);
 static PyObject *PyPf_get_file_size(PyObject *self, PyObject *args);
 static PyObject *PyPf_get_files_in_dir(PyObject *self, PyObject *args);
 static PyObject *PyPf_get_time_str(PyObject *self);
+static PyObject *dir_list_journalled(struct file *files, size_t nfiles);
 static PyObject *PyPf_ensure_directory(PyObject *self, PyObject *args);
 static PyObject *PyPf_delete_user_file(PyObject *self, PyObject *args);
 static PyObject *PyPf_shift_pressed(PyObject *self);
@@ -3154,7 +3156,7 @@ static PyObject *PyPf_set_active_camera(PyObject *self, PyObject *args)
 
 static PyObject *PyPf_prev_frame_ms(PyObject *self)
 {
-    return Py_BuildValue("i", Perf_LastFrameMS());
+    return Py_BuildValue("i", Input_LastFrameMS());
 }
 
 static PyObject *PyPf_prev_frame_perfstats(PyObject *self)
@@ -3445,7 +3447,7 @@ static PyObject *PyPf_get_window_size(PyObject *self)
 static PyObject *PyPf_get_native_resolution(PyObject *self)
 {
     SDL_DisplayMode dm;
-    SDL_GetDesktopDisplayMode(0, &dm);
+    Input_DesktopDisplayMode(&dm);
     return Py_BuildValue("(i, i)", dm.w, dm.h);
 }
 
@@ -3505,14 +3507,14 @@ static PyObject *PyPf_get_nav_perfstats(PyObject *self)
 static PyObject *PyPf_get_mouse_pos(PyObject *self)
 {
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
     return Py_BuildValue("(i, i)", mouse_x, mouse_y);
 }
 
 static PyObject *PyPf_mouse_over_ui(PyObject *self)
 {
     int mouse_x, mouse_y;
-    SDL_GetMouseState(&mouse_x, &mouse_y);
+    Input_GetMouseState(&mouse_x, &mouse_y);
 
     if(S_UI_MouseOverWindow(mouse_x, mouse_y))
         Py_RETURN_TRUE;
@@ -3557,7 +3559,7 @@ static PyObject *PyPf_get_file_size(PyObject *self, PyObject *args)
 
 static PyObject *PyPf_shift_pressed(PyObject *self)
 {
-    const Uint8 *state = SDL_GetKeyboardState(NULL);
+    const Uint8 *state = Input_GetKeyboardState(NULL);
     if(state[SDL_SCANCODE_LSHIFT] || state[SDL_SCANCODE_RSHIFT]) {
         Py_RETURN_TRUE;
     }else{
@@ -3567,7 +3569,7 @@ static PyObject *PyPf_shift_pressed(PyObject *self)
 
 static PyObject *PyPf_ctrl_pressed(PyObject *self)
 {
-    const Uint8 *state = SDL_GetKeyboardState(NULL);
+    const Uint8 *state = Input_GetKeyboardState(NULL);
     if(state[SDL_SCANCODE_LCTRL] || state[SDL_SCANCODE_RCTRL]) {
         Py_RETURN_TRUE;
     }else{
@@ -5410,7 +5412,7 @@ static PyObject *PyPf_ui_rand(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be a single integer.");
         return NULL;
     }
-    int ret = rand_scaled(rand(), (uint64_t)RAND_MAX + 1, max);
+    int ret = rand_scaled(Input_UIRand(), (uint64_t)Input_UIRandMax() + 1, max);
     return PyInt_FromLong(ret);
 }
 
@@ -5425,7 +5427,7 @@ static PyObject *PyPf_rand(PyObject *self, PyObject *args)
      * decide, so they must not take from the simulation's stream
      */
     bool frame = S_View_Active() || Sched_InFrameWork() || E_InFrameRecords();
-    int ret = frame ? rand_scaled(rand(), (uint64_t)RAND_MAX + 1, max)
+    int ret = frame ? rand_scaled(Input_UIRand(), (uint64_t)Input_UIRandMax() + 1, max)
                     : rand_scaled(G_SimRand(), (uint64_t)UINT32_MAX + 1, max);
     return PyInt_FromLong(ret);
 }
@@ -5519,23 +5521,63 @@ static PyObject *PyPf_get_files_in_dir(PyObject *self, PyObject *args)
 
     size_t nfiles = 0;
     struct file *files = nk_file_list(absdir, &nfiles);
+    if(Input_Journalling())
+        return dir_list_journalled(files, nfiles);
 
     PyObject *ret = PyList_New(0);
-    if(!ret)
-        return NULL;
-
-    for(int i = 0; i < nfiles; i++) {
+    for(int i = 0; ret && i < nfiles; i++) {
         struct file *curr = &files[i];
         if(curr->is_dir)
             continue;
         PyObject *str = PyString_FromString(curr->name);
         if(!str) {
-            Py_DECREF(ret);
-            return NULL;
+            Py_CLEAR(ret);
+            break;
         }
         PyList_Append(ret, str);
         Py_DECREF(str);
     }
+    if(files)
+        PF_FREE(files);
+    return ret;
+}
+
+/* A directory's files as the journal has them: their names, a line each */
+static PyObject *dir_list_journalled(struct file *files, size_t nfiles)
+{
+    size_t len = 1;
+    for(size_t i = 0; i < nfiles; i++) {
+        if(!files[i].is_dir)
+            len += strlen(files[i].name) + 1;
+    }
+    char *joined = PF_MALLOC(len);
+    if(!joined)
+        return PyErr_NoMemory();
+    joined[0] = '\0';
+    char *end = joined;
+    for(size_t i = 0; i < nfiles; i++) {
+        if(files[i].is_dir)
+            continue;
+        end += sprintf(end, "%s\n", files[i].name);
+    }
+    if(files)
+        PF_FREE(files);
+
+    const char *listing = Input_External(INPUT_EXT_DIR_LIST, joined);
+    PyObject *ret = PyList_New(0);
+    while(ret && listing && *listing) {
+        const char *nl = strchr(listing, '\n');
+        size_t namelen = nl ? (size_t)(nl - listing) : strlen(listing);
+        PyObject *str = PyString_FromStringAndSize(listing, namelen);
+        if(!str || PyList_Append(ret, str) < 0) {
+            Py_XDECREF(str);
+            Py_CLEAR(ret);
+            break;
+        }
+        Py_DECREF(str);
+        listing += namelen + (nl ? 1 : 0);
+    }
+    PF_FREE(joined);
     return ret;
 }
 
@@ -5558,7 +5600,8 @@ static PyObject *PyPf_get_time_str(PyObject *self)
         return NULL;
     }
 
-    return PyString_FromString(buff);
+    const char *str = Input_External(INPUT_EXT_TIME_STR, buff);
+    return PyString_FromString(str ? str : buff);
 }
 
 static PyObject *PyPf_ensure_directory(PyObject *self, PyObject *args)
