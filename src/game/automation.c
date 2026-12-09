@@ -2223,7 +2223,8 @@ static int compare_requests(const void *a, const void *b)
     if(ra->tier != rb->tier) return ra->tier - rb->tier;
     if(ra->key < rb->key) return -1;
     if(ra->key > rb->key) return 1;
-    return 0;
+    if(ra->site != rb->site) return (ra->site > rb->site) - (ra->site < rb->site);
+    return strcmp(ra->rname, rb->rname);
 }
 
 /* A building being built takes all but the player's reserve, and so does a
@@ -3254,7 +3255,9 @@ static void feeder_consider(struct feeder_pick *pick, int faction, khint_t slot,
     struct good_demand *demand = look->idle ? NULL : demand_get(pick->snap, faction, look->good);
     float need = demand ? demand->need / (1.0f + demand->workers) : 0.0f;
     bool better = (pick->uid == NULL_UID) || (look->idle != pick->idle ? look->idle
-                : (need != pick->need) ? need < pick->need : look->dist < pick->dist);
+                : (need != pick->need) ? need < pick->need
+                : (look->dist != pick->dist) ? look->dist < pick->dist
+                : kh_key(s_entity_state_table, slot) < pick->uid);
     if(better) {
         pick->uid = kh_key(s_entity_state_table, slot);
         pick->slot = slot;
@@ -6165,7 +6168,8 @@ static int pick_post_worker(const struct post_vacancy *vac, const struct post_wo
         if(!homed && dist > WORK_RADIUS)
             continue;
         int tier = (homed ? 0 : 2) + (curr->idle ? 0 : 1);
-        if(ret == -1 || tier < best_tier || (tier == best_tier && dist < best_dist)) {
+        if(ret == -1 || tier < best_tier || (tier == best_tier && dist < best_dist)
+        || (tier == best_tier && dist == best_dist && curr->uid < workers[ret].uid)) {
             ret = i;
             best_tier = tier;
             best_dist = dist;
@@ -6449,6 +6453,21 @@ static void log_tick_prof(uint64_t t0, uint64_t t0b, uint64_t t1, uint64_t t2, u
     }
 }
 
+/* The automation's ticks the simulation has run, one on the second sixtieth after each 20 Hz tick */
+static uint32_t ticks_run(void)
+{
+    uint64_t tick = G_SimTick();
+    return (tick >= 2) ? (uint32_t)((tick - 2) / 3) : 0;
+}
+
+/* Sets the clock and the due tick from the simulation's, which a loaded session restores */
+static void sync_tick(void)
+{
+    uint64_t tick = G_SimTick();
+    s_tick = ticks_run();
+    s_tick_due = (tick >= 3 && tick % 3 != 2);
+}
+
 /* The 20 Hz tick runs the movement's tick at its own sixtieth. The automation's
  * tick is due two sixtieths later, the last before the next movement tick, when
  * the movement's work has run its course, so that where a frame runs one tick
@@ -6475,7 +6494,7 @@ static void on_60hz_tick(void *user, void *event)
         return;
     s_tick_due = false;
     s_judging_due = s_judging.active;
-    s_tick++;
+    s_tick = ticks_run();
     uint64_t t0 = SDL_GetPerformanceCounter();
     PERF_PUSH("automation::recompute_idle");
     recompute_idle();
@@ -6720,7 +6739,8 @@ bool G_Automation_Init(void)
     vec_entity_init(&s_cart_listed);
     s_reach_reads = kh_init(reach);
     s_counts_stale = false;
-    s_tick = 0;
+    sync_tick();
+    s_nclasses = 0;
     vec_request_init(&s_snapshot.requests);
     vec_aimed_init(&s_snapshot.aimed_cells);
     vec_priority_init(&s_priorities);
@@ -7818,6 +7838,52 @@ bool G_Automation_SavePriorities(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Write(stream, &value, "value"));
         }
     }
+
+    struct attr num_rates = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = vec_size(&s_priorities)
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_rates, "num_priority_rates"));
+
+    for(int i = 0; i < vec_size(&s_priorities); i++) {
+        const struct good_priority *prio = &vec_AT(&s_priorities, i);
+
+        struct attr attrs[] = {
+            {.type = TYPE_FLOAT, .val.as_float = prio->gather_rate},
+            {.type = TYPE_FLOAT, .val.as_float = prio->gathered},
+            {.type = TYPE_FLOAT, .val.as_float = prio->gatherer_s},
+            {.type = TYPE_INT,   .val.as_int = prio->allowed},
+            {.type = TYPE_INT,   .val.as_int = prio->allowed_tick},
+            {.type = TYPE_INT,   .val.as_int = prio->stocked_since},
+        };
+        for(int j = 0; j < ARR_SIZE(attrs); j++) {
+            CHK_TRUE_RET(Attr_Write(stream, &attrs[j], "priority_rate"));
+        }
+    }
+
+    struct attr num_classes = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = s_nclasses
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_classes, "num_good_classes"));
+
+    for(int i = 0; i < s_nclasses; i++) {
+        struct attr name = (struct attr){ .type = TYPE_STRING };
+        pf_strlcpy(name.val.as_string, s_classes[i].name, sizeof(name.val.as_string));
+        CHK_TRUE_RET(Attr_Write(stream, &name, "good_class"));
+
+        struct attr nmembers = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = s_classes[i].n
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &nmembers, "good_class_members"));
+
+        for(int j = 0; j < s_classes[i].n; j++) {
+            struct attr member = (struct attr){ .type = TYPE_STRING };
+            pf_strlcpy(member.val.as_string, s_classes[i].members[j], sizeof(member.val.as_string));
+            CHK_TRUE_RET(Attr_Write(stream, &member, "good_class_member"));
+        }
+    }
     return true;
 }
 
@@ -7894,6 +7960,60 @@ bool G_Automation_LoadPriorities(struct SDL_RWops *stream)
                 if(opt >= 0) {
                     s_options[j][opt] = attr.val.as_float;
                 }
+            }
+        }
+    }
+
+    /* Saves made before the priorities' rates and holds were kept start them over */
+    if(Attr_NextKeyIs(stream, "num_priority_rates")) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        const size_t num_rates = attr.val.as_int;
+
+        for(int i = 0; i < num_rates; i++) {
+
+            struct attr a[6];
+            static const int types[ARR_SIZE(a)] = {TYPE_FLOAT, TYPE_FLOAT, TYPE_FLOAT, TYPE_INT, TYPE_INT, TYPE_INT};
+            for(int j = 0; j < ARR_SIZE(a); j++) {
+                CHK_TRUE_RET(Attr_Parse(stream, &a[j], true));
+                CHK_TRUE_RET(a[j].type == types[j]);
+            }
+            if(i >= vec_size(&s_priorities))
+                continue;
+            struct good_priority *prio = &vec_AT(&s_priorities, i);
+            prio->gather_rate = a[0].val.as_float;
+            prio->gathered = a[1].val.as_float;
+            prio->gatherer_s = a[2].val.as_float;
+            prio->allowed = a[3].val.as_int;
+            prio->allowed_tick = a[4].val.as_int;
+            prio->stocked_since = a[5].val.as_int;
+        }
+    }
+
+    /* Saves made before the good classes were kept have the ones the scripts set */
+    if(Attr_NextKeyIs(stream, "num_good_classes")) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        const size_t num_classes = attr.val.as_int;
+        CHK_TRUE_RET(num_classes <= MAX_CLASSES);
+        s_nclasses = 0;
+
+        for(int i = 0; i < num_classes; i++) {
+            struct good_class *cls = &s_classes[s_nclasses++];
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_STRING);
+            pf_strlcpy(cls->name, attr.val.as_string, sizeof(cls->name));
+
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            CHK_TRUE_RET(attr.val.as_int > 0 && attr.val.as_int <= MAX_CLASS_MEMBERS);
+            cls->n = attr.val.as_int;
+
+            for(int j = 0; j < cls->n; j++) {
+                CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+                CHK_TRUE_RET(attr.type == TYPE_STRING);
+                pf_strlcpy(cls->members[j], attr.val.as_string, sizeof(cls->members[j]));
             }
         }
     }
@@ -8338,6 +8458,7 @@ bool G_Automation_LoadState(struct SDL_RWops *stream)
 {
     s_snapshot.valid = false;
     s_counts_stale = true;
+    sync_tick();
     if(s_reach_reads) {
         kh_clear(reach, s_reach_reads);
     }

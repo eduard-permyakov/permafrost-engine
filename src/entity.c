@@ -152,6 +152,23 @@ static khash_t(radius)  *s_ent_pose_radius;
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
 
+/* The per-tag sets of uids are held by value in the tag table, which does not free them */
+static void tag_sets_free(void)
+{
+    kh_uid_t *set;
+    kh_foreach_ptr(s_tag_ent_map, set, {
+        PF_FREE(set->keys);
+        PF_FREE(set->flags);
+    });
+}
+
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a;
+    uint32_t ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
 static void trans_by_uid_free(void)
 {
     PF_FREE(s_trans_by_uid);
@@ -735,9 +752,10 @@ size_t Entity_EntsForTag(const char *tag, size_t maxout, uint32_t out[])
         if(!kh_exist(set, l))
             continue;
         if(ret == maxout)
-            return ret;
+            break;
         out[ret++] = kh_key(set, l);
     }
+    qsort(out, ret, sizeof(uint32_t), compare_uids);
     return ret;
 }
 
@@ -864,6 +882,7 @@ void Entity_Shutdown(void)
     trans_by_uid_free();
     s_trans_by_uid_off = false;
     kh_destroy(tags, s_ent_tag_map);
+    tag_sets_free();
     kh_destroy(ents, s_tag_ent_map);
     si_shutdown(&s_stringpool, s_stridx);
 }
@@ -881,8 +900,10 @@ void Entity_ClearState(void)
     }
     s_trans_gen++;
     kh_clear(tags, s_ent_tag_map);
+    tag_sets_free();
     kh_clear(ents, s_tag_ent_map);
     si_clear(&s_stringpool, s_stridx);
+    s_next_uid = 0;
 }
 
 quat_t Entity_GetRot(uint32_t uid)

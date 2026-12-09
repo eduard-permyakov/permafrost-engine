@@ -655,7 +655,9 @@ bool A_SkipState(struct SDL_RWops *stream)
 
 void A_ClearState(void)
 {
-    kh_clear(ctx, s_anim_ctx);
+    /* Made anew, so that its walk does not follow the buckets a bigger last session grew */
+    kh_destroy(ctx, s_anim_ctx);
+    s_anim_ctx = kh_init(ctx);
 }
 
 bool A_Init(void)

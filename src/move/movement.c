@@ -4360,7 +4360,9 @@ struct near_ent_dist{
 static int near_ent_dist_cmp(const void *a, const void *b)
 {
     const struct near_ent_dist *na = a, *nb = b;
-    return (na->dist2 > nb->dist2) - (na->dist2 < nb->dist2);
+    if(na->dist2 != nb->dist2)
+        return (na->dist2 > nb->dist2) - (na->dist2 < nb->dist2);
+    return (na->uid > nb->uid) - (na->uid < nb->uid);
 }
 
 static void find_neighbours(uint32_t uid, vec2_t ahead,
@@ -6406,6 +6408,7 @@ static enum move_work_status nav_tick_finish_work(bool wait)
     PERF_PUSH("nav tick drain");
     uint64_t drain_start = SDL_GetPerformanceCounter();
     uint64_t wait_end = 0;
+    bool warned = false;
     while(!Sched_FutureIsReady(&s_tick_task_future)) {
         if(Sched_RunSync(s_tick_task_tid)) {
             wait_end = 0;
@@ -6425,10 +6428,12 @@ static enum move_work_status nav_tick_finish_work(bool wait)
         uint64_t now = SDL_GetPerformanceCounter();
         if(!wait_end) {
             wait_end = now + SDL_GetPerformanceFrequency() / 2;
-        }else if(now > wait_end) {
-            fprintf(stderr, "[movement] the navigation tick task could not be finished\n");
-            PERF_POP();
-            return WORK_INCOMPLETE;
+        }else if(now > wait_end && !warned) {
+            /* Waited out however long it takes: results dropped on the clock would
+             * make a save differ from the run that went on
+             */
+            fprintf(stderr, "[movement] the navigation tick task is slow to finish\n");
+            warned = true;
         }
         SDL_Delay(0);
     }

@@ -117,7 +117,6 @@ static bool ss_state_get_key(const struct ss_state *ss, enum ss_col col, const c
 
 /* The goods a site eats in one another's stead, as one draw */
 #define MAX_DRAW_MEMBERS    (8)
-#define MAX_STORE_CANDS     (2048)
 #define MAX_DRAWS           (8)
 /* A draw set lower than it was comes down over this long, one set higher takes at once */
 #define DRAW_SMOOTH_S       (60.0f)
@@ -2989,7 +2988,9 @@ bool G_StorageSite_Accepts(uint32_t uid, const char *rname)
 static int compare_cands(const void *a, const void *b)
 {
     const struct store_cand *ca = a, *cb = b;
-    return (ca->dist2 > cb->dist2) - (ca->dist2 < cb->dist2);
+    if(ca->dist2 != cb->dist2)
+        return (ca->dist2 > cb->dist2) - (ca->dist2 < cb->dist2);
+    return (ca->uid > cb->uid) - (ca->uid < cb->uid);
 }
 
 uint32_t G_StorageSite_NearestWithPred(vec2_t xz_point, bool (*predicate)(uint32_t ent, void *arg),
@@ -2998,7 +2999,11 @@ uint32_t G_StorageSite_NearestWithPred(vec2_t xz_point, bool (*predicate)(uint32
     ASSERT_IN_MAIN_THREAD();
     assert(Sched_UsingBigStack());
 
-    struct store_cand cands[MAX_STORE_CANDS];
+    if(kh_size(s_entity_state_table) == 0)
+        return NULL_UID;
+
+    /* Every site, so that which are looked at does not hang on the table's order */
+    STALLOC(struct store_cand, cands, kh_size(s_entity_state_table));
     size_t ncands = 0;
     const float limit2 = (max_range == 0.0f) ? INFINITY : max_range * max_range;
 
@@ -3006,8 +3011,6 @@ uint32_t G_StorageSite_NearestWithPred(vec2_t xz_point, bool (*predicate)(uint32
     struct ss_state curr;
     (void)curr;
     kh_foreach(s_entity_state_table, uid, curr, {
-        if(ncands == MAX_STORE_CANDS)
-            break;
         vec2_t pos = G_Pos_GetXZ(uid);
         float dx = pos.x - xz_point.x, dz = pos.z - xz_point.z;
         float dist2 = dx * dx + dz * dz;
@@ -3018,11 +3021,15 @@ uint32_t G_StorageSite_NearestWithPred(vec2_t xz_point, bool (*predicate)(uint32
 
     /* Nearest first, so that the costly predicates run on as few as may be */
     qsort(cands, ncands, sizeof(cands[0]), compare_cands);
+    uint32_t ret = NULL_UID;
     for(size_t i = 0; i < ncands; i++) {
-        if(predicate(cands[i].uid, arg))
-            return cands[i].uid;
+        if(predicate(cands[i].uid, arg)) {
+            ret = cands[i].uid;
+            break;
+        }
     }
-    return NULL_UID;
+    STFREE(cands);
+    return ret;
 }
 
 bool G_StorageSite_IsSaturated(uint32_t uid)

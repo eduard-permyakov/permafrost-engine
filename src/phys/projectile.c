@@ -328,8 +328,9 @@ static void phys_sweep_test(int front_idx)
             vec3_t ent_pos = G_Pos_Get(ent);
             PFM_Vec3_Sub((vec3_t*)&proj->pos, &ent_pos, &diff);
 
-            if(PFM_Vec3_Len(&diff) < min_dist) {
-                min_dist = PFM_Vec3_Len(&diff);
+            float dist = PFM_Vec3_Len(&diff);
+            if(dist < min_dist || (dist == min_dist && ent < hit_ent)) {
+                min_dist = dist;
                 hit_ent = ent;
             }
         }
@@ -934,5 +935,6 @@ void P_Projectile_ClearState(void)
     vec_proj_reset(&s_back);
     vec_proj_reset(&s_added);
     vec_proj_reset(&s_deleted);
+    s_next_uid = 0;
 }
 

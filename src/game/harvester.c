@@ -219,7 +219,7 @@ struct hstate{
     uint32_t    failed[MAX_FAILED];
     int         nfailed;
     /* The site a builder gathers for when nothing in store can be had for it:
-     * its load goes there, and it goes back to building it; not saved */
+     * its load goes there, and it goes back to building it */
     uint32_t    gather_for;
     /* The replenishable resource it gathered out, which it fetches for and
      * waits by until the resource is replenished */
@@ -3405,12 +3405,19 @@ static void give_up_stalled(void)
     }
 }
 
+/* The 20 Hz ticks the simulation has run, which a loaded session takes up from the saved one */
+static uint32_t ticks_run(void)
+{
+    return (uint32_t)(G_SimTick() / 3);
+}
+
 /* A unit can come to rest without the motion end its arrival waits for: it was
  * still moving when that came, or never set off. It is taken as arrived once it
  * has stood still a while, which sends it on, or back on its way. */
 static void on_20hz_tick(void *user, void *event)
 {
-    give_up_unreachable(s_tick++);
+    s_tick = ticks_run();
+    give_up_unreachable(s_tick);
     give_up_crowded();
     give_up_stalled();
 
@@ -3472,6 +3479,7 @@ bool G_Harvester_Init(const struct map *map)
             goto fail_gathering;
     }
     s_counts_stale = false;
+    s_tick = ticks_run();
 
     s_map = map;
     E_Global_Register(SDL_MOUSEBUTTONDOWN, on_mousedown, NULL, G_RUNNING);
@@ -5150,6 +5158,12 @@ bool G_Harvester_SaveState(struct SDL_RWops *stream)
             .val.as_int = curr.place
         };
         CHK_TRUE_RET(Attr_Write(stream, &place, "place"));
+
+        struct attr gather_for = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = curr.gather_for
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &gather_for, "gather_for"));
         Sched_TryYield();
     });
     return true;
@@ -5159,6 +5173,7 @@ bool G_Harvester_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
     s_counts_stale = true;
+    s_tick = ticks_run();
     bound_clear(s_enroute);
     bound_clear(s_pickups);
     bound_clear(s_feeders);
@@ -5401,6 +5416,13 @@ bool G_Harvester_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
             CHK_TRUE_RET(attr.type == TYPE_INT);
             hs->place = attr.val.as_int;
+        }
+        hs->gather_for = NULL_UID;
+        if(Attr_NextKeyIs(stream, "gather_for")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            hs->gather_for = attr.val.as_int;
+            bound_note(s_feeders, uid, hs->gather_for);
         }
         Sched_TryYield();
     };

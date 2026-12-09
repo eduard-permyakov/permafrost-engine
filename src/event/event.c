@@ -813,6 +813,12 @@ static void e_handle_event(struct event event, bool immediate)
         S_Release(event.arg);
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
 static void e_notify_entities_update_start(uint32_t ticks, bool immediate)
 {
     /* Snapshot the subscriber set: a handler may register or unregister
@@ -824,16 +830,12 @@ static void e_notify_entities_update_start(uint32_t ticks, bool immediate)
     kh_foreach_key(s_update_start_subs, uid, {
         uids[nuids++] = uid;
     });
+    /* In uid order, not in the order of the index's buckets */
+    qsort(uids, nuids, sizeof(uint32_t), compare_uids);
 
     for(size_t i = 0; i < nuids; i++) {
         e_handle_event( (struct event){EVENT_UPDATE_START, NULL, ES_ENGINE, uids[i], ticks}, immediate);
     }
-}
-
-static int compare_uids(const void *a, const void *b)
-{
-    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
-    return (ua > ub) - (ua < ub);
 }
 
 /* The entities subscribed to the tick are told of it in the order of their uids */

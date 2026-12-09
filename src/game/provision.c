@@ -348,14 +348,16 @@ static uint32_t nearest_server(uint32_t uid, const char *good, float *out_gap)
     kh_foreach(s_servers, site, radius, {
         if(!serves(site, faction, group, good))
             continue;
-        /* One nudged just past the edge by those about it is in reach all the same */
-        float gap = MAX(0.0f, dist_from(pos, site) - radius - REACH_SLACK);
-        if(gap < best) {
+        /* One nudged just past the edge by those about it is in reach all the same.
+         * Of those in reach, the one it stands deepest within is taken
+         */
+        float gap = dist_from(pos, site) - radius - REACH_SLACK;
+        if(gap < best || (gap == best && site < ret)) {
             best = gap;
             ret = site;
         }
     });
-    *out_gap = best;
+    *out_gap = MAX(0.0f, best);
     return ret;
 }
 
@@ -1044,6 +1046,19 @@ static void on_20hz_tick(void *user, void *event)
     });
 }
 
+/* Whether a unit is on its way to food or waits to look for it again, which a
+ * save keeps: a time to look again that has passed is as good as none
+ */
+static bool meal_trip_kept(const struct provision *p)
+{
+    return p->fetching != NULL_UID || p->away || p->no_food || p->tries || p->retry_ms > s_now_ms;
+}
+
+static bool arms_trip_kept(const struct quiver *q)
+{
+    return q->fetching != NULL_UID || q->away || q->tries || q->retry_ms > s_now_ms;
+}
+
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
@@ -1503,6 +1518,72 @@ bool G_Provision_SaveState(struct SDL_RWops *stream)
             CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "server"));
         }
     });
+
+    int ntrips = 0;
+    kh_foreach(s_table, uid, p, {
+        ntrips += meal_trip_kept(&p);
+    });
+    struct attr num_trips = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = ntrips
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_trips, "num_prov_trips"));
+
+    kh_foreach(s_table, uid, p, {
+
+        if(!meal_trip_kept(&p))
+            continue;
+        struct attr attrs[] = {
+            {.type = TYPE_INT,   .val.as_int = uid},
+            {.type = TYPE_INT,   .val.as_int = p.fetching},
+            {.type = TYPE_INT,   .val.as_int = p.trip},
+            {.type = TYPE_VEC2,  .val.as_vec2 = p.trip_pos},
+            {.type = TYPE_INT,   .val.as_int = p.fetch_ms},
+            {.type = TYPE_INT,   .val.as_int = p.check_ms},
+            {.type = TYPE_FLOAT, .val.as_float = p.fetch_dist},
+            {.type = TYPE_BOOL,  .val.as_bool = p.away},
+            {.type = TYPE_BOOL,  .val.as_bool = p.go_back},
+            {.type = TYPE_VEC2,  .val.as_vec2 = p.post},
+            {.type = TYPE_INT,   .val.as_int = p.tries},
+            {.type = TYPE_INT,   .val.as_int = p.retry_ms},
+            {.type = TYPE_BOOL,  .val.as_bool = p.no_food},
+        };
+        for(int i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
+            CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "prov_trip"));
+        }
+        Sched_TryYield();
+    });
+
+    int nquiver_trips = 0;
+    kh_foreach(s_quivers, uid, q, {
+        nquiver_trips += arms_trip_kept(&q);
+    });
+    struct attr num_quiver_trips = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = nquiver_trips
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &num_quiver_trips, "num_quiver_trips"));
+
+    kh_foreach(s_quivers, uid, q, {
+
+        if(!arms_trip_kept(&q))
+            continue;
+        struct attr attrs[] = {
+            {.type = TYPE_INT,   .val.as_int = uid},
+            {.type = TYPE_INT,   .val.as_int = q.fetching},
+            {.type = TYPE_INT,   .val.as_int = q.trip},
+            {.type = TYPE_INT,   .val.as_int = q.fetch_ms},
+            {.type = TYPE_INT,   .val.as_int = q.check_ms},
+            {.type = TYPE_INT,   .val.as_int = q.retry_ms},
+            {.type = TYPE_VEC2,  .val.as_vec2 = q.post},
+            {.type = TYPE_BOOL,  .val.as_bool = q.away},
+            {.type = TYPE_INT,   .val.as_int = q.tries},
+        };
+        for(int i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
+            CHK_TRUE_RET(Attr_Write(stream, &attrs[i], "quiver_trip"));
+        }
+        Sched_TryYield();
+    });
     return true;
 }
 
@@ -1513,6 +1594,7 @@ bool G_Provision_LoadState(struct SDL_RWops *stream)
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     s_now_ms = attr.val.as_int;
+    s_tick = s_now_ms / TICK_MS;
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
@@ -1532,6 +1614,7 @@ bool G_Provision_LoadState(struct SDL_RWops *stream)
         khiter_t k = kh_put(prov, s_table, a[0].val.as_int, &status);
         CHK_TRUE_RET(status != -1);
         struct provision *p = &kh_value(s_table, k);
+        *p = (struct provision){0};
         pf_strlcpy(p->good, a[1].val.as_string, sizeof(p->good));
         note_upkeep_good(p->good);
         p->meals = a[2].val.as_int;
@@ -1608,6 +1691,78 @@ bool G_Provision_LoadState(struct SDL_RWops *stream)
         CHK_TRUE_RET(Attr_Parse(stream, &a[1], true));
         CHK_TRUE_RET(a[1].type == TYPE_FLOAT);
         G_Provision_SetServeRadius(a[0].val.as_int, a[1].val.as_float);
+    }
+
+    /* Saves from before trips under way were kept have none: those units look again */
+    if(!Attr_NextKeyIs(stream, "num_prov_trips"))
+        return true;
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const size_t num_trips = attr.val.as_int;
+
+    for(int i = 0; i < num_trips; i++) {
+
+        struct attr a[13];
+        static const int types[13] = {TYPE_INT, TYPE_INT, TYPE_INT, TYPE_VEC2, TYPE_INT, TYPE_INT, TYPE_FLOAT,
+                                      TYPE_BOOL, TYPE_BOOL, TYPE_VEC2, TYPE_INT, TYPE_INT, TYPE_BOOL};
+        for(int j = 0; j < 13; j++) {
+            CHK_TRUE_RET(Attr_Parse(stream, &a[j], true));
+            CHK_TRUE_RET(a[j].type == types[j]);
+        }
+
+        uint32_t uid = a[0].val.as_int;
+        struct provision *p = prov_get(uid);
+        if(!p)
+            continue;
+        p->fetching = a[1].val.as_int;
+        p->trip = a[2].val.as_int;
+        p->trip_pos = a[3].val.as_vec2;
+        p->fetch_ms = a[4].val.as_int;
+        p->check_ms = a[5].val.as_int;
+        p->fetch_dist = a[6].val.as_float;
+        p->away = a[7].val.as_bool;
+        p->go_back = a[8].val.as_bool;
+        p->post = a[9].val.as_vec2;
+        p->tries = a[10].val.as_int;
+        p->retry_ms = a[11].val.as_int;
+        p->no_food = a[12].val.as_bool;
+        if(p->fetching != NULL_UID) {
+            E_Entity_Register(EVENT_MOTION_END, uid, on_arrive, (void*)(uintptr_t)uid, G_RUNNING);
+        }
+        Sched_TryYield();
+    }
+
+    CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+    CHK_TRUE_RET(attr.type == TYPE_INT);
+    const size_t num_quiver_trips = attr.val.as_int;
+
+    for(int i = 0; i < num_quiver_trips; i++) {
+
+        struct attr a[9];
+        static const int types[9] = {TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT, TYPE_INT,
+                                     TYPE_VEC2, TYPE_BOOL, TYPE_INT};
+        for(int j = 0; j < 9; j++) {
+            CHK_TRUE_RET(Attr_Parse(stream, &a[j], true));
+            CHK_TRUE_RET(a[j].type == types[j]);
+        }
+
+        uint32_t uid = a[0].val.as_int;
+        struct quiver *q = quiver_get(uid);
+        if(!q)
+            continue;
+        q->fetching = a[1].val.as_int;
+        q->trip = a[2].val.as_int;
+        q->fetch_ms = a[3].val.as_int;
+        q->check_ms = a[4].val.as_int;
+        q->retry_ms = a[5].val.as_int;
+        q->post = a[6].val.as_vec2;
+        q->away = a[7].val.as_bool;
+        q->tries = a[8].val.as_int;
+        if(q->fetching != NULL_UID) {
+            E_Entity_Register(EVENT_MOTION_END, uid, on_arrive_quiver, (void*)(uintptr_t)uid, G_RUNNING);
+            E_Entity_Register(EVENT_ORDER_ISSUED, uid, on_ordered_quiver, (void*)(uintptr_t)uid, G_RUNNING);
+        }
+        Sched_TryYield();
     }
     return true;
 }

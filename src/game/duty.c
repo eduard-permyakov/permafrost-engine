@@ -415,9 +415,15 @@ static void check_waiting(void)
     }
 }
 
+/* The 20 Hz ticks the simulation has run, which a loaded session takes up from the saved one */
+static uint32_t ticks_run(void)
+{
+    return (uint32_t)(G_SimTick() / 3);
+}
+
 static void on_20hz_tick(void *user, void *event)
 {
-    s_tick++;
+    s_tick = ticks_run();
     if(s_tick % WAIT_CHECK_TICKS == 0) {
         check_waiting();
     }
@@ -436,7 +442,7 @@ bool G_Duty_Init(const struct map *map)
         goto fail_counts;
     if(!(s_tags = kh_init(tag)))
         goto fail_tags;
-    s_tick = 0;
+    s_tick = ticks_run();
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     return true;
 
@@ -817,6 +823,7 @@ bool G_Duty_SaveState(struct SDL_RWops *stream)
 bool G_Duty_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
+    s_tick = ticks_run();
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     const size_t num_duties = attr.val.as_int;

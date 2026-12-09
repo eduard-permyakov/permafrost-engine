@@ -51,6 +51,7 @@
 #include "../move/public/movement.h"
 #include "../phys/public/phys.h"
 #include "../lib/public/khash.h"
+#include "../lib/public/hash64.h"
 #include "../lib/public/SDL_vec_rwops.h"
 #include "../lib/public/pf_string.h"
 #include "../perf/public/mem.h"
@@ -2084,6 +2085,27 @@ static int class_formation_priority(PyTypeObject *type)
     return ret;
 }
 
+/* A hash of the class's module and name, the same in every run where its address is not */
+static uint64_t class_type_id(PyTypeObject *type)
+{
+    const char *name = strrchr(type->tp_name, '.');
+    name = name ? name + 1 : type->tp_name;
+
+    uint64_t ret = H64_SEED;
+    PyObject *module = PyObject_GetAttrString((PyObject*)type, "__module__");
+    if(!module) {
+        PyErr_Clear();
+    }else if(PyString_Check(module)) {
+        ret = h64_mix_str(ret, PyString_AS_STRING(module));
+    }
+    Py_XDECREF(module);
+
+    ret = h64_mix(ret, '.');
+    ret = h64_final(h64_mix_str(ret, name));
+    /* Zero stands for an entity with no script class */
+    return ret ? ret : 1;
+}
+
 static PyObject *pyentity_new(PyTypeObject *type, PyObject *args, PyObject *kwds);
 
 static PyObject *PyEntity_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
@@ -2227,7 +2249,7 @@ static PyObject *pyentity_new(PyTypeObject *type, PyObject *args, PyObject *kwds
     k = kh_put(sinfo, s_script_info, uid, &ret);
     if(ret != -1) {
         kh_value(s_script_info, k) = (struct script_info){
-            .type_id = (uintptr_t)type,
+            .type_id = class_type_id(type),
             .formation_priority = class_formation_priority(type)
         };
     }
@@ -7648,7 +7670,7 @@ uint64_t S_Entity_TypeID(script_opaque_t obj)
         S_Thread_Query(fwd_S_Entity_TypeID_thunk, &call);
         return call.ret;
     }
-    return (uintptr_t)((PyObject*)obj)->ob_type;
+    return class_type_id(((PyObject*)obj)->ob_type);
 }
 
 struct fwd_S_Entity_ObjForUID{

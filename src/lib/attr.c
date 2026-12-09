@@ -178,7 +178,7 @@ bool Attr_Write(struct SDL_RWops *stream, const struct attr *in, const char name
         break;
     case TYPE_FLOAT: {
         char buff[64];
-        pf_snprintf(buff, sizeof(buff), "%.6f", in->val.as_float);
+        pf_snprintf(buff, sizeof(buff), "%.9g", in->val.as_float);
 
         CHK_TRUE(SDL_RWwrite(stream, "float ", strlen("float "), 1), fail); 
         CHK_TRUE(SDL_RWwrite(stream, buff, strlen(buff), 1), fail); 
@@ -196,7 +196,7 @@ bool Attr_Write(struct SDL_RWops *stream, const struct attr *in, const char name
     }
     case TYPE_VEC2: {
         char buff[64];
-        pf_snprintf(buff, sizeof(buff), "%.6f %.6f", 
+        pf_snprintf(buff, sizeof(buff), "%.9g %.9g", 
             in->val.as_vec2.x, in->val.as_vec2.y);
 
         CHK_TRUE(SDL_RWwrite(stream, "vec2 ", strlen("vec2 "), 1), fail); 
@@ -206,7 +206,7 @@ bool Attr_Write(struct SDL_RWops *stream, const struct attr *in, const char name
     }
     case TYPE_VEC3: {
         char buff[64];
-        pf_snprintf(buff, sizeof(buff), "%.6f %.6f %.6f", 
+        pf_snprintf(buff, sizeof(buff), "%.9g %.9g %.9g", 
             in->val.as_vec3.x, in->val.as_vec3.y, in->val.as_vec3.z);
 
         CHK_TRUE(SDL_RWwrite(stream, "vec3 ", strlen("vec3 "), 1), fail); 
@@ -216,7 +216,7 @@ bool Attr_Write(struct SDL_RWops *stream, const struct attr *in, const char name
     }
     case TYPE_QUAT: {
         char buff[64];
-        pf_snprintf(buff, sizeof(buff), "%.6f %.6f %.6f %.6f", 
+        pf_snprintf(buff, sizeof(buff), "%.9g %.9g %.9g %.9g", 
             in->val.as_quat.x, in->val.as_quat.y, in->val.as_quat.z, in->val.as_quat.w);
 
         CHK_TRUE(SDL_RWwrite(stream, "quat ", strlen("quat "), 1), fail); 

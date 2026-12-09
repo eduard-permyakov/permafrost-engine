@@ -78,6 +78,13 @@ static inline uint64_t h64_mix_quat(uint64_t h, quat_t val)
     return h64_mix_f(h, val.w);
 }
 
+static inline uint64_t h64_mix_str(uint64_t h, const char *str)
+{
+    for(; *str; str++)
+        h = h64_mix(h, (unsigned char)*str);
+    return h;
+}
+
 /* Spreads every input bit over the result, so that sums of finished hashes
  * do not cancel out
  */

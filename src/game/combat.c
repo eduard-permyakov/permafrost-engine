@@ -212,9 +212,9 @@ struct combatstate{
     bool               attack_notified;
     bool               sticky;
     uint32_t           target_uid;
-    /* Ticks before a live target may be swapped for a closer one. Transient. */
+    /* Ticks before a live target may be swapped for a closer one */
     uint16_t           retarget_hold;
-    /* The seek pin last handed to movement; NULL_UID when unpinned. Transient. */
+    /* The seek pin last handed to movement; NULL_UID when unpinned */
     uint32_t           seek_pin_uid;
     /* If the target gained a target while moving, save and restore
      * its' intial move command once it finishes combat. */
@@ -4899,6 +4899,24 @@ bool G_Combat_SaveState(struct SDL_RWops *stream)
             .val.as_int = curr.ammo
         };
         CHK_TRUE_RET(Attr_Write(stream, &ammo, "ammo"));
+
+        struct attr attack_notified = (struct attr){
+            .type = TYPE_BOOL,
+            .val.as_bool = curr.attack_notified
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &attack_notified, "attack_notified"));
+
+        struct attr retarget_hold = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = curr.retarget_hold
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &retarget_hold, "retarget_hold"));
+
+        struct attr seek_pin_uid = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = curr.seek_pin_uid
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &seek_pin_uid, "seek_pin_uid"));
         Sched_TryYield();
     });
 
@@ -5303,6 +5321,29 @@ bool G_Combat_LoadState(struct SDL_RWops *stream)
         CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
         CHK_TRUE_RET(attr.type == TYPE_INT);
         cs->ammo = attr.val.as_int;
+
+        /* Saves made before these were kept have the flag taken from the state
+         * above, and no hold or pin
+         */
+        if(Attr_NextKeyIs(stream, "attack_notified")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_BOOL);
+            cs->attack_notified = attr.val.as_bool;
+        }
+        if(Attr_NextKeyIs(stream, "retarget_hold")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            cs->retarget_hold = attr.val.as_int;
+        }
+        if(Attr_NextKeyIs(stream, "seek_pin_uid")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_INT);
+            cs->seek_pin_uid = attr.val.as_int;
+            /* Movement does not save the pin it was handed */
+            if(cs->seek_pin_uid != NULL_UID) {
+                Move_SetSeekPin(uid, cs->seek_pin_uid);
+            }
+        }
         Sched_TryYield();
     }
 

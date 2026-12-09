@@ -177,6 +177,17 @@ static bool compare_keys(const char **a, const char **b)
     return *a == *b;
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
+static int compare_names(const void *a, const void *b)
+{
+    return strcmp(*(const char**)a, *(const char**)b);
+}
+
 static void region_update_intersecting(const char *name, const struct region *reg, int op)
 {
     struct map_resolution res;
@@ -660,19 +671,34 @@ static bool region_notify_changed(const char *name, struct region *reg)
     region_aura_reconcile(reg);
     uint32_t uid;
 
+    /* Told in uid order, not in the order of the tables' buckets */
+    vec_entity_t entered, exited;
+    vec_entity_init(&entered);
+    vec_entity_init(&exited);
+
     kh_foreach_key(reg->curr_ents, uid, {
         if(kh_get(uid, reg->prev_ents, uid) != kh_end(reg->prev_ents))
             continue;
-        region_notify_entered(name, uid);
-        nchanged++;
+        vec_entity_push(&entered, uid);
     });
 
     kh_foreach_key(reg->prev_ents, uid, {
         if(kh_get(uid, reg->curr_ents, uid) != kh_end(reg->curr_ents))
             continue;
-        region_notify_exited(name, uid);
-        nchanged++;
+        vec_entity_push(&exited, uid);
     });
+
+    qsort(entered.array, vec_size(&entered), sizeof(uint32_t), compare_uids);
+    qsort(exited.array, vec_size(&exited), sizeof(uint32_t), compare_uids);
+    for(int i = 0; i < vec_size(&entered); i++) {
+        region_notify_entered(name, vec_AT(&entered, i));
+    }
+    for(int i = 0; i < vec_size(&exited); i++) {
+        region_notify_exited(name, vec_AT(&exited, i));
+    }
+    nchanged = vec_size(&entered) + vec_size(&exited);
+    vec_entity_destroy(&entered);
+    vec_entity_destroy(&exited);
 
 
     kh_clear(uid, reg->prev_ents);
@@ -1156,11 +1182,19 @@ void G_Region_Update(void)
     vec_str_t changed;
     vec_str_init(&changed);
 
+    /* By name, as the table's buckets follow what earlier sessions grew it to */
+    vec_str_t dirty;
+    vec_str_init(&dirty);
     for(khiter_t k = kh_begin(s_dirty); k != kh_end(s_dirty); k++) {
         if(!kh_exist(s_dirty, k))
             continue;
+        vec_str_push(&dirty, kh_key(s_dirty, k));
+    }
+    qsort(dirty.array, vec_size(&dirty), sizeof(const char*), compare_names);
 
-        const char *key = kh_key(s_dirty, k);
+    for(int i = 0; i < vec_size(&dirty); i++) {
+
+        const char *key = vec_AT(&dirty, i);
         khiter_t l = kh_get(region, s_regions, key);
         assert(l != kh_end(s_regions));
 
@@ -1171,6 +1205,7 @@ void G_Region_Update(void)
         }
     }
     kh_clear(name, s_dirty);
+    vec_str_destroy(&dirty);
 
     /* The scripts are told of all the frame's changes in one go */
     if(vec_size(&changed) > 0) {

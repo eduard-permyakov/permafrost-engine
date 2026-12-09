@@ -89,6 +89,7 @@
 #define BLOCKED_REST_MAX_S  (6.0f)
 #define SHAKEN_REST_MIN_S   (4.0f)
 #define SHAKEN_REST_MAX_S   (9.0f)
+#define RNG_SEED            (0x9e3779b9)
 
 enum wander_state {
     WANDER_REST,
@@ -116,7 +117,7 @@ KHASH_MAP_INIT_INT(wanderer, struct wanderer)
 static const struct map  *s_map;
 static khash_t(wanderer) *s_wanderers;
 static uint32_t           s_tick;
-static uint32_t           s_rng = 0x9e3779b9;
+static uint32_t           s_rng = RNG_SEED;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -261,9 +262,15 @@ static void update_wanderer(uint32_t uid, struct wanderer *w)
     }
 }
 
+/* The 20 Hz ticks the simulation has run, which a loaded session takes up from the saved one */
+static uint32_t ticks_run(void)
+{
+    return (uint32_t)(G_SimTick() / 3);
+}
+
 static void on_20hz_tick(void *user, void *event)
 {
-    s_tick++;
+    s_tick = ticks_run();
     if(s_tick % CHECK_TICKS)
         return;
 
@@ -287,7 +294,8 @@ bool Move_Wander_Init(const struct map *map)
     s_map = map;
     if(!(s_wanderers = kh_init(wanderer)))
         return false;
-    s_tick = 0;
+    s_tick = ticks_run();
+    s_rng = RNG_SEED;
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
     return true;
 }
@@ -435,12 +443,19 @@ bool Move_Wander_SaveState(struct SDL_RWops *stream)
         }
         Sched_TryYield();
     });
+
+    struct attr rng = (struct attr){
+        .type = TYPE_INT,
+        .val.as_int = (int)s_rng
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &rng, "wander_rng"));
     return true;
 }
 
 bool Move_Wander_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
+    s_tick = ticks_run();
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
     const size_t num_wanderers = attr.val.as_int;
@@ -475,6 +490,15 @@ bool Move_Wander_LoadState(struct SDL_RWops *stream)
             .walk_speed = attrs[8].val.as_float,
         };
         Sched_TryYield();
+    }
+
+    /* Saves made before the wanderers' random stream was kept have none */
+    if(Attr_NextKeyIs(stream, "wander_rng")) {
+        CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+        CHK_TRUE_RET(attr.type == TYPE_INT);
+        if(attr.val.as_int != 0) {
+            s_rng = (uint32_t)attr.val.as_int;
+        }
     }
     return true;
 }

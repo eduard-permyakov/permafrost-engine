@@ -5392,6 +5392,16 @@ static PyObject *PyPf_multiply_quaternions(PyObject *self, PyObject *args)
     return Py_BuildValue("(ffff)", ret.x, ret.y, ret.z, ret.w);
 }
 
+/* Scales a draw from [0, range) to [0, max) in integers, so that it never
+ * reaches max and is the same on every machine
+ */
+static int rand_scaled(uint64_t draw, uint64_t range, int max)
+{
+    if(max <= 0)
+        return 0;
+    return (int)((draw * (uint64_t)max) / range);
+}
+
 static PyObject *PyPf_ui_rand(PyObject *self, PyObject *args)
 {
     int max;
@@ -5399,8 +5409,7 @@ static PyObject *PyPf_ui_rand(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be a single integer.");
         return NULL;
     }
-    int ret = (((float)rand()) / RAND_MAX) * max;
-    assert(ret >= 0 && ret <= max);
+    int ret = rand_scaled(rand(), (uint64_t)RAND_MAX + 1, max);
     return PyInt_FromLong(ret);
 }
 
@@ -5415,10 +5424,8 @@ static PyObject *PyPf_rand(PyObject *self, PyObject *args)
      * decide, so they must not take from the simulation's stream
      */
     bool frame = S_View_Active() || Sched_InFrameWork() || E_InFrameRecords();
-    float frac = frame ? ((float)rand()) / RAND_MAX
-                       : ((float)(G_SimRand() >> 1)) / INT32_MAX;
-    int ret = frac * max;
-    assert(ret >= 0 && ret <= max);
+    int ret = frame ? rand_scaled(rand(), (uint64_t)RAND_MAX + 1, max)
+                    : rand_scaled(G_SimRand(), (uint64_t)UINT32_MAX + 1, max);
     return PyInt_FromLong(ret);
 }
 

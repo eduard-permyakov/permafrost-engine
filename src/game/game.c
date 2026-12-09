@@ -484,6 +484,12 @@ static int bb_desc_cmp(const void *a, const void *b)
     return (ra->desc < rb->desc) ? -1 : 1;
 }
 
+static int compare_uids(const void *a, const void *b)
+{
+    uint32_t ua = *(const uint32_t*)a, ub = *(const uint32_t*)b;
+    return (ua > ub) - (ua < ub);
+}
+
 /* Group the billboard list by descriptor so the render thread can 
  * issue one instanced draw per model.
  */
@@ -2584,7 +2590,11 @@ void G_ClearState(void)
         G_FreeEntity(curr);
     });
 
-    kh_clear(entity, s_gs.active);
+    /* The tables are made anew, so that their walks do not follow the buckets
+     * a bigger last session grew
+     */
+    kh_destroy(entity, s_gs.active);
+    s_gs.active = kh_init(entity);
     if(s_active_by_uid) {
         memset(s_active_by_uid, 0, s_active_by_uid_cap);
     }
@@ -2592,11 +2602,16 @@ void G_ClearState(void)
     s_minimap.nunits = 0;
     s_gs.added_base += vec_size(&s_gs.added);
     vec_entity_reset(&s_gs.added);
-    kh_clear(entity, s_gs.dynamic);
-    kh_clear(id, s_gs.ent_gpu_id_map);
-    kh_clear(id, s_gs.gpu_id_ent_map);
-    kh_clear(id, s_gs.ent_faction_map);
-    kh_clear(id, s_gs.ent_flag_map);
+    kh_destroy(entity, s_gs.dynamic);
+    s_gs.dynamic = kh_init(entity);
+    kh_destroy(id, s_gs.ent_gpu_id_map);
+    s_gs.ent_gpu_id_map = kh_init(id);
+    kh_destroy(id, s_gs.gpu_id_ent_map);
+    s_gs.gpu_id_ent_map = kh_init(id);
+    kh_destroy(id, s_gs.ent_faction_map);
+    s_gs.ent_faction_map = kh_init(id);
+    kh_destroy(id, s_gs.ent_flag_map);
+    s_gs.ent_flag_map = kh_init(id);
     if(s_flags_by_uid) {
         memset(s_flags_by_uid, 0, s_flags_by_uid_cap * sizeof(uint32_t));
     }
@@ -2606,8 +2621,10 @@ void G_ClearState(void)
     if(s_radius_by_uid) {
         memset(s_radius_by_uid, 0, s_radius_by_uid_cap * sizeof(float));
     }
-    kh_clear(range, s_gs.ent_visrange_map);
-    kh_clear(range, s_gs.selection_radiuses);
+    kh_destroy(range, s_gs.ent_visrange_map);
+    s_gs.ent_visrange_map = kh_init(range);
+    kh_destroy(range, s_gs.selection_radiuses);
+    s_gs.selection_radiuses = kh_init(range);
     kh_dirty_moved(&s_flags_dirty);
     kh_dirty_moved(&s_faction_dirty);
     kh_dirty_moved(&s_radius_dirty);
@@ -3876,12 +3893,20 @@ bool G_RemoveFaction(int faction_id)
     if(!(s_gs.factions_allocd & (0x1 << faction_id)))
         return false;
 
-    uint32_t key, curr;
+    /* In uid order, as the removals raise events */
+    STALLOC(uint32_t, uids, kh_size(s_gs.active) + 1);
+    size_t nuids = 0;
+    uint32_t key;
 
-    kh_foreach(s_gs.active, key, curr, {
+    kh_foreach_key(s_gs.active, key, {
         if(G_GetFactionID(key) == faction_id)
-            G_Zombiefy(curr, true);
+            uids[nuids++] = key;
     });
+    qsort(uids, nuids, sizeof(uint32_t), compare_uids);
+    for(size_t i = 0; i < nuids; i++) {
+        G_Zombiefy(uids[i], true);
+    }
+    STFREE(uids);
 
     s_gs.factions_allocd &= ~(0x1 << faction_id);
     E_Global_Notify(EVENT_UPDATE_FACTION, (void*)((uintptr_t)faction_id), ES_ENGINE);

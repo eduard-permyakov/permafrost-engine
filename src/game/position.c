@@ -927,8 +927,9 @@ uint32_t G_Pos_NearestWithPred(vec2_t xz_point,
             vec2_t delta, can_pos_xz = G_Pos_GetXZ(curr);
             PFM_Vec2_Sub(&xz_point, &can_pos_xz, &delta);
 
-            if(PFM_Vec2_Len(&delta) < min_dist && predicate(curr, arg)) {
-                min_dist = PFM_Vec2_Len(&delta);
+            float dist = PFM_Vec2_Len(&delta);
+            if((dist < min_dist || (dist == min_dist && curr < ret)) && predicate(curr, arg)) {
+                min_dist = dist;
                 ret = curr;
             }
         }
@@ -979,8 +980,9 @@ uint32_t G_Pos_NearestWithPredFrom(bg_ent_t *tree, khash_t(pos) *positions,
             vec2_t delta, can_pos_xz = G_Pos_GetXZFrom(positions, curr);
             PFM_Vec2_Sub(&xz_point, &can_pos_xz, &delta);
 
-            if(PFM_Vec2_Len(&delta) < min_dist && predicate(curr, arg)) {
-                min_dist = PFM_Vec2_Len(&delta);
+            float dist = PFM_Vec2_Len(&delta);
+            if((dist < min_dist || (dist == min_dist && curr < ret)) && predicate(curr, arg)) {
+                min_dist = dist;
                 ret = curr;
             }
         }
@@ -1032,8 +1034,9 @@ uint32_t G_Pos_NearestWithPredVia(bg_ent_t *tree, vec2_t xz_point,
                 continue;
             PFM_Vec2_Sub(&xz_point, &can_pos_xz, &delta);
 
-            if(PFM_Vec2_Len(&delta) < min_dist && predicate(curr, arg)) {
-                min_dist = PFM_Vec2_Len(&delta);
+            float dist = PFM_Vec2_Len(&delta);
+            if((dist < min_dist || (dist == min_dist && curr < ret)) && predicate(curr, arg)) {
+                min_dist = dist;
                 ret = curr;
             }
         }
