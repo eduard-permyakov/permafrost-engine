@@ -963,9 +963,14 @@ static kh_inline klib_unused void kh_dirty_note(struct kh_dirty *d, khint_t n_bu
 {
     khint_t nchunks = n_buckets >> KH_DIRTY_CHUNK_LOG2;
     if (nchunks != d->nchunks) {
-        uint64_t *chunk_ver = (uint64_t*)PF_REALLOC(d->chunk_ver, nchunks * sizeof(uint64_t));
         d->layout++;
-        if (!chunk_ver || nchunks == 0) {
+        /* A table made anew is too small for chunks: asking for none of them would free the old ones a first time */
+        if (nchunks == 0) {
+            kh_dirty_free(d);
+            return;
+        }
+        uint64_t *chunk_ver = (uint64_t*)PF_REALLOC(d->chunk_ver, nchunks * sizeof(uint64_t));
+        if (!chunk_ver) {
             kh_dirty_free(d);
             return;
         }
