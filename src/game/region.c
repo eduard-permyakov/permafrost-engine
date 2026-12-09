@@ -70,6 +70,7 @@
 #define MAX(a, b)    ((a) > (b) ? (a) : (b))
 #define MIN(a, b)    ((a) < (b) ? (a) : (b))
 #define FOLLOW_SLACK_FRAC (0.05f)
+#define BOUNDS_SLACK      (1.0f)
 #define QUERY_SCRATCH_MIN (1024)
 #define ARR_SIZE(a)  (sizeof(a)/sizeof(a[0]))
 #define EPSILON      (1.0f/1024)
@@ -156,25 +157,68 @@ static struct event_args s_eventargs;
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
 
+/* The chunk tests look BOUNDS_SLACK past the region's edge: a point on the edge
+ * is rounded one way by the chunk lookup and another by region_contains, which
+ * has the last word.
+ */
 static bool region_intersects_chunk(const struct region *reg, struct map_resolution res, struct tile_desc td)
 {
     struct box chunk = M_Tile_ChunkBounds(res, M_GetPos(s_map), td.chunk_r, td.chunk_c);
 
     switch(reg->type) {
     case REGION_CIRCLE: {
-        return C_CircleRectIntersection(reg->pos, reg->radius, chunk);
+        return C_CircleRectIntersection(reg->pos, reg->radius + BOUNDS_SLACK, chunk);
     }
     case REGION_RECTANGLE: {
         struct box bounds = (struct box) {
-            reg->pos.x + reg->xlen/2.0,
-            reg->pos.z - reg->zlen/2.0,
-            reg->xlen,
-            reg->zlen
+            reg->pos.x + reg->xlen/2.0 + BOUNDS_SLACK,
+            reg->pos.z - reg->zlen/2.0 - BOUNDS_SLACK,
+            reg->xlen + 2 * BOUNDS_SLACK,
+            reg->zlen + 2 * BOUNDS_SLACK
         };
         return C_RectRectIntersection(bounds, chunk);
     }
     default: return (assert(0), false);
     }
+}
+
+/* The rows and columns of the chunks under the region's bounds, clamped to the
+ * map. Counted from the bounds, not out from the chunk under the centre, so a
+ * region of any size, or one centred off the map, is found from every chunk it
+ * reaches.
+ */
+static bool region_chunk_extent(const struct region *reg, struct map_resolution res,
+                                int *out_rlo, int *out_rhi, int *out_clo, int *out_chi)
+{
+    float half_x = 0.0f, half_z = 0.0f;
+    switch(reg->type) {
+    case REGION_CIRCLE:
+        half_x = half_z = reg->radius;
+        break;
+    case REGION_RECTANGLE:
+        half_x = reg->xlen/2.0f;
+        half_z = reg->zlen/2.0f;
+        break;
+    default: assert(0);
+    }
+    half_x += BOUNDS_SLACK;
+    half_z += BOUNDS_SLACK;
+
+    /* Recall X increases to the left: column 0 is at the map's highest X */
+    vec3_t map_pos = M_GetPos(s_map);
+    float clo = floorf((map_pos.x - (reg->pos.x + half_x)) / res.field_w);
+    float chi = floorf((map_pos.x - (reg->pos.x - half_x)) / res.field_w);
+    float rlo = floorf(((reg->pos.z - half_z) - map_pos.z) / res.field_h);
+    float rhi = floorf(((reg->pos.z + half_z) - map_pos.z) / res.field_h);
+
+    if(chi < 0.0f || clo >= res.chunk_w || rhi < 0.0f || rlo >= res.chunk_h)
+        return false;
+
+    *out_clo = MAX(clo, 0.0f);
+    *out_chi = MIN(chi, res.chunk_w - 1);
+    *out_rlo = MAX(rlo, 0.0f);
+    *out_rhi = MIN(rhi, res.chunk_h - 1);
+    return true;
 }
 
 static bool compare_keys(const char **a, const char **b)
@@ -200,34 +244,18 @@ static void region_update_intersecting(const char *name, const struct region *re
     /* Called for every add, move and removal, after any rehash of s_regions */
     s_layout_gen++;
 
-    int delta = 0;
-    int chunklen = MAX(X_COORDS_PER_TILE * res.chunk_w * res.tile_w, Z_COORDS_PER_TILE * res.chunk_h * res.tile_h);
-
-    switch(reg->type) {
-    case REGION_CIRCLE:
-        delta = ceil(reg->radius / chunklen);
-        break;
-    case REGION_RECTANGLE:
-        delta = MAX(ceil(reg->xlen/2.0f / chunklen), ceil(reg->zlen/2.0f / chunklen));
-        break;
-    default: assert(0);
-    }
-
-    struct tile_desc td;
-    if(!M_Tile_DescForPoint2D(res, M_GetPos(s_map), reg->pos, &td))
+    int rlo, rhi, clo, chi;
+    if(!region_chunk_extent(reg, res, &rlo, &rhi, &clo, &chi))
         return;
 
-    for(int dr = -delta; dr <= delta; dr++) {
-    for(int dc = -delta; dc <= delta; dc++) {
+    for(int r = rlo; r <= rhi; r++) {
+    for(int c = clo; c <= chi; c++) {
 
-        struct tile_desc curr = td;
-        if(!M_Tile_RelativeDesc(res, &curr, dc * res.tile_h, dr * res.tile_w))
-            continue;
-
+        struct tile_desc curr = (struct tile_desc){ .chunk_r = r, .chunk_c = c };
         if(!region_intersects_chunk(reg, res, curr))
             continue;
 
-        vec_str_t *chunk = &s_intersecting[curr.chunk_r * res.chunk_w + curr.chunk_c];
+        vec_str_t *chunk = &s_intersecting[r * res.chunk_w + c];
 
         switch(op) {
         case REMOVE: {
@@ -278,7 +306,7 @@ static bool region_contains(const struct region *reg, vec2_t point)
             (vec2_t){reg->pos.x - reg->xlen/2.0f, reg->pos.z + reg->zlen/2.0f},
             (vec2_t){reg->pos.x + reg->xlen/2.0f, reg->pos.z + reg->zlen/2.0f},
         };
-        return C_PointInsideRect2D(point, corners[0], corners[2], corners[1], corners[3]);
+        return C_PointInsideRect2D(point, corners[0], corners[1], corners[2], corners[3]);
     }
     default: 
         return (assert(0), false);
@@ -361,19 +389,33 @@ static size_t regions_at_point(vec2_t point, size_t maxout, struct region *out[]
     return ret;
 }
 
-static void regions_remove_ent(uint32_t uid, vec2_t pos)
+/* Every region holding the entity lets it go, wherever it stands: one that
+ * leaves the world, or a garrison, must leave no member that no later move of
+ * its could clear.
+ */
+static void regions_forget_ent(uint32_t uid)
 {
-    const char *names[512];
-    struct region *regs[512];
-    size_t nregs = regions_at_point(pos, ARR_SIZE(regs), regs, names);
+    if(!s_regions)
+        return;
 
-    for(int i = 0; i < nregs; i++) {
-        khiter_t k = kh_get(uid, regs[i]->curr_ents, uid);
-        if(k == kh_end(regs[i]->curr_ents))
+    const char *key;
+    struct region *reg;
+
+    kh_foreach_val_ptr(s_regions, key, reg, {
+
+        khiter_t k = kh_get(uid, reg->curr_ents, uid);
+        if(k == kh_end(reg->curr_ents))
             continue;
-        kh_del(uid, regs[i]->curr_ents, k);
-        kh_put(name, s_dirty, names[i], &(int){0});
-    }
+        kh_del(uid, reg->curr_ents, k);
+        kh_put(name, s_dirty, key, &(int){0});
+    });
+}
+
+/* The position queries leave out the garrisoned, so the regions do too */
+static bool region_can_hold(uint32_t uid)
+{
+    return G_EntityExists(uid)
+        && !(G_FlagsGet(uid) & (ENTITY_FLAG_ZOMBIE | ENTITY_FLAG_MARKER | ENTITY_FLAG_GARRISONED));
 }
 
 static bool region_in(struct region *reg, struct region *const regs[], size_t n)
@@ -402,8 +444,7 @@ static void regions_move_ent(uint32_t uid, vec2_t oldpos, vec2_t newpos)
     if(nold == 0 && nnew == 0)
         return;
 
-    bool member = G_EntityExists(uid)
-               && !(G_FlagsGet(uid) & (ENTITY_FLAG_ZOMBIE | ENTITY_FLAG_MARKER));
+    bool member = region_can_hold(uid);
 
     for(size_t i = 0; i < nold; i++) {
         if(member && region_in(old_regs[i], new_regs, nnew))
@@ -431,7 +472,7 @@ static void regions_add_ent(uint32_t uid, vec2_t pos)
 {
     assert(Sched_UsingBigStack());
 
-    if(!G_EntityExists(uid) || (G_FlagsGet(uid) & (ENTITY_FLAG_ZOMBIE | ENTITY_FLAG_MARKER)))
+    if(!region_can_hold(uid))
         return;
 
     const char *names[512];
@@ -467,12 +508,18 @@ static size_t region_query_ents(const struct region *reg, uint32_t **inout, size
         size_t nents = 0;
         switch(reg->type) {
         case REGION_CIRCLE: {
-            nents = G_Pos_EntsInCircle(reg->pos, reg->radius, *inout, *incap);
+            nents = G_Pos_EntsInCircle(reg->pos, reg->radius + BOUNDS_SLACK, *inout, *incap);
             break;
         }
         case REGION_RECTANGLE: {
-            vec2_t xz_min = (vec2_t){reg->pos.x - reg->xlen/2.0f, reg->pos.z - reg->zlen/2.0f};
-            vec2_t xz_max = (vec2_t){reg->pos.x + reg->xlen/2.0f, reg->pos.z + reg->zlen/2.0f};
+            vec2_t xz_min = (vec2_t){
+                reg->pos.x - reg->xlen/2.0f - BOUNDS_SLACK,
+                reg->pos.z - reg->zlen/2.0f - BOUNDS_SLACK
+            };
+            vec2_t xz_max = (vec2_t){
+                reg->pos.x + reg->xlen/2.0f + BOUNDS_SLACK,
+                reg->pos.z + reg->zlen/2.0f + BOUNDS_SLACK
+            };
             nents = G_Pos_EntsInRect(xz_min, xz_max, *inout, *incap);
             break;
         }
@@ -498,12 +545,15 @@ static void region_update_ents(const char *name, struct region *reg)
 
     kh_clear(uid, reg->curr_ents);
     for(int i = 0; i < nents; i++) {
-        uint32_t flags = G_FlagsGet(s_query_scratch[i]);
-        if(flags & ENTITY_FLAG_MARKER)
+        uint32_t uid = s_query_scratch[i];
+        if(!region_can_hold(uid))
             continue;
-        if(flags & ENTITY_FLAG_ZOMBIE)
+        /* The query rounds the edge its own way: a member must pass the test its
+         * moves are held to, or no move of its will ever let it out
+         */
+        if(!region_contains(reg, G_Pos_GetXZ(uid)))
             continue;
-        kh_put(uid, reg->curr_ents, s_query_scratch[i], &(int){0});
+        kh_put(uid, reg->curr_ents, uid, &(int){0});
     }
 
     khiter_t k = kh_get(region, s_regions, name);
@@ -983,11 +1033,19 @@ void G_Region_Remove(const char *name)
         region_aura_drop(reg, member);
     });
 
+    /* Told in uid order, not in the order of the table's buckets */
+    vec_entity_t exited;
+    vec_entity_init(&exited);
     kh_foreach_key(reg->curr_ents, member, {
-
-        const char *arg = region_event_arg(name);
-        E_Entity_Notify(EVENT_EXITED_REGION, member, (void*)arg, ES_ENGINE);
+        vec_entity_push(&exited, member);
     });
+    qsort(exited.array, vec_size(&exited), sizeof(uint32_t), compare_uids);
+
+    for(int i = 0; i < vec_size(&exited); i++) {
+        const char *arg = region_event_arg(name);
+        E_Entity_Notify(EVENT_EXITED_REGION, vec_AT(&exited, i), (void*)arg, ES_ENGINE);
+    }
+    vec_entity_destroy(&exited);
 
     region_update_intersecting(key, &kh_value(s_regions, k), REMOVE);
     kh_destroy(uid, kh_val(s_regions, k).curr_ents);
@@ -1156,7 +1214,7 @@ void G_Region_RemoveRef(uint32_t uid, vec2_t oldpos)
 {
     if(s_loading)
         return;
-    regions_remove_ent(uid, oldpos);
+    regions_forget_ent(uid);
 }
 
 void G_Region_LoadEnd(void)
@@ -1182,8 +1240,7 @@ void G_Region_RemoveEnt(uint32_t uid)
 {
     if(s_loading)
         return;
-    vec2_t pos = G_Pos_GetXZ(uid);
-    regions_remove_ent(uid, pos);
+    regions_forget_ent(uid);
 }
 
 void G_Region_SetRender(bool on)
