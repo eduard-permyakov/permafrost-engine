@@ -659,7 +659,7 @@ bool Session_ServiceRequests(struct future *result)
      * thread, as it saves and loads the interpreter's state.
      */
     uint32_t tid = Sched_Create(1, session_task, NULL, "session_task", result, 
-        TASK_MAIN_THREAD_PINNED | TASK_BIG_STACK | TASK_RUN_DURING_PAUSE | TASK_SCRIPT);
+        TASK_MAIN_THREAD_PINNED | TASK_BIG_STACK | TASK_RUN_DURING_PAUSE | TASK_SCRIPT | TASK_LOADER);
     return true;
 }
 

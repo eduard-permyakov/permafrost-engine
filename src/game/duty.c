@@ -50,12 +50,14 @@
 #include "../lib/public/khash.h"
 #include "../lib/public/attr.h"
 #include "../lib/public/pf_string.h"
+#include "../lib/public/hash64.h"
 #include "../map/public/map.h"
 #include "../lib/public/pf_math.h"
 #include "position.h"
 
 #include <assert.h>
 #include <string.h>
+#include <stdio.h>
 #include "../perf/public/mem.h"
 
 #undef PF_MALLOC
@@ -728,6 +730,57 @@ bool G_Duty_ParseBy(const char *name, enum duty_by *out)
         return false;
     }
     return true;
+}
+
+uint64_t G_Duty_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct duty duty;
+    kh_foreach(s_duties, uid, duty, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, duty.kind);
+        h = h64_mix(h, duty.by);
+        h = h64_mix(h, duty.target);
+        h = h64_mix(h, kh_str_hash_func(duty.good));
+        h = h64_mix(h, duty.since_tick);
+        h = h64_mix(h, duty.waiting);
+        h = h64_mix(h, (uint32_t)duty.fails);
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s %u kind %d by %d target %u good '%s' since %u waiting %d fails %d\n", dump, uid,
+                duty.kind, duty.by, duty.target, duty.good, duty.since_tick, duty.waiting, duty.fails);
+        }
+    });
+    struct target_counts tc;
+    kh_foreach(s_counts, uid, tc, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED, 1), uid);
+        h = h64_mix(h, (uint32_t)tc.builders);
+        h = h64_mix(h, (uint32_t)tc.holders);
+        h = h64_mix(h, (uint32_t)tc.ingredients);
+        h = h64_mix(h, (uint32_t)tc.ngoods);
+        for(int i = 0; i < tc.ngoods; i++) {
+            h = h64_mix(h, kh_str_hash_func(tc.goods[i].good));
+            h = h64_mix(h, (uint32_t)tc.goods[i].gatherers);
+            h = h64_mix(h, (uint32_t)tc.goods[i].suppliers);
+        }
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s counts %u builders %d holders %d ingredients %d ngoods %d\n", dump, uid, tc.builders,
+                tc.holders, tc.ingredients, tc.ngoods);
+        }
+    });
+    struct tag tag;
+    kh_foreach(s_tags, uid, tag, {
+        sum += h64_final(h64_mix(h64_mix(h64_mix(h64_mix(H64_SEED, 2), uid), tag.by), tag.tick));
+        if(dump) {
+            printf("%s tag %u by %d tick %u\n", dump, uid, tag.by, tag.tick);
+        }
+    });
+    if(dump) {
+        printf("%s tick %u\n", dump, s_tick);
+    }
+    return h64_final(h64_mix(h64_mix(sum, s_tick), kh_size(s_duties)));
 }
 
 bool G_Duty_SaveState(struct SDL_RWops *stream)

@@ -48,6 +48,9 @@ struct SDL_RWops;
 
 bool G_Harvester_Init(const struct map *map);
 void G_Harvester_Shutdown(void);
+/* Hash the harvesters' state, and their memos and counts, for the determinism checks */
+uint64_t G_Harvester_DetHash(const char *dump);
+uint64_t G_Harvester_DetHashMemos(const char *dump);
 bool G_Harvester_AddEntity(uint32_t uid);
 void G_Harvester_RemoveEntity(uint32_t uid);
 void G_Harvester_Stop(uint32_t uid);

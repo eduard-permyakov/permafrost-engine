@@ -233,10 +233,16 @@ struct gamestate{
     const struct map       *prev_tick_map;
     /*-------------------------------------------------------------------------
      * Entities currently scheduled for removal. They will be removed from the
-     * game simulation at the end of the tick.
+     * game simulation at the start of the next tick, or the end of the frame.
      *-------------------------------------------------------------------------
      */
     vec_entity_t            removed;
+    /*-------------------------------------------------------------------------
+     * Entities removed from the simulation at the start of a tick, whose
+     * memory is freed at the end of the frame, once nothing renders them.
+     *-------------------------------------------------------------------------
+     */
+    vec_entity_t            unfreed;
     /*-------------------------------------------------------------------------
      * Stack allocator used for per-frame render descriptors.
      *-------------------------------------------------------------------------

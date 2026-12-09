@@ -102,9 +102,31 @@ KHASH_MAP_INIT_INT64(skey, int)
  * it does so alongside the main thread
  */
 #define SCRIPT_DISPATCH_BATCH   (8)
+/* The simulation's events raised at a time the frames decided that are named in the log */
+#define FRAME_RAISED_LOG_MAX    (50)
 
 QUEUE_TYPE(event, struct event)
 QUEUE_IMPL(static, event, struct event)
+
+/* The script side's events of the simulation, handled in its ticks, and those
+ * of the frame, handled alongside the main thread
+ */
+enum{
+    INBOX_SIM,
+    INBOX_FRAME,
+    NINBOXES
+};
+
+struct script_inbox{
+    /* Events waiting for the script side's next turn, newest first */
+    struct script_record *head;
+    /* Records the script thread took and has yet to hand to their handlers,
+     * oldest first: its own
+     */
+    struct script_record *pending;
+    /* Whether it holds any, for the main thread to see */
+    int                   held;
+};
 
 #define STR(_event) [_event - EVENT_UPDATE_START] = #_event
 
@@ -211,18 +233,31 @@ static khash_t(usub)         *s_tick_subs;
  */
 static khash_t(skey)         *s_script_keys;
 static struct lf_spinlock     s_script_keys_lock;
-/* Event records the script thread took and has yet to hand to their handlers,
- * oldest first: its own
+static struct script_inbox   s_inboxes[NINBOXES];
+/* Set while the script thread hands the frame's events to their handlers, and
+ * the task doing it: one that parked in a handler leaves the others' calls the
+ * simulation's
  */
-static struct script_record  *s_script_pending;
-/* Whether it holds any, for the main thread to see */
-static int                    s_script_held;
+static int                    s_frame_records;
+static uint32_t               s_frame_records_tid;
 /* Set as the frame's queue is served: the script thread's once-a-frame upkeep is
  * due, on frames where the game ran, not while a session loads
  */
 static int                    s_frame_upkeep_due;
+/* Set while the main thread runs the simulation's ticks */
+static int                    s_in_ticks;
+/* The simulation's events raised at a time the frames decided, counted under
+ * pf.debug.det_hash: there must be none
+ */
+static uint64_t               s_det_frame_raised;
 static queue(event)           s_event_queues[2];
 static int                    s_front_queue_idx = 0;
+/* The frame's own events (input, among them) are served in the frame after
+ * they are raised, whether it runs a tick or not: their args may live only
+ * for that frame
+ */
+static queue(event)           s_frame_queues[2];
+static int                    s_front_frame_idx = 0;
 /* How many times a queue was taken to be served */
 static uint64_t               s_queue_takes = 0;
 /* What the script side has ever listened to, by event: sticky bits, so that
@@ -231,8 +266,6 @@ static uint64_t               s_queue_takes = 0;
 static uint8_t                s_script_global_subs[SCRIPT_EVENT_SPACE / 8];
 static uint8_t                s_script_entity_subs[SCRIPT_EVENT_SPACE / 8];
 static uint8_t                s_script_task_subs[SCRIPT_EVENT_SPACE / 8];
-/* Events for the script side waiting for its next turn, newest first */
-static struct script_record  *s_script_inbox;
 /* Scratch values for e_handle_event, to avoid allocation churn */
 static vec_hd_t               s_dispatch_execd;
 static vec_hd_t               s_dispatch_curr;
@@ -628,9 +661,9 @@ static void e_script_record_free(struct script_record *rec)
 }
 
 /* Takes the waiting events in the order they were sent */
-static struct script_record *e_script_take(void)
+static struct script_record *e_script_take(struct script_inbox *box)
 {
-    struct script_record *head = LF_XCHG(&s_script_inbox, NULL, LF_ACQ);
+    struct script_record *head = LF_XCHG(&box->head, NULL, LF_ACQ);
     struct script_record *prev = NULL;
     while(head) {
         struct script_record *next = head->next;
@@ -654,43 +687,87 @@ static void e_script_record_run(struct script_record *rec)
  * alongside the main thread and the drain the main thread waits for take
  * from the one list, so the records keep their order whoever takes them.
  */
-static struct script_record *e_script_next(void)
+static struct script_record *e_script_next(struct script_inbox *box)
 {
-    if(!s_script_pending)
-        s_script_pending = e_script_take();
-    struct script_record *rec = s_script_pending;
+    if(!box->pending)
+        box->pending = e_script_take(box);
+    struct script_record *rec = box->pending;
     if(rec)
-        s_script_pending = rec->next;
-    LF_STORE(&s_script_held, s_script_pending != NULL, LF_REL);
+        box->pending = rec->next;
+    LF_STORE(&box->held, box->pending != NULL, LF_REL);
     return rec;
 }
 
-static void e_script_drain(void *unused)
+static bool e_inbox_waiting(struct script_inbox *box)
 {
-    (void)unused;
+    return LF_LOAD(&box->head, LF_ACQ) || LF_LOAD(&box->held, LF_ACQ);
+}
+
+static void e_script_drain(void *arg)
+{
+    struct script_inbox *box = arg;
     struct script_record *rec;
-    while((rec = e_script_next())) {
+    bool frame = (box == &s_inboxes[INBOX_FRAME]);
+    uint32_t prev_tid = s_frame_records_tid;
+    if(frame)
+        s_frame_records_tid = Sched_ActiveTID();
+    s_frame_records += frame;
+    while((rec = e_script_next(box))) {
         e_script_record_run(rec);
         e_script_record_free(rec);
     }
+    s_frame_records -= frame;
+    s_frame_records_tid = prev_tid;
 }
 
-static bool e_script_send(struct event event, bool immediate, bool to_zombie)
+/* The simulation's events wait for the script side's turn in its ticks while
+ * it runs, and are handled with the frame's while it does not
+ */
+static bool e_sim_waits_for_ticks(void)
+{
+    return Sched_ScriptTasksTick();
+}
+
+static void e_inbox_push(struct script_inbox *box, struct script_record *rec)
+{
+    struct script_record *head = LF_LOAD(&box->head, LF_RLX);
+    do{
+        rec->next = head;
+    }while(!LF_CASW(&box->head, &head, rec, LF_REL, LF_RLX));
+}
+
+static struct script_inbox *e_inbox_for(enum eventtype type)
+{
+    return E_IsFrameEvent(type) ? &s_inboxes[INBOX_FRAME] : &s_inboxes[INBOX_SIM];
+}
+
+/* The script thread's turn in a tick: the handlers of the simulation's
+ * events, then its script tasks
+ */
+static void e_script_window(void *unused)
+{
+    (void)unused;
+    /* A tick without a window leaves its events to the next one's */
+    if(G_SimTickScripted(G_SimTick()))
+        e_script_drain(&s_inboxes[INBOX_SIM]);
+    Sched_ScriptTickWindow(G_SimTick());
+    S_CollectGarbageOnTick(G_SimTick());
+}
+
+static struct script_inbox *e_send(struct event event, bool immediate, bool to_zombie)
 {
     struct script_record *rec = PF_MALLOC(sizeof(struct script_record));
     if(!rec)
-        return false;
+        return NULL;
     rec->call = NULL;
     rec->arg = NULL;
     rec->sd = (struct script_dispatch){event, immediate, to_zombie};
     /* A script argument's reference passes to the record */
     S_EventArgEncode(event.type, event.source, event.arg, &rec->sd.sarg);
 
-    struct script_record *head = LF_LOAD(&s_script_inbox, LF_RLX);
-    do{
-        rec->next = head;
-    }while(!LF_CASW(&s_script_inbox, &head, rec, LF_REL, LF_RLX));
-    return true;
+    struct script_inbox *box = e_inbox_for(event.type);
+    e_inbox_push(box, rec);
+    return box;
 }
 
 static void e_handle_event(struct event event, bool immediate)
@@ -725,9 +802,10 @@ static void e_handle_event(struct event event, bool immediate)
             e_dispatch_script(&sd);
             S_EventArgRelease(&sd.sarg);
         }else{
-            handed = e_script_send(event, immediate, to_zombie);
-            if(e_script_needs_now(event.type))
-                S_Thread_Call(e_script_drain, NULL);
+            struct script_inbox *box = e_send(event, immediate, to_zombie);
+            handed = (box != NULL);
+            if(box && e_script_needs_now(event.type))
+                S_Thread_Call(e_script_drain, box);
         }
     }
 
@@ -800,12 +878,20 @@ bool E_Init(void)
         goto fail_front_queue;
     if(!queue_event_init(&s_event_queues[1], 2048))
         goto fail_back_queue;
+    if(!queue_event_init(&s_frame_queues[0], 2048))
+        goto fail_front_frame_queue;
+    if(!queue_event_init(&s_frame_queues[1], 2048))
+        goto fail_back_frame_queue;
 
     vec_hd_init(&s_dispatch_execd);
     vec_hd_init(&s_dispatch_curr);
 
     return true;
         
+fail_back_frame_queue:
+    queue_event_destroy(&s_frame_queues[0]);
+fail_front_frame_queue:
+    queue_event_destroy(&s_event_queues[1]);
 fail_back_queue:
     queue_event_destroy(&s_event_queues[0]);
 fail_front_queue:
@@ -821,6 +907,10 @@ fail_table:
 
 void E_Shutdown(void)
 {
+    if(G_Det_On()) {
+        printf("[det-raise] the simulation's events raised at times the frames decided: %llu\n",
+            (unsigned long long)LF_LOAD(&s_det_frame_raised, LF_RLX));
+    }
     khiter_t k;
     for (k = kh_begin(s_event_handler_table); k != kh_end(s_event_handler_table); ++k) {
 
@@ -845,6 +935,8 @@ void E_Shutdown(void)
     kh_destroy(skey, s_script_keys);
     kh_destroy(handler_desc, s_script_handler_table);
     kh_destroy(handler_desc, s_event_handler_table);
+    queue_event_destroy(&s_frame_queues[1]);
+    queue_event_destroy(&s_frame_queues[0]);
     queue_event_destroy(&s_event_queues[1]);
     queue_event_destroy(&s_event_queues[0]);
 
@@ -884,6 +976,45 @@ static queue_event_t *e_take_queue(void)
     return queue;
 }
 
+static queue_event_t *e_take_frame_queue(void)
+{
+    queue_event_t *queue = &s_frame_queues[s_front_frame_idx];
+    s_front_frame_idx = (s_front_frame_idx + 1) % 2;
+    return queue;
+}
+
+static void e_note_frame_raised(enum eventtype event, uint32_t receiver)
+{
+    if(!G_Det_On() || E_IsFrameEvent(event) || LF_LOAD(&s_in_ticks, LF_RLX) || !Sched_ScriptTasksTick()
+    || Sched_ScriptTasksEnding())
+        return;
+    if(S_Thread_InTickBound())
+        return;
+    uint64_t n = LF_FADD(&s_det_frame_raised, 1, LF_RLX) + 1;
+    if(n <= FRAME_RAISED_LOG_MAX) {
+        const char *name = E_EngineEventString(event);
+        printf("[det-raise] %llu %s %x %u th %s\n", (unsigned long long)G_SimTick(), name ? name : "SCRIPT",
+            (unsigned)event, receiver, S_Thread_OnScript() ? "script" : "main");
+    }
+}
+
+/* The view slices joined before a tick read a view of the last: one is
+ * published for them where the frame has not
+ */
+static void e_join_views(void)
+{
+    if(Sched_ScriptTasksTick() && Sched_ViewBacklog() && G_ScriptView_PublishedTick() != G_SimTick())
+        G_ScriptView_Publish();
+    S_Thread_JoinViews();
+}
+
+static queue_event_t *e_queue_for(enum eventtype event)
+{
+    if(E_IsFrameEvent(event))
+        return &s_frame_queues[s_front_frame_idx];
+    return &s_event_queues[s_front_queue_idx];
+}
+
 static void e_drain_queue(queue_event_t *queue)
 {
     PERF_PUSH("event queue drain");
@@ -905,7 +1036,23 @@ void E_ServiceQueue(int nticks)
     LF_STORE(&s_frame_upkeep_due, 1, LF_REL);
     uint32_t ticks = (uint32_t)G_SimTick();
 
-    queue_event_t *queue = e_take_queue();
+    /* The script thread is the simulation's from here to the frame's last
+     * tick: a slice of the frame's script work it is in finishes first, and
+     * the view slices due on the last tick's view run before the next tick
+     * takes its events, so that what they raise is the next tick's whenever
+     * they ran
+     */
+    if(nticks > 0)
+        e_join_views();
+    else
+        S_Thread_HoldViews(true);
+
+    /* The events raised in a drain are served by the next: while the game
+     * runs, a frame that runs no tick leaves the simulation's for its next
+     * tick, or the frames would decide how far they spread in a tick
+     */
+    queue_event_t *frame_queue = e_take_frame_queue();
+    queue_event_t *queue = (nticks > 0 || !Sched_ScriptTasksTick()) ? e_take_queue() : NULL;
 
     uint64_t t0 = SDL_GetPerformanceCounter();
     e_handle_event( (struct event){EVENT_UPDATE_START, NULL, ES_ENGINE, GLOBAL_ID, ticks}, false);
@@ -919,16 +1066,26 @@ void E_ServiceQueue(int nticks)
     s_service_ticks[E_TIME_ENT_UPDATE_START] += t2 - t1;
 
     /* Each tick takes the events raised before it, then raises its own: those
-     * of a frame that runs none are served by themselves
+     * of a frame that runs none while the game is paused are served by
+     * themselves
      */
-    e_drain_queue(queue);
+    e_drain_queue(frame_queue);
+    LF_STORE(&s_in_ticks, nticks > 0, LF_RLX);
+    if(queue)
+        e_drain_queue(queue);
     for(int i = 0; i < nticks; i++) {
         if(i > 0) {
+            e_join_views();
             e_drain_queue(e_take_queue());
         }
         E_Timer_RunTick();
+        uint64_t s0 = SDL_GetPerformanceCounter();
+        S_Thread_Call(e_script_window, NULL);
+        s_service_ticks[E_TIME_SCRIPT] += SDL_GetPerformanceCounter() - s0;
         G_Det_TickEnd();
     }
+    LF_STORE(&s_in_ticks, 0, LF_RLX);
+    S_Thread_HoldViews(false);
 
     uint64_t t3 = SDL_GetPerformanceCounter();
     e_handle_event( (struct event){EVENT_UPDATE_END, NULL, ES_ENGINE, GLOBAL_ID, ticks}, false);
@@ -948,8 +1105,10 @@ void E_LastServiceTimes(uint64_t out_us[E_TIME_NBUCKETS])
 
 void E_ServiceScriptEvents(void)
 {
-    if(LF_LOAD(&s_script_inbox, LF_ACQ) || LF_LOAD(&s_script_held, LF_ACQ))
-        S_Thread_Call(e_script_drain, NULL);
+    if(e_inbox_waiting(&s_inboxes[INBOX_FRAME]))
+        S_Thread_Call(e_script_drain, &s_inboxes[INBOX_FRAME]);
+    if(!e_sim_waits_for_ticks() && e_inbox_waiting(&s_inboxes[INBOX_SIM]))
+        S_Thread_Call(e_script_drain, &s_inboxes[INBOX_SIM]);
 }
 
 void E_ScriptCallLater(void (*fn)(void *arg), void *arg)
@@ -963,10 +1122,7 @@ void E_ScriptCallLater(void (*fn)(void *arg), void *arg)
     }
     rec->call = fn;
     rec->arg = arg;
-    struct script_record *head = LF_LOAD(&s_script_inbox, LF_RLX);
-    do{
-        rec->next = head;
-    }while(!LF_CASW(&s_script_inbox, &head, rec, LF_REL, LF_RLX));
+    e_inbox_push(&s_inboxes[INBOX_SIM], rec);
 }
 
 bool E_TakeFrameUpkeep(void)
@@ -976,7 +1132,8 @@ bool E_TakeFrameUpkeep(void)
 
 bool E_ScriptEventsWaiting(void)
 {
-    return LF_LOAD(&s_script_inbox, LF_ACQ) != NULL;
+    return LF_LOAD(&s_inboxes[INBOX_FRAME].head, LF_ACQ) != NULL
+        || (!e_sim_waits_for_ticks() && LF_LOAD(&s_inboxes[INBOX_SIM].head, LF_ACQ) != NULL);
 }
 
 void E_PostScriptEvents(void)
@@ -987,7 +1144,7 @@ void E_PostScriptEvents(void)
     uint64_t t0 = SDL_GetPerformanceCounter();
     if(sync.as_bool || !S_Thread_Running()) {
         E_ServiceScriptEvents();
-    }else if(LF_LOAD(&s_script_inbox, LF_ACQ)) {
+    }else if(E_ScriptEventsWaiting()) {
         S_Thread_Poke(S_POKE_EVENTS);
     }
     s_service_ticks[E_TIME_SCRIPT] += SDL_GetPerformanceCounter() - t0;
@@ -998,14 +1155,55 @@ void E_DispatchScriptEvents(void)
     assert(S_Thread_OnScript());
     struct script_record *rec;
     int nhandled = 0;
-    while(!S_Task_Ending() && (rec = e_script_next())) {
-        e_script_record_run(rec);
-        e_script_record_free(rec);
-        /* Alongside the main thread, a few at a time: a call it makes waits
-         * for the slice to end
-         */
-        if(++nhandled % SCRIPT_DISPATCH_BATCH == 0 && Sched_InViewSlice())
-            S_Task_YieldSlice();
+    for(int i = INBOX_FRAME; i >= INBOX_SIM; i--) {
+        struct script_inbox *box = &s_inboxes[i];
+        if(box == &s_inboxes[INBOX_SIM] && e_sim_waits_for_ticks())
+            break;
+        while(!S_Task_Ending() && (rec = e_script_next(box))) {
+            uint32_t prev_tid = s_frame_records_tid;
+            s_frame_records_tid = Sched_ActiveTID();
+            s_frame_records++;
+            e_script_record_run(rec);
+            s_frame_records--;
+            s_frame_records_tid = prev_tid;
+            e_script_record_free(rec);
+            /* Alongside the main thread, a few at a time: a call it makes waits
+             * for the slice to end
+             */
+            if(++nhandled % SCRIPT_DISPATCH_BATCH == 0 && Sched_InViewSlice())
+                S_Task_YieldSlice();
+        }
+    }
+}
+
+bool E_InFrameRecords(void)
+{
+    return s_frame_records > 0 && Sched_ActiveTID() == s_frame_records_tid;
+}
+
+bool E_InTicks(void)
+{
+    return LF_LOAD(&s_in_ticks, LF_RLX);
+}
+
+bool E_IsFrameEvent(int type)
+{
+    if(type <= (int)SDL_LASTEVENT)
+        return true;
+    switch(type) {
+    case EVENT_UPDATE_START:
+    case EVENT_UPDATE_END:
+    case EVENT_UPDATE_UI:
+    case EVENT_RENDER_3D_PRE:
+    case EVENT_RENDER_3D_POST:
+    case EVENT_RENDER_UI:
+    case EVENT_RENDER_FINISH:
+    case EVENT_SELECTED_TILE_CHANGED:
+    case EVENT_UI_FRAME:
+    case EVENT_SCRIPT_DISPATCH:
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -1018,8 +1216,10 @@ static void e_script_clear(void *unused)
 {
     (void)unused;
     struct script_record *rec;
-    while((rec = e_script_next())) {
-        e_script_record_free(rec);
+    for(int i = 0; i < NINBOXES; i++) {
+        while((rec = e_script_next(&s_inboxes[i]))) {
+            e_script_record_free(rec);
+        }
     }
 }
 
@@ -1028,8 +1228,8 @@ void E_ClearPendingEvents(void)
     /* The records it holds are the script thread's to free */
     S_Thread_Call(e_script_clear, NULL);
 
-    for(int q = 0; q < 2; q++) {
-        queue_event_t *queue = &s_event_queues[q];
+    for(int q = 0; q < 4; q++) {
+        queue_event_t *queue = (q < 2) ? &s_event_queues[q] : &s_frame_queues[q - 2];
         struct event event;
         while(queue_event_pop(queue, &event)) {
             if(event.source == ES_SCRIPT)
@@ -1042,18 +1242,23 @@ void E_FlushEventQueue(void)
 {
     while(E_EventsQueued()) {
 
-        E_ServiceScriptEvents();
+        for(int i = 0; i < NINBOXES; i++) {
+            if(e_inbox_waiting(&s_inboxes[i]))
+                S_Thread_Call(e_script_drain, &s_inboxes[i]);
+        }
 
-        queue_event_t *queue = e_take_queue();
+        queue_event_t *queues[2] = {e_take_frame_queue(), e_take_queue()};
 
-        struct event event;
-        while(queue_event_pop(queue, &event)) {
-            /* Skip over SDL events during flushing - the pointers
-             * may already be stale.
-             */
-            if((int)event.type <= (int)SDL_LASTEVENT)
-                continue;
-            e_handle_event(event, true);
+        for(int q = 0; q < 2; q++) {
+            struct event event;
+            while(queue_event_pop(queues[q], &event)) {
+                /* Skip over SDL events during flushing - the pointers
+                 * may already be stale.
+                 */
+                if((int)event.type <= (int)SDL_LASTEVENT)
+                    continue;
+                e_handle_event(event, true);
+            }
         }
     }
 }
@@ -1114,7 +1319,8 @@ bool E_QueuedThisFrame(enum eventtype event)
 {
     ASSERT_IN_MAIN_THREAD();
 
-    queue_event_t *queue = &s_event_queues[(s_front_queue_idx + 1) % 2];
+    queue_event_t *queue = E_IsFrameEvent(event) ? &s_frame_queues[(s_front_frame_idx + 1) % 2]
+                                                 : &s_event_queues[(s_front_queue_idx + 1) % 2];
     size_t left = queue_size(*queue);
     for(int i = queue->itail; left > 0;) {
         struct event *curr = &queue->mem[i];
@@ -1138,8 +1344,10 @@ bool E_EventsQueued(void)
 {
     return (queue_size(s_event_queues[0]) > 0) 
         || (queue_size(s_event_queues[1]) > 0)
-        || (LF_LOAD(&s_script_inbox, LF_ACQ) != NULL)
-        || LF_LOAD(&s_script_held, LF_ACQ);
+        || (queue_size(s_frame_queues[0]) > 0)
+        || (queue_size(s_frame_queues[1]) > 0)
+        || e_inbox_waiting(&s_inboxes[INBOX_SIM])
+        || e_inbox_waiting(&s_inboxes[INBOX_FRAME]);
 }
 
 void E_DeleteScriptHandlers(void)
@@ -1199,7 +1407,8 @@ size_t E_GetScriptHandlers(size_t max_out, struct script_handler *out)
 void E_Global_Notify(enum eventtype event, void *event_arg, enum event_source source)
 {
     struct event e = (struct event){event, event_arg, source, GLOBAL_ID, (uint32_t)G_SimTick()};
-    queue_event_push(&s_event_queues[s_front_queue_idx], &e);
+    e_note_frame_raised(event, GLOBAL_ID);
+    queue_event_push(e_queue_for(event), &e);
 }
 
 void E_Global_NotifyTick(enum eventtype event)
@@ -1265,6 +1474,22 @@ void E_Global_NotifyImmediate(enum eventtype event, void *event_arg, enum event_
 {
     struct event e = (struct event){event, event_arg, source, GLOBAL_ID, (uint32_t)G_SimTick()};
     e_handle_event(e, true);
+}
+
+void E_Global_NotifyScriptOnly(enum eventtype event, void *event_arg)
+{
+    assert(S_Thread_OnScript() || !S_Thread_Running());
+    struct script_dispatch sd = {
+        .event = (struct event){event, event_arg, ES_SCRIPT, GLOBAL_ID, (uint32_t)G_SimTick()},
+        .immediate = false,
+        .to_zombie = false,
+    };
+    /* The argument's reference passes to the dispatch */
+    S_EventArgEncode(event, ES_SCRIPT, event_arg, &sd.sarg);
+    Sched_HandleFrameScriptEvent(event, &sd.sarg, ES_SCRIPT);
+    e_run_handlers(s_script_handler_table, sd.event, true, &sd.sarg);
+    S_EventArgRelease(&sd.sarg);
+    S_Release(event_arg);
 }
 
 void E_Global_NotifyScriptNow(enum eventtype event)
@@ -1341,7 +1566,8 @@ void E_Entity_Notify(enum eventtype event, uint32_t ent_uid, void *event_arg,
                      enum event_source source)
 {
     struct event e = (struct event){event, event_arg, source, ent_uid, (uint32_t)G_SimTick()};
-    queue_event_push(&s_event_queues[s_front_queue_idx], &e);
+    e_note_frame_raised(event, ent_uid);
+    queue_event_push(e_queue_for(event), &e);
 }
 
 void E_Entity_NotifyImmediate(enum eventtype event, uint32_t ent_uid, void *event_arg, 

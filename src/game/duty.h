@@ -47,6 +47,8 @@ struct map;
 
 bool G_Duty_Init(const struct map *map);
 void G_Duty_Shutdown(void);
+/* Hashes the duty records for the determinism checks */
+uint64_t G_Duty_DetHash(const char *dump);
 /* Ends the entity's own duty and every duty that has it for a target */
 void G_Duty_RemoveEntity(uint32_t uid);
 

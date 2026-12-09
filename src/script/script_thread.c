@@ -88,11 +88,17 @@ static struct st_side  s_script;
 static uint64_t        s_idle_spin_ticks;
 /* Set by the main thread when it wants a frame of the scripts' windows */
 static int             s_poked;         /* atomic */
+/* Set by the main thread while it runs the simulation's ticks: no view slice
+ * starts, so that none reaches the world in the middle of them
+ */
+static int             s_hold_views;    /* atomic */
 static uint64_t        s_caller_spin_ticks;
 /* How long the main thread waited on the script thread since the stats were turned on */
 static uint64_t        s_wait_ticks;
 static uint64_t        s_wait_calls;
 static uint64_t        s_wait_first_frame;
+/* Calls from the script thread the main thread is running */
+static int             s_main_serving;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -135,7 +141,9 @@ static void run_call(struct st_side *self, struct st_call *call, bool outer)
             Sched_RunParked();
         }
     }
+    s_main_serving += (self == &s_main);
     call->fn(call->arg);
+    s_main_serving -= (self == &s_main);
     /* The caller takes the world back: it resumes only after this store. It
      * is sequentially consistent, as the unpark's load of the caller's
      * parker must not pass it: a caller that prepared to sleep and then
@@ -161,7 +169,8 @@ static void wait_serving(struct st_side *self, int *flag, uint64_t spin_ticks)
              * first of them waits for one slice, or no view task that reads
              * only a fresh view would ever run.
              */
-            if(self == &s_script && !flag && !call->query && G_ScriptView_Fresh()) {
+            if(self == &s_script && !flag && !call->query && G_ScriptView_Fresh()
+            && !LF_LOAD(&s_hold_views, LF_ACQ)) {
                 S_View_RunSlice();
             }
             run_call(self, call, !flag);
@@ -181,7 +190,7 @@ static void wait_serving(struct st_side *self, int *flag, uint64_t spin_ticks)
          * to its yield, as script code is atomic between yields: a call made
          * meanwhile waits for it.
          */
-        if(!flag && S_View_RunSlice()) {
+        if(!flag && !LF_LOAD(&s_hold_views, LF_ACQ) && S_View_RunSlice()) {
             spin_end = SDL_GetPerformanceCounter() + spin_ticks;
             continue;
         }
@@ -330,6 +339,16 @@ bool S_Thread_OnScript(void)
     return s_running && SDL_ThreadID() == s_script.tid;
 }
 
+bool S_Thread_InTickBound(void)
+{
+    if(!s_running)
+        return false;
+    SDL_threadID tid = SDL_ThreadID();
+    if(tid != s_script.tid && !(tid == s_main.tid && s_main_serving > 0))
+        return false;
+    return Sched_InTickBoundScript();
+}
+
 void S_Thread_Call(void (*fn)(void *arg), void *arg)
 {
     if(!s_running || SDL_ThreadID() == s_script.tid) {
@@ -361,6 +380,42 @@ void S_Thread_ServeParked(void)
      * the slice that waits for the world
      */
     S_Thread_Call(parked_window, NULL);
+}
+
+void S_Thread_HoldViews(bool on)
+{
+    if(!s_running)
+        return;
+    LF_STORE(&s_hold_views, on, LF_SC);
+    /* The call is taken between slices: one under way, or parked, finishes
+     * before it returns
+     */
+    if(on)
+        S_Thread_Call(parked_window, NULL);
+    else if(Sched_ViewBacklog())
+        lf_parker_unpark(&s_script.parker);
+}
+
+static void views_join(void *arg)
+{
+    (void)arg;
+    /* As alongside the main thread: a slice reads the view, and what it
+     * parked at goes on with the world after the writes queued before it
+     */
+    while(S_View_RunJoinSlice()) {
+        S_View_ApplyDeferred();
+        S_View_ApplyCommands();
+        Sched_RunParked();
+    }
+    Sched_JoinViews();
+}
+
+void S_Thread_JoinViews(void)
+{
+    if(!s_running)
+        return;
+    LF_STORE(&s_hold_views, 1, LF_SC);
+    S_Thread_Call(views_join, NULL);
 }
 
 void S_Thread_Query(void (*fn)(void *arg), void *arg)

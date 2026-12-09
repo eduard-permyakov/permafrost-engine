@@ -140,6 +140,8 @@ struct script_view{
     size_t                    nclusters;
     struct view_cluster       clusters[MAX_VIEW_CLUSTERS];
     struct district_snapshot *districts;
+    /* The simulation tick it is a copy of the world at the end of */
+    uint64_t                  tick;
 };
 
 static struct script_view  s_views[NVIEWS];
@@ -395,6 +397,7 @@ void G_ScriptView_Publish(void)
         next++;
 
     view_fill(&s_views[next]);
+    s_views[next].tick = G_SimTick();
     LF_STORE(&s_published, next, LF_SC);
     LF_STORE(&s_fresh, 1, LF_SC);
     LF_STORE(&s_published_frame, g_frame_idx, LF_REL);
@@ -448,6 +451,18 @@ const struct script_view *G_ScriptView_Pin(void)
         if(LF_LOAD(&s_published, LF_SC) == published)
             return &s_views[published];
     }
+}
+
+uint64_t G_ScriptView_Tick(const struct script_view *view)
+{
+    return view->tick;
+}
+
+uint64_t G_ScriptView_PublishedTick(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    int published = LF_LOAD(&s_published, LF_SC);
+    return published < 0 ? UINT64_MAX : s_views[published].tick;
 }
 
 void G_ScriptView_Unpin(void)

@@ -47,9 +47,11 @@
 #include "../phys/public/phys.h"
 #include "../script/public/script.h"
 #include "../lib/public/pqueue.h"
+#include "../lib/public/vec.h"
 #include "../lib/public/khash.h"
 #include "../lib/public/lockfree.h"
 #include "../lib/public/pf_string.h"
+#include "../lib/public/hash64.h"
 #include "../perf/public/mem.h"
 #include "../settings.h"
 
@@ -106,6 +108,7 @@ enum taskkind{
     TK_EVENT_BLOCKED,
     TK_WAIT_BLOCKED,    /* in Task_Wait, waiting for the child to exit */
     TK_JOIN_BLOCKED,    /* waiting for futures or a parallel batch */
+    TK_SLEEP_BLOCKED,   /* a script task waiting for a tick of the simulation */
     TK_ZOMBIE,
 };
 
@@ -197,6 +200,7 @@ struct LF_ALIGNED task{
     bool           on_main;
     bool           needs_world; /* a view task's next slice runs in a world window */
     bool           park_request; /* a view task's yield, to finish its slice with the world */
+    uint32_t       birth;       /* a script task's place among those the simulation made, or 0 */
     struct request req;
     uint64_t       retval;
     void          *stackmem;
@@ -212,6 +216,10 @@ struct LF_ALIGNED task{
     uint64_t       ready_ts;
     int            last_thread;
     uint64_t       rt_pass;
+    uint64_t       window_tick; /* the tick of the window it last ran in, and its slices there */
+    uint32_t       window_slices;
+    uint64_t       view_tick;   /* the same for a view task: the tick whose view it last read, and its slices of it */
+    uint32_t       view_slices;
     uint64_t       slice_est;   /* its longest recent slice on the script thread, in counter ticks, an eighth forgotten a slice */
 #if SCHED_PERF
     char           perf_name[48];
@@ -229,6 +237,10 @@ struct LF_ALIGNED sched_thread{
     struct context   ctx;
     int              idx;       /* 0 for the main thread, workers from 1, SCRIPT_IDX */
     struct task     *curr;
+    /* Set while it serves the request of a script slice the frame ran */
+    bool             frame_service;
+    /* The task whose request it serves */
+    struct task     *serving;
     struct lf_parker parker;
     SDL_Thread      *thread;
 #if defined(__SANITIZE_ADDRESS__)
@@ -242,11 +254,16 @@ struct LF_ALIGNED sched_thread{
 };
 
 /* A message waiting in a receiver's mailbox: the sender and the sequence of
- * its blocked state, so that a sender aborted in the meantime is told apart */
+ * its blocked state, so that a sender aborted in the meantime is told apart.
+ * A crossing waiting for the next tick is one too: a message for the
+ * receiver 'to' of incarnation 'to_inc', or with 'to' 0, the wake of 'tid'.
+ */
 struct mnode{
     uint64_t seq;
     uint32_t tid;
     uint32_t next;
+    uint32_t to;
+    uint32_t to_inc;
 };
 
 /* Waits for the arrival of a count of parties. The waiter holds one token
@@ -319,6 +336,29 @@ struct ev_waiters{
 #define SCRIPT_HOME             (&s_homes[HOME_SCRIPT])
 #define VIEW_HOME               (&s_homes[HOME_VIEW])
 #define SCRIPT_IDX              (MAX_WORKER_THREADS + 1)
+#define FRAME_HOME              (&s_homes[HOME_FRAME])
+/* The ready tasks' order within a priority: the sequence of their arrival,
+ * as a fraction of the priority's unit
+ */
+#define HEAP_SEQ_SPAN           (65536)
+/* Script task slices a tick window runs and the work they may do, in the
+ * bytecode instructions they ran, counted that way and never by time: two
+ * ticks in three run a window (G_SimTickScripted), each with half the third's
+ */
+#define SCRIPT_TICK_SLICES      (36)
+#define SCRIPT_TICK_WORK        (60000)
+/* Ticks in a row left with work over per step the window's budget grows by, and its most steps */
+#define SCRIPT_BACKLOG_TICKS    (30)
+#define SCRIPT_BACKLOG_MAX      (8)
+#define VIEW_TICK_NONE          (UINT64_MAX)
+/* Slices one script task may run in a tick: a task with much to do spreads
+ * it over ticks rather than taking a window's whole budget
+ */
+#define SCRIPT_TASK_TICK_SLICES (2)
+/* The same in a tick window, which takes the share of the tick that runs none */
+#define SCRIPT_TASK_WINDOW_SLICES (3)
+/* The script tasks made ready at a time the frames decided that are named in the log */
+#define STRAY_LOG_MAX           (50)
 
 PQUEUE_TYPE(task, struct task*)
 PQUEUE_IMPL(static, task, struct task*)
@@ -331,7 +371,24 @@ void        sched_task_exit_trampoline(void);
 void        sched_task_exit(struct result ret);
 static void run_task(struct sched_thread *self, struct task *task);
 static void run_slice(struct sched_thread *self, struct task *task);
+static bool in_tick_bound_script(const struct sched_thread *self);
+static bool sim_class(const struct task *task);
+static bool frame_work(uint32_t flags);
+static bool frame_side(const struct sched_thread *self);
+static void note_stray_ready(const struct sched_thread *self, const struct task *task);
+static void note_crossing(const struct sched_thread *self, const struct task *task, bool message);
+static void crossing_push(struct sched_thread *self, const struct task *task, uint32_t node);
+static void flush_crossings(void);
+static uint32_t mnode_alloc(void);
+static void mnode_free(uint32_t idx);
+static void note_reply_wait(const struct task *sender, const struct task *receiver);
+static void note_window_slice(uint64_t tick, uint32_t idx, uint32_t birth, const char *name, uint64_t work);
+static uint64_t view_tick(void);
+static bool can_run_on_tick_view(void *arg);
+static bool can_run_in_view_join(void *arg);
+static void count_view_slice(struct task *task);
 static struct task *service(struct sched_thread *self, struct task *task);
+static bool script_ready_for_frame(void);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -376,17 +433,83 @@ struct home{
     khash_t(evw) *waiters;
     uint64_t      deadline;
     uint64_t      rt_pass;
+    uint32_t      heap_seq;     /* the next arrival's place in its priority */
 };
 
 enum{
     HOME_MAIN,
-    HOME_SCRIPT,
+    HOME_SCRIPT,    /* the script tasks of the simulation, run in its ticks */
     HOME_VIEW,      /* the script thread's tasks it runs alongside the main thread */
+    HOME_FRAME,     /* the script tasks woken by the frame, run in its task loop */
     NHOMES
 };
 
+/* A script task asleep until a tick of the simulation */
+struct sleeper{
+    uint64_t wake_tick;
+    uint64_t order;     /* the order the sleeps began in */
+    uint64_t st;        /* the task's state as it went to sleep */
+    uint32_t tid;
+};
+
+VEC_TYPE(sleeper, struct sleeper)
+VEC_IMPL(static inline, sleeper, struct sleeper)
+
 static struct home             s_homes[NHOMES];
-static uint32_t                s_heap_seq;
+/* Only the script thread touches them */
+static vec_sleeper_t           s_sleepers;
+static vec_sleeper_t           s_due;
+static uint64_t                s_sleep_order;
+/* Set while the script thread runs the simulation's script tasks for a tick */
+static bool                    s_in_tick_window;
+/* The ticks in a row whose script tasks left work over */
+static uint64_t                s_backlog_ticks;
+/* The tasks a tick window passed over, having run their share of it */
+static struct task            *s_capped[MAX_TASKS];
+/* What the frames' work sent or woke of the simulation's script tasks, newest
+ * first: it reaches them at the next tick, in the order it was done
+ */
+static uint32_t                s_crossings; /* atomic */
+/* The script tasks the simulation made, for their birth order */
+static uint32_t                s_births;
+/* The order-sensitive hash of every tick window's slices, under pf.debug.det_hash */
+static uint64_t                s_window_chain;
+/* The tick whose view the view slices read: that of the last tick window,
+ * or with none run since the state was cleared, VIEW_TICK_NONE
+ */
+static uint64_t                s_view_tick = VIEW_TICK_NONE;
+/* Set while the script thread runs a view task's slice with the world, bound
+ * to the tick its view is of
+ */
+static bool                    s_view_bound;
+/* The simulation's script tasks made ready at a time the frames decided,
+ * counted under pf.debug.det_hash: there must be none. Crossings, what the
+ * frame's script work sent or woke of them, wait for the next tick and are
+ * counted apart: in a run with no input there must be none either. So are
+ * the pairs of a simulation's task waiting on the reply of a frame's task.
+ */
+static uint64_t                s_det_strays;
+static uint64_t                s_det_crossings;
+static uint64_t                s_det_reply_pairs;
+static char                    s_reply_pairs[STRAY_LOG_MAX][2][64];
+/* The kinds of crossing and frame-side stray met, by what was woken and what woke it */
+static struct{
+    char     what[80];
+    char     by[64];
+    uint64_t count;
+}                              s_cross_kinds[STRAY_LOG_MAX];
+static size_t                  s_ncross_kinds;
+/* View slices a join ran with the world for want of a view of their tick,
+ * counted the same way: there must be none
+ */
+static uint64_t                s_det_world_joins;
+/* Set from the first script task woken to end, as its session's are, until
+ * the state is cleared
+ */
+static bool                    s_ending;
+/* The last task made to load a session or run its script, and its slot's incarnation */
+static uint32_t                s_loader_tid = NULL_TID;
+static uint32_t                s_loader_inc;
 static bool                    s_flushing = false;
 static bool                    s_clearing = false;
 
@@ -783,20 +906,49 @@ static void slot_free(struct task *task)
 /* Making a task ready                                                       */
 /*****************************************************************************/
 
-static float heap_prio(const struct task *task)
+/* Gives the ready tasks of the home their arrival places afresh from the
+ * first, in the order they hold, once the places run out
+ */
+static void heap_renumber(struct home *home)
+{
+    pq_task_t *heaps[2] = {&home->heap, &home->rt_heap};
+    struct task **tasks = PF_MALLOC(MAX_TASKS * sizeof(struct task*));
+    if(!tasks)
+        return;
+    home->heap_seq = 0;
+    for(int i = 0; i < 2; i++) {
+        size_t n = 0;
+        while(pq_task_pop(heaps[i], &tasks[n])) {
+            n++;
+        }
+        for(size_t j = 0; j < n; j++) {
+            float prio = (float)tasks[j]->prio + (float)(home->heap_seq++) / (float)HEAP_SEQ_SPAN;
+            pq_task_push(heaps[i], prio, tasks[j]);
+        }
+    }
+    PF_FREE(tasks);
+}
+
+static float heap_prio(struct home *home, const struct task *task)
 {
     /* Equal priorities leave in the order they came */
-    return (float)task->prio + (float)(s_heap_seq++ & 0xffff) / 65536.0f;
+    if(home->heap_seq == HEAP_SEQ_SPAN)
+        heap_renumber(home);
+    return (float)task->prio + (float)(home->heap_seq++) / (float)HEAP_SEQ_SPAN;
 }
 
 /* Where a ready pinned task waits to be picked: the script thread's home for a
- * script task, and its view home for a view task that needs no world */
+ * script task of the simulation, its frame home for one the frame woke, and
+ * its view home for a view task that needs no world
+ */
 static struct home *task_home(const struct task *task)
 {
     uint32_t flags = LF_LOAD(&task->flags, LF_RLX);
     if((flags & TASK_VIEW) && !task->needs_world)
         return VIEW_HOME;
-    return (flags & TASK_SCRIPT) ? SCRIPT_HOME : MAIN_HOME;
+    if(flags & TASK_SCRIPT)
+        return frame_work(flags) ? FRAME_HOME : SCRIPT_HOME;
+    return MAIN_HOME;
 }
 
 /* Where its event waits are kept: a view task's with the other script tasks' */
@@ -831,9 +983,19 @@ static struct home *thread_home(const struct sched_thread *self)
     return NULL;
 }
 
+/* The home whose tasks the thread runs at the moment: the script thread runs
+ * the simulation's in its ticks and the frame's otherwise
+ */
+static struct home *run_home(const struct sched_thread *self)
+{
+    if(self->idx == SCRIPT_IDX && !s_in_tick_window)
+        return FRAME_HOME;
+    return thread_home(self);
+}
+
 static void heap_push(struct home *home, struct task *task)
 {
-    pq_task_push((task->flags & TASK_REALTIME) ? &home->rt_heap : &home->heap, heap_prio(task), task);
+    pq_task_push((task->flags & TASK_REALTIME) ? &home->rt_heap : &home->heap, heap_prio(home, task), task);
 }
 
 /* Moves the tasks made ready for the home's thread into its heaps, in the
@@ -857,8 +1019,121 @@ static void drain_inbox(struct home *home)
     }
 }
 
+/* Whether the script thread runs what the simulation's ticks decide: a tick
+ * window, script work the ticks call for, or a view task's slice bound to the
+ * tick its view is of
+ */
+static bool in_tick_bound_script(const struct sched_thread *self)
+{
+    return self->idx == SCRIPT_IDX
+        && (s_in_tick_window || E_InTicks() || LF_LOAD(&s_view_slice, LF_RLX) || s_view_bound);
+}
+
+/* The frame's tasks and the engine's own view tasks, which hand on the frame's
+ * work: they run at times the frames decide
+ */
+static bool frame_work(uint32_t flags)
+{
+    return (flags & TASK_FRAME) || ((flags & TASK_VIEW) && (flags & TASK_RUN_DURING_PAUSE));
+}
+
+/* A script task of the simulation, as against the frame's, the view tasks and the loader */
+static bool sim_class(const struct task *task)
+{
+    uint32_t flags = LF_LOAD(&task->flags, LF_RLX);
+    return (flags & TASK_SCRIPT) && !(flags & (TASK_FRAME | TASK_VIEW | TASK_LOADER));
+}
+
+/* Whether the thread runs what the frames decided while the simulation ticks:
+ * the frame's script work, script work outside the ticks, or the main thread
+ * outside them
+ */
+static bool frame_side(const struct sched_thread *self)
+{
+    if(s_ending || s_flushing || s_clearing || !Sched_ScriptTasksTick())
+        return false;
+    if(self->idx == SCRIPT_IDX)
+        return self->frame_service || Sched_InFrameWork() || !in_tick_bound_script(self);
+    if(self->idx == 0)
+        return !E_InTicks() && !S_Thread_InTickBound();
+    return false;
+}
+
+/* A worker making a task of the simulation ready while it ticks: at a time
+ * no tick decided
+ */
+static void note_stray_ready(const struct sched_thread *self, const struct task *task)
+{
+    if(!sim_class(task) || self->idx == SCRIPT_IDX || self->idx == 0)
+        return;
+    if(s_ending || !Sched_ScriptTasksTick() || !G_Det_On())
+        return;
+    uint64_t n = LF_FADD(&s_det_strays, 1, LF_RLX) + 1;
+    if(n <= STRAY_LOG_MAX) {
+        printf("[det-stray] %llu %s by th%d\n", (unsigned long long)G_SimTick(),
+            task->name ? task->name : "?", self->idx);
+    }
+}
+
+/* Counts a crossing by its kind, a new kind named, or a frame-side stray of the main thread */
+static void note_crossing(const struct sched_thread *self, const struct task *task, bool message)
+{
+    const struct task *by = self->curr ? self->curr : self->serving;
+    const char *byname = by ? (by->name ? by->name : "?") : "-";
+    /* The table is the script thread's own */
+    if(self->idx != SCRIPT_IDX) {
+        if(LF_FADD(&s_det_strays, 1, LF_RLX) < STRAY_LOG_MAX) {
+            printf("[det-stray] %llu %s %s by th%d %s\n", (unsigned long long)G_SimTick(),
+                message ? "message to" : "wake of", task->name ? task->name : "?", self->idx, byname);
+        }
+        return;
+    }
+    s_det_crossings++;
+
+    char what[80];
+    pf_snprintf(what, sizeof(what), "%s %s", message ? "message to" : "wake of", task->name ? task->name : "?");
+    for(size_t i = 0; i < s_ncross_kinds; i++) {
+        if(!strcmp(s_cross_kinds[i].what, what) && !strncmp(s_cross_kinds[i].by, byname, sizeof(s_cross_kinds[i].by) - 1)) {
+            s_cross_kinds[i].count++;
+            return;
+        }
+    }
+    if(s_ncross_kinds == STRAY_LOG_MAX)
+        return;
+    pf_strlcpy(s_cross_kinds[s_ncross_kinds].what, what, sizeof(s_cross_kinds[0].what));
+    pf_strlcpy(s_cross_kinds[s_ncross_kinds].by, byname, sizeof(s_cross_kinds[0].by));
+    s_cross_kinds[s_ncross_kinds++].count = 1;
+    printf("[det-cross] %llu %s by th%d %s\n", (unsigned long long)G_SimTick(), what, self->idx, byname);
+}
+
+/* Holds a message or a wake for a task of the simulation that the frames'
+ * work made until the next tick; the frame's script work makes crossings,
+ * anything else frame-side strays
+ */
+static void crossing_push(struct sched_thread *self, const struct task *task, uint32_t node)
+{
+    if(G_Det_On())
+        note_crossing(self, task, s_mnodes[node].to != 0);
+    uint32_t head = LF_LOAD(&s_crossings, LF_RLX);
+    do{
+        LF_STORE(&s_mnodes[node].next, head, LF_RLX);
+    }while(!LF_CASW(&s_crossings, &head, node + 1, LF_SC, LF_RLX));
+}
+
 static void make_ready_pinned(struct task *task)
 {
+    /* A task of the simulation the frames' work wakes, by a message, a reply,
+     * an event or its end, is woken at the next tick
+     */
+    struct sched_thread *self = sched_self();
+    if(sim_class(task) && task != self->curr && frame_side(self)) {
+        uint32_t node = mnode_alloc();
+        s_mnodes[node].tid = task->tid;
+        s_mnodes[node].to = 0;
+        crossing_push(self, task, node);
+        return;
+    }
+    note_stray_ready(self, task);
     struct home *home = task_home(task);
     task->on_main = false;
     task_publish(task, TK_READY_MAIN);
@@ -937,10 +1212,19 @@ static struct task *take_general(void)
 /* Futures and joins                                                         */
 /*****************************************************************************/
 
+/* A script task waits for its join holding the script thread: woken by
+ * whichever worker finished last, it would come back among the other ready
+ * tasks at a time the workers decide
+ */
+static bool joins_holding_thread(const struct sched_thread *self)
+{
+    return !self->curr || (self->idx == SCRIPT_IDX && (self->curr->flags & TASK_SCRIPT));
+}
+
 static void join_init(struct join *join, struct sched_thread *self)
 {
     join->remaining = 1;
-    join->tid = self->curr ? self->curr->tid : NULL_TID;
+    join->tid = joins_holding_thread(self) ? NULL_TID : self->curr->tid;
     join->thread = self->idx;
     join->woken = 0;
 }
@@ -1010,6 +1294,10 @@ static void future_await_status(const struct future *future)
 static void join_wait_thread(struct sched_thread *self, struct join *join,
                              const uint32_t *tids, const struct future *futures, size_t n)
 {
+    /* The thread is held: what it waits for must be work any thread can run */
+    for(size_t i = 0; i < n; i++) {
+        assert(Sched_FutureIsReady(&futures[i]) || !(s_tasks[tids[i] - 1].flags & TASK_MAIN_THREAD_PINNED));
+    }
     if(LF_FSUB(&join->remaining, 1, LF_AR) == 1)
         return;
 
@@ -1032,7 +1320,7 @@ static void join_wait_thread(struct sched_thread *self, struct join *join,
 static void join_wait(struct sched_thread *self, struct join *join,
                       const uint32_t *tids, const struct future *futures, size_t n)
 {
-    if(!self->curr) {
+    if(joins_holding_thread(self)) {
         join_wait_thread(self, join, tids, futures, n);
         return;
     }
@@ -1220,6 +1508,61 @@ static uint64_t sched_retain_arg(struct task *task, int event, int event_source,
     return (uint64_t)ret;
 }
 
+/* A script task's sleep is kept by the script thread, which wakes it in the
+ * window of the tick it is due at
+ */
+static void sleep_until(struct task *task, uint64_t wake_tick, uint64_t order)
+{
+    assert(sched_self()->idx == SCRIPT_IDX && (task->flags & TASK_SCRIPT));
+    uint64_t st = LF_LOAD(&task->state, LF_RLX);
+    /* One restored from a save keeps its place; the sleeps begun after it come later */
+    if(order >= s_sleep_order)
+        s_sleep_order = order + 1;
+    vec_sleeper_push(&s_sleepers, (struct sleeper){
+        .wake_tick = wake_tick,
+        .order = order,
+        .st = ST(TK_SLEEP_BLOCKED, ST_SEQ(st) + 1),
+        .tid = task->tid,
+    });
+    task_publish(task, TK_SLEEP_BLOCKED);
+}
+
+static int compare_sleepers(const void *a, const void *b)
+{
+    const struct sleeper *sa = a, *sb = b;
+    if(sa->wake_tick != sb->wake_tick)
+        return (sa->wake_tick > sb->wake_tick) - (sa->wake_tick < sb->wake_tick);
+    return (sa->order > sb->order) - (sa->order < sb->order);
+}
+
+/* Wakes the sleepers due by the tick, in the order of their due ticks and,
+ * within one, of their sleeps' beginnings
+ */
+static void wake_sleepers(uint64_t tick)
+{
+    size_t nkept = 0;
+    vec_sleeper_reset(&s_due);
+    for(int i = 0; i < vec_size(&s_sleepers); i++) {
+        struct sleeper sl = vec_AT(&s_sleepers, i);
+        if(sl.wake_tick > tick || !vec_sleeper_push(&s_due, sl)) {
+            vec_AT(&s_sleepers, nkept++) = sl;
+        }
+    }
+    s_sleepers.size = nkept;
+    if(vec_size(&s_due) == 0)
+        return;
+    qsort(&vec_AT(&s_due, 0), vec_size(&s_due), sizeof(struct sleeper), compare_sleepers);
+
+    for(int i = 0; i < vec_size(&s_due); i++) {
+        const struct sleeper *sl = &vec_AT(&s_due, i);
+        struct task *task = &s_tasks[sl->tid - 1];
+        /* One woken meanwhile, as by its session's end, is not woken again */
+        if(!task_claim(task, sl->st))
+            continue;
+        make_ready(task);
+    }
+}
+
 /*****************************************************************************/
 /* Messages                                                                  */
 /*****************************************************************************/
@@ -1331,8 +1674,20 @@ static struct task *do_send(struct task *sender)
     s_mnodes[node].tid = sender->tid;
     s_mnodes[node].seq = ST_SEQ(st) + 1;
 
+    note_reply_wait(sender, receiver);
+    struct sched_thread *self = sched_self();
+    bool crossing = sim_class(receiver) && frame_side(self);
+    if(crossing) {
+        s_mnodes[node].to = receiver->tid;
+        s_mnodes[node].to_inc = LF_LOAD(&receiver->inc, LF_RLX);
+    }
+
     /* From the publish on, the sender is the receiver's to claim */
     task_publish(sender, TK_RECV_BLOCKED);
+    if(crossing) {
+        crossing_push(self, receiver, node);
+        return NULL;
+    }
     mbox_push(receiver, node);
 
     st = LF_LOAD(&receiver->state, LF_SC);
@@ -1341,6 +1696,67 @@ static struct task *do_send(struct task *sender)
             make_ready(receiver);
     }
     return NULL;
+}
+
+/* A task of the simulation waiting on the reply of the frame's: a wait the
+ * frames decide the end of, named once a pair under pf.debug.det_hash
+ */
+static void note_reply_wait(const struct task *sender, const struct task *receiver)
+{
+    if(!G_Det_On() || !sim_class(sender) || !(LF_LOAD(&receiver->flags, LF_RLX) & TASK_FRAME))
+        return;
+    const char *a = sender->name ? sender->name : "?";
+    const char *b = receiver->name ? receiver->name : "?";
+    uint64_t n = SDL_min(s_det_reply_pairs, STRAY_LOG_MAX);
+    for(uint64_t i = 0; i < n; i++) {
+        if(!strncmp(s_reply_pairs[i][0], a, sizeof(s_reply_pairs[i][0]) - 1)
+        && !strncmp(s_reply_pairs[i][1], b, sizeof(s_reply_pairs[i][1]) - 1))
+            return;
+    }
+    if(s_det_reply_pairs < STRAY_LOG_MAX) {
+        pf_strlcpy(s_reply_pairs[n][0], a, sizeof(s_reply_pairs[n][0]));
+        pf_strlcpy(s_reply_pairs[n][1], b, sizeof(s_reply_pairs[n][1]));
+        printf("[det-reply] %llu %s waits on the reply of %s\n", (unsigned long long)G_SimTick(), a, b);
+    }
+    s_det_reply_pairs++;
+}
+
+/* Delivers what the frames' work sent or woke of the simulation's tasks, in
+ * the order it was done; a message for a task gone meanwhile is dropped, as
+ * its mailbox's are
+ */
+static void flush_crossings(void)
+{
+    uint32_t head = LF_XCHG(&s_crossings, 0, LF_ACQ);
+    uint32_t oldest = LF_NIL;
+    for(uint32_t node = head ? head - 1 : LF_NIL; node != LF_NIL; ) {
+        uint32_t next = LF_LOAD(&s_mnodes[node].next, LF_RLX);
+        LF_STORE(&s_mnodes[node].next, oldest == LF_NIL ? 0 : oldest + 1, LF_RLX);
+        oldest = node;
+        node = next ? next - 1 : LF_NIL;
+    }
+    for(uint32_t node = oldest; node != LF_NIL; ) {
+        struct mnode cross = s_mnodes[node];
+        uint32_t next = cross.next ? cross.next - 1 : LF_NIL;
+        if(!cross.to) {
+            mnode_free(node);
+            make_ready(&s_tasks[cross.tid - 1]);
+        }else{
+            struct task *receiver = &s_tasks[cross.to - 1];
+            int kind = task_kind(receiver);
+            if(LF_LOAD(&receiver->inc, LF_RLX) != cross.to_inc || kind == TK_FREE || kind == TK_ZOMBIE) {
+                mnode_free(node);
+            }else{
+                mbox_push(receiver, node);
+                uint64_t st = LF_LOAD(&receiver->state, LF_SC);
+                if(ST_KIND(st) == TK_SEND_BLOCKED && task_claim(receiver, st)) {
+                    if(receive_or_block(receiver))
+                        make_ready(receiver);
+                }
+            }
+        }
+        node = next;
+    }
 }
 
 static struct task *do_reply(struct task *receiver)
@@ -1465,6 +1881,7 @@ static uint32_t sched_create(int prio, task_func_t code, void *arg, const char *
     task->on_main = false;
     task->needs_world = false;
     task->park_request = false;
+    task->birth = ((flags & TASK_SCRIPT) && !frame_work(flags) && !frame_side(sched_self())) ? ++s_births : 0;
     task->retval = 0;
     task->name = pf_strdup(name);
     task->arg = arg;
@@ -1476,6 +1893,10 @@ static uint32_t sched_create(int prio, task_func_t code, void *arg, const char *
     task->code = (void*)code;
     task->last_thread = -1;
     task->rt_pass = 0;
+    task->window_tick = 0;
+    task->window_slices = 0;
+    task->view_tick = 0;
+    task->view_slices = 0;
     task->slice_est = 0;
     task->mbox_first = LF_NIL;
     task->mbox_last = LF_NIL;
@@ -1508,6 +1929,10 @@ static uint32_t sched_create(int prio, task_func_t code, void *arg, const char *
 #endif
     sched_init_ctx(task, (void*)code);
     uint32_t tid = task->tid;
+    if(flags & TASK_LOADER) {
+        s_loader_tid = tid;
+        s_loader_inc = LF_LOAD(&task->inc, LF_RLX);
+    }
     make_ready(task);
     return tid;
 }
@@ -1569,7 +1994,7 @@ static void task_switch_in(struct sched_thread *self, struct task *task)
 
 static bool may_continue(struct sched_thread *self)
 {
-    struct home *home = thread_home(self);
+    struct home *home = run_home(self);
     if(home)
         return SDL_GetPerformanceCounter() < home->deadline;
     return !LF_LOAD(&s_sync.quiesce, LF_RLX);
@@ -1578,7 +2003,16 @@ static bool may_continue(struct sched_thread *self)
 /* Host side of a task that just switched out. Returns the task to run next on
  * this thread without a trip through a queue, if any.
  */
+static struct task *service_request(struct sched_thread *self, struct task *task);
+
 static struct task *service(struct sched_thread *self, struct task *task)
+{
+    struct task *ret = service_request(self, task);
+    self->serving = NULL;
+    return ret;
+}
+
+static struct task *service_request(struct sched_thread *self, struct task *task)
 {
     if(task->erelease) {
         task->erelease(task->earg);
@@ -1590,6 +2024,8 @@ static struct task *service(struct sched_thread *self, struct task *task)
     /* A view task that blocks is done with what it needed the world for */
     if((int)task->req.type != SCHED_REQ_YIELD && (int)task->req.type != _SCHED_REQ_RUN_SYNC)
         task->needs_world = false;
+    self->frame_service = (task->flags & TASK_SCRIPT) && frame_work(task->flags);
+    self->serving = task;
 
     switch((int)task->req.type) {
     case SCHED_REQ_YIELD:
@@ -1615,6 +2051,9 @@ static struct task *service(struct sched_thread *self, struct task *task)
         return do_reply(task);
     case SCHED_REQ_AWAIT_EVENT:
         await_event(task);
+        return NULL;
+    case SCHED_REQ_SLEEP:
+        sleep_until(task, task->req.argv[0], task->req.argv[1]);
         return NULL;
     case SCHED_REQ_WAIT:
         return do_wait(task);
@@ -1656,6 +2095,7 @@ static void run_slice(struct sched_thread *self, struct task *task)
 {
     task_switch_in(self, task);
     struct task *next = service(self, task);
+    self->frame_service = false;
     if(next)
         make_ready(next);
 }
@@ -1665,6 +2105,7 @@ static void run_task(struct sched_thread *self, struct task *task)
     while(task) {
         task_switch_in(self, task);
         struct task *next = service(self, task);
+        self->frame_service = false;
         if(next && !may_continue(self)) {
             make_ready(next);
             next = NULL;
@@ -1697,7 +2138,7 @@ static void run_claimed(struct task *task)
  * thread could run instead, or the frame wants it back. */
 static bool should_yield(struct sched_thread *self, struct task *task)
 {
-    struct home *home = thread_home(self);
+    struct home *home = run_home(self);
     if(home) {
         if(SDL_GetPerformanceCounter() >= home->deadline)
             return true;
@@ -1959,6 +2400,40 @@ static struct task *home_pick(struct home *home)
     return NULL;
 }
 
+static bool can_run_as_loader(void *arg)
+{
+    struct task *task = *(struct task**)arg;
+    return task->tid == s_loader_tid;
+}
+
+/* The simulation's script task the frame runs while it does not tick: while
+ * the engine loads, the loading task, and the others only while it waits
+ */
+static struct task *script_home_pick_untimed(void)
+{
+    if(Engine_InRunningState())
+        return home_pick(SCRIPT_HOME);
+    if(s_loader_tid == NULL_TID)
+        return NULL;
+    struct task *loader = &s_tasks[s_loader_tid - 1];
+    if(LF_LOAD(&loader->inc, LF_RLX) != s_loader_inc)
+        return NULL;
+    int kind = task_kind(loader);
+    if(kind == TK_ZOMBIE || kind == TK_FREE)
+        return NULL;
+    if(kind != TK_READY_MAIN && kind != TK_ACTIVE)
+        return home_pick(SCRIPT_HOME);
+
+    drain_inbox(SCRIPT_HOME);
+    struct task *ret = NULL;
+    if(pop_runnable(&SCRIPT_HOME->rt_heap, &ret, can_run_as_loader)
+    || pop_runnable(&SCRIPT_HOME->heap, &ret, can_run_as_loader)) {
+        task_publish(ret, TK_ACTIVE);
+        return ret;
+    }
+    return NULL;
+}
+
 /* Puts a picked task back, unrun */
 static void home_unpick(struct task *task)
 {
@@ -2012,18 +2487,22 @@ static void log_slow_slice(const char *name, uint64_t ticks)
  * ready again by its own slice waits for the deadline loop, so the pass ends;
  * one woken by another's slice still runs in it.
  */
-static void sched_run_realtime(struct sched_thread *self)
+static void sched_run_realtime(struct sched_thread *self, struct home *home)
 {
-    struct home *home = thread_home(self);
     home->rt_pass++;
     struct task *curr;
     while((curr = next_rt_pass_task(home))) {
 
         curr->rt_pass = home->rt_pass;
+        const bool in_window = (home == SCRIPT_HOME && s_in_tick_window);
+        const uint32_t birth = curr->birth;
         uint64_t t0 = SDL_GetPerformanceCounter();
+        uint64_t w0 = in_window ? S_Task_Work() : 0;
         char name[64];
         pf_strlcpy(name, curr->name ? curr->name : "?", sizeof(name));
         run_slice(self, curr);
+        if(in_window)
+            note_window_slice(G_SimTick(), 0, birth, name, S_Task_Work() - w0);
         uint64_t slice = SDL_GetPerformanceCounter() - t0;
         s_tick_rt_ticks += slice;
         log_slow_rt_slice(name, slice);
@@ -2045,7 +2524,7 @@ static void main_idle_wait(uint64_t deadline)
     uint64_t left_us = (now < deadline) ? (deadline - now) * 1000000 / SDL_GetPerformanceFrequency() : 0;
     bool takes_general = (G_GetSimState() == G_RUNNING) || s_nworkers == 0;
     bool wake = LF_LOAD(&MAIN_HOME->inbox, LF_SC)
-             || LF_LOAD(&SCRIPT_HOME->inbox, LF_SC)
+             || script_ready_for_frame()
              || (takes_general && general_work_visible())
              || LF_LOAD(&s_sync.nactive, LF_SC) == 0
              || left_us < 2000;
@@ -2149,6 +2628,8 @@ bool Sched_Init(void)
         if(!home_init(&s_homes[nhomes]))
             goto fail_homes;
     }
+    vec_sleeper_init(&s_sleepers);
+    vec_sleeper_init(&s_due);
 
     for(int i = 0; i < NLEVELS; i++) {
         lf_ring_init(&s_rings[i], s_ring_cells[i], RING_CAP);
@@ -2249,6 +2730,18 @@ void Sched_Shutdown(void)
 {
     ASSERT_IN_MAIN_THREAD();
     SchedStats_Shutdown();
+    if(G_Det_On()) {
+        printf("[det-stray] the simulation's script tasks made ready at times the frames decided: %llu, "
+            "crossings from the frame: %llu, waits on the frame's replies: %llu, "
+            "view slices joined with the world: %llu\n",
+            (unsigned long long)LF_LOAD(&s_det_strays, LF_RLX),
+            (unsigned long long)LF_LOAD(&s_det_crossings, LF_RLX),
+            (unsigned long long)s_det_reply_pairs, (unsigned long long)s_det_world_joins);
+        for(size_t i = 0; i < s_ncross_kinds; i++) {
+            printf("[det-cross] %llu x %s by %s\n", (unsigned long long)s_cross_kinds[i].count,
+                s_cross_kinds[i].what, s_cross_kinds[i].by);
+        }
+    }
 
     LF_STORE(&s_sync.quit, 1, LF_SC);
     while(wake_worker()) {}
@@ -2266,6 +2759,8 @@ void Sched_Shutdown(void)
     for(int h = 0; h < NHOMES; h++) {
         home_destroy(&s_homes[h]);
     }
+    vec_sleeper_destroy(&s_sleepers);
+    vec_sleeper_destroy(&s_due);
 
     for(int i = 0; i < MAX_TASKS; i++) {
         PF_FREE(s_tasks[i].bigstack);
@@ -2320,7 +2815,8 @@ static void handle_event(struct home *home, int event, void *arg, int event_sour
          * pinned to this home: it only runs on its own */
         bool here = !(task->flags & TASK_MAIN_THREAD_PINNED) 
                  || thread_home(sched_self()) == home;
-        if(torun && here) {
+        if(torun && here && !(sim_class(task) && frame_side(sched_self()))) {
+            note_stray_ready(sched_self(), task);
             task->ready_ts = SchedStats_Now();
             torun[nrun++] = task;
         }else{
@@ -2343,7 +2839,41 @@ static bool can_run_stale_ok(void *arg)
         && (LF_LOAD(&s_sim_running, LF_ACQ) || (task->flags & TASK_RUN_DURING_PAUSE));
 }
 
-bool Sched_RunViewSlice(bool fresh)
+/* A view task still within its share of the slices on the tick's view */
+/* Before the first tick window of a session, the tick it was loaded at */
+static uint64_t view_tick(void)
+{
+    return (s_view_tick == VIEW_TICK_NONE) ? G_SimTick() : s_view_tick;
+}
+
+static bool can_run_on_tick_view(void *arg)
+{
+    struct task *task = *(struct task**)arg;
+    /* The engine's own view tasks hand on the frame's work, however much of it there is */
+    if(task->flags & TASK_RUN_DURING_PAUSE)
+        return true;
+    return task->view_tick != view_tick() || task->view_slices < SCRIPT_TASK_TICK_SLICES;
+}
+
+/* The frame's view tasks wait out the ticks rather than hold them up */
+static bool can_run_in_view_join(void *arg)
+{
+    struct task *task = *(struct task**)arg;
+    if(frame_work(task->flags))
+        return false;
+    return can_run_on_tick_view(arg);
+}
+
+static void count_view_slice(struct task *task)
+{
+    if(task->view_tick != view_tick()) {
+        task->view_tick = view_tick();
+        task->view_slices = 0;
+    }
+    task->view_slices++;
+}
+
+bool Sched_RunViewSlice(bool fresh, bool join)
 {
     struct sched_thread *self = sched_self();
     assert(thread_home(self) == SCRIPT_HOME);
@@ -2351,8 +2881,17 @@ bool Sched_RunViewSlice(bool fresh)
     struct home *home = VIEW_HOME;
     if(s_parked)
         return false;
+    /* While the simulation ticks, a view slice reads the world as of the last
+     * tick, as it would with the world in the tick's join: only a view no
+     * script code has written past since
+     */
+    bool ticking = Sched_ScriptTasksTick();
+    if(ticking && !fresh)
+        return false;
     drain_inbox(home);
     bool (*pred)(void*) = LF_LOAD(&s_sim_running, LF_ACQ) ? can_run_any : can_run_during_pause;
+    if(ticking)
+        pred = join ? can_run_in_view_join : can_run_on_tick_view;
     if(!fresh)
         pred = can_run_stale_ok;
     struct task *curr = NULL;
@@ -2370,11 +2909,53 @@ bool Sched_RunViewSlice(bool fresh)
         return false;
     }
     task_publish(curr, TK_ACTIVE);
+    if(ticking)
+        count_view_slice(curr);
 
     LF_STORE(&s_view_slice, 1, LF_SC);
     run_slice(self, curr);
     LF_STORE(&s_view_slice, 0, LF_REL);
     return true;
+}
+
+void Sched_JoinViews(void)
+{
+    struct sched_thread *self = sched_self();
+    assert(thread_home(self) == SCRIPT_HOME);
+    if(!Sched_ScriptTasksTick())
+        return;
+
+    struct home *home = VIEW_HOME;
+    s_view_bound = true;
+    for(;;) {
+        drain_inbox(home);
+        struct task *curr = NULL;
+        if(!pop_runnable(&home->rt_heap, &curr, can_run_in_view_join)
+        && !pop_runnable(&home->heap, &curr, can_run_in_view_join))
+            break;
+        task_publish(curr, TK_ACTIVE);
+        count_view_slice(curr);
+        if(G_Det_On()) {
+            s_det_world_joins++;
+        }
+        run_slice(self, curr);
+    }
+    s_view_bound = false;
+}
+
+bool Sched_InTickBoundScript(void)
+{
+    return s_in_tick_window || LF_LOAD(&s_view_slice, LF_ACQ) || s_view_bound;
+}
+
+uint64_t Sched_ViewTick(void)
+{
+    return view_tick();
+}
+
+bool Sched_ScriptTasksEnding(void)
+{
+    return s_ending;
 }
 
 bool Sched_HasParked(void)
@@ -2410,7 +2991,79 @@ void Sched_RunParked(void)
     s_parked = NULL;
     LF_STORE(&s_has_parked, 0, LF_REL);
     task_publish(task, TK_ACTIVE);
+    s_view_bound = !frame_work(task->flags);
     run_task(self, task);
+    s_view_bound = false;
+}
+
+bool Sched_ScriptTasksTick(void)
+{
+    return Engine_InRunningState() && G_PeekSimState() == G_RUNNING;
+}
+
+void Sched_MakeFrameClass(uint32_t tid)
+{
+    struct task *task = &s_tasks[tid - 1];
+    assert(task->flags & TASK_SCRIPT);
+    LF_STORE(&task->flags, LF_LOAD(&task->flags, LF_RLX) | TASK_FRAME, LF_RLX);
+}
+
+struct sched_window_state Sched_GetWindowState(void)
+{
+    return (struct sched_window_state){
+        .backlog_ticks = s_backlog_ticks,
+        .births = s_births,
+        .window_chain = s_window_chain
+    };
+}
+
+void Sched_SetWindowState(struct sched_window_state state)
+{
+    s_backlog_ticks = state.backlog_ticks;
+    s_births = state.births;
+    s_window_chain = state.window_chain;
+}
+
+uint64_t Sched_DetHashWindows(const char *dump)
+{
+    (void)dump;
+    return s_window_chain;
+}
+
+bool Sched_InFrameTask(void)
+{
+    struct task *curr = sched_self()->curr;
+    if(!curr || !(curr->flags & TASK_SCRIPT))
+        return false;
+    return LF_LOAD(&curr->flags, LF_RLX) & TASK_FRAME;
+}
+
+bool Sched_InFrameWork(void)
+{
+    struct task *curr = sched_self()->curr;
+    if(!curr || !(curr->flags & TASK_SCRIPT))
+        return false;
+    return frame_work(LF_LOAD(&curr->flags, LF_RLX));
+}
+
+uint64_t Sched_ScriptWakeTick(int ms)
+{
+    return G_SimTick() + ((uint64_t)(ms > 0 ? ms : 0) * SIM_TICK_HZ + 999) / 1000;
+}
+
+uint64_t Sched_ScriptSleepOrder(void)
+{
+    assert(sched_self()->idx == SCRIPT_IDX);
+    return s_sleep_order;
+}
+
+void Sched_ScriptSleepUntil(uint64_t wake_tick, uint64_t order)
+{
+    Sched_Request((struct request){
+        .type = SCHED_REQ_SLEEP,
+        .argv[0] = wake_tick,
+        .argv[1] = order
+    });
 }
 
 void Sched_HandleEvent(int event, void *arg, int event_source, bool immediate)
@@ -2423,6 +3076,12 @@ void Sched_HandleScriptEvent(int event, void *arg, int event_source, bool immedi
 {
     assert(thread_home(sched_self()) == SCRIPT_HOME);
     handle_event(SCRIPT_HOME, event, arg, event_source, immediate);
+}
+
+void Sched_HandleFrameScriptEvent(int event, void *arg, int event_source)
+{
+    assert(thread_home(sched_self()) == SCRIPT_HOME);
+    handle_event(SCRIPT_HOME, event, arg, event_source, false);
 }
 
 void Sched_StartBackgroundTasks(void)
@@ -2472,6 +3131,8 @@ static void script_tick(void *arg)
     if(tick->realtime) {
         if(E_TakeFrameUpkeep())
             S_FrameUpkeep();
+        if(!Sched_ScriptTasksTick())
+            S_CollectGarbageDue();
         S_View_PollRefresh();
     }
     /* The tasks keep their least share of the frame, whatever the handlers
@@ -2484,17 +3145,30 @@ static void script_tick(void *arg)
         if(deadline < least)
             deadline = least;
     }
+    /* The simulation's script tasks run in its ticks: here only while it
+     * does not tick
+     */
+    bool ticking = Sched_ScriptTasksTick();
     SCRIPT_HOME->deadline = deadline;
-    if(tick->realtime)
-        sched_run_realtime(self);
+    FRAME_HOME->deadline = deadline;
+    if(!ticking)
+        flush_crossings();
+    if(tick->realtime) {
+        sched_run_realtime(self, FRAME_HOME);
+        if(!ticking && Engine_InRunningState())
+            sched_run_realtime(self, SCRIPT_HOME);
+    }
 
     /* With no view of the world published, as while a map loads, the view
-     * tasks run here like the others
+     * tasks run here like the others; while the simulation ticks, in the
+     * tick's join
      */
     bool view = G_ScriptView_Current();
     struct task *curr;
     while(SDL_GetPerformanceCounter() < deadline
-    && ((curr = home_pick(SCRIPT_HOME)) || (!view && (curr = home_pick(VIEW_HOME))))) {
+    && ((curr = home_pick(FRAME_HOME))
+     || (!ticking && (curr = script_home_pick_untimed()))
+     || (!view && !ticking && (curr = home_pick(VIEW_HOME))))) {
         /* A slice its task's last ones say would end past the deadline waits
          * for the next frame; the frame's first slice
          * runs whatever its length, so that every task gets on
@@ -2519,6 +3193,101 @@ static void script_tick(void *arg)
         tick->ran = true;
     }
     SCRIPT_HOME->deadline = 0;
+    FRAME_HOME->deadline = 0;
+}
+
+/* Whether the frame's task loop has script tasks to hand the script thread */
+static bool script_ready_for_frame(void)
+{
+    return LF_LOAD(&FRAME_HOME->inbox, LF_SC)
+        || (!Sched_ScriptTasksTick() && LF_LOAD(&SCRIPT_HOME->inbox, LF_SC));
+}
+
+/* The script thread's turn in a tick of the simulation, run while the main
+ * thread waits on it: what wakes in the tick, then the ready tasks in the
+ * order they became ready, until the tick's slices are spent. What runs
+ * and when depends on the simulation's state only.
+ */
+/* Chains a slice of a tick window into the windows' hash: the tick, the
+ * task's slice of the window, its birth and the work the slice did
+ */
+static void note_window_slice(uint64_t tick, uint32_t idx, uint32_t birth, const char *name, uint64_t work)
+{
+    if(!G_Det_On())
+        return;
+    s_window_chain = h64_mix(s_window_chain, tick);
+    s_window_chain = h64_mix(s_window_chain, ((uint64_t)idx << 32) | birth);
+    s_window_chain = h64_mix(s_window_chain, work);
+    if(G_Det_LogWindows()) {
+        printf("[det-win] %llu %u %u %s w=%llu\n", (unsigned long long)tick, idx, birth, name,
+            (unsigned long long)work);
+    }
+}
+
+void Sched_ScriptTickWindow(uint64_t tick)
+{
+    struct sched_thread *self = sched_self();
+    assert(thread_home(self) == SCRIPT_HOME);
+
+    if(!G_SimTickScripted(tick)) {
+        s_view_tick = tick;
+        return;
+    }
+    s_in_tick_window = true;
+    flush_crossings();
+    wake_sleepers(tick);
+    SCRIPT_HOME->deadline = UINT64_MAX;
+    sched_run_realtime(self, SCRIPT_HOME);
+
+    const uint64_t steps = SDL_min(1 + s_backlog_ticks / SCRIPT_BACKLOG_TICKS, SCRIPT_BACKLOG_MAX);
+    const uint64_t budget = SCRIPT_TICK_SLICES * steps;
+    const uint64_t work_budget = SCRIPT_TICK_WORK * steps;
+    uint64_t slices = 0;
+    uint64_t work = 0;
+    size_t ncapped = 0;
+    bool left_over = false;
+    struct task *curr;
+    while((curr = home_pick(SCRIPT_HOME))) {
+        if((slices >= budget || work >= work_budget) && !(curr->flags & TASK_REALTIME)) {
+            home_unpick(curr);
+            left_over = true;
+            break;
+        }
+        /* A realtime task is outside the budget, but not its share */
+        if(curr->window_tick != tick) {
+            curr->window_tick = tick;
+            curr->window_slices = 0;
+        }
+        if(curr->window_slices == SCRIPT_TASK_WINDOW_SLICES) {
+            s_capped[ncapped++] = curr;
+            continue;
+        }
+        curr->window_slices++;
+        const bool realtime = !!(curr->flags & TASK_REALTIME);
+        if(!realtime)
+            slices++;
+        const uint32_t idx = curr->window_slices;
+        const uint32_t birth = curr->birth;
+        uint64_t t0 = SDL_GetPerformanceCounter();
+        uint64_t w0 = S_Task_Work();
+        char name[64];
+        pf_strlcpy(name, curr->name ? curr->name : "?", sizeof(name));
+        run_task(self, curr);
+        const uint64_t slice_work = S_Task_Work() - w0;
+        if(!realtime)
+            work += slice_work;
+        note_window_slice(tick, idx, birth, name, slice_work);
+        uint64_t slice = SDL_GetPerformanceCounter() - t0;
+        s_tick_task_ticks += slice;
+        log_slow_slice(name, slice);
+    }
+    /* They lead their priorities in the next window */
+    while(ncapped > 0)
+        home_unpick(s_capped[--ncapped]);
+    s_backlog_ticks = left_over ? s_backlog_ticks + 1 : 0;
+    SCRIPT_HOME->deadline = 0;
+    s_in_tick_window = false;
+    s_view_tick = tick;
 }
 
 void Sched_Tick(void)
@@ -2541,7 +3310,7 @@ void Sched_Tick(void)
     MAIN_HOME->deadline = deadline;
     LF_STORE(&s_sim_running, G_GetSimState() == G_RUNNING, LF_REL);
     SchedStats_Set(SS_SCHED);
-    sched_run_realtime(self);
+    sched_run_realtime(self, MAIN_HOME);
 
     struct script_tick tick = {deadline, true, false, false};
     S_Thread_Call(script_tick, &tick);
@@ -2562,7 +3331,7 @@ void Sched_Tick(void)
         }
 
         /* Script tasks made ready since the script thread's last turn */
-        if(LF_LOAD(&SCRIPT_HOME->inbox, LF_SC)) {
+        if(script_ready_for_frame()) {
             tick.ran = false;
             S_Thread_Call(script_tick, &tick);
             if(tick.ran)
@@ -2579,7 +3348,7 @@ void Sched_Tick(void)
          * happen in this frame: let's not waste any more time. */
         if(LF_LOAD(&s_sync.nactive, LF_SC) == 0
         && !LF_LOAD(&MAIN_HOME->inbox, LF_SC)
-        && !LF_LOAD(&SCRIPT_HOME->inbox, LF_SC)
+        && !script_ready_for_frame()
         && !general_work_visible())
             break;
 
@@ -2633,7 +3402,7 @@ static bool claim_for_run_sync(struct sched_thread *self, struct task *task)
     case TK_READY_MAIN: {
         struct home *home = task_home(task);
         struct home *serves = thread_home(self);
-        if(serves != home && !(home == VIEW_HOME && serves == SCRIPT_HOME))
+        if(serves != home && !((home == VIEW_HOME || home == FRAME_HOME) && serves == SCRIPT_HOME))
             return false;
         drain_inbox(home);
         if(!pq_task_remove(&home->rt_heap, tasks_compare, task)
@@ -2825,6 +3594,7 @@ void Sched_ClearState(void)
         struct home *home = &s_homes[h];
         pq_task_clear(&home->heap);
         pq_task_clear(&home->rt_heap);
+        home->heap_seq = 0;
         LF_STORE(&home->inbox, 0, LF_RLX);
         LF_STORE(&home->reg_inbox, 0, LF_RLX);
 
@@ -2836,6 +3606,20 @@ void Sched_ClearState(void)
         });
     }
 
+    uint32_t head = LF_XCHG(&s_crossings, 0, LF_ACQ);
+    for(uint32_t node = head ? head - 1 : LF_NIL; node != LF_NIL; ) {
+        uint32_t next = LF_LOAD(&s_mnodes[node].next, LF_RLX);
+        if(!s_mnodes[node].to)
+            task_publish(&s_tasks[s_mnodes[node].tid - 1], TK_READY_MAIN);
+        node = next ? next - 1 : LF_NIL;
+    }
+    s_births = 0;
+    s_window_chain = 0;
+    vec_sleeper_reset(&s_sleepers);
+    s_sleep_order = 0;
+    s_backlog_ticks = 0;
+    s_view_tick = VIEW_TICK_NONE;
+    s_ending = false;
     s_clearing = true;
 
     for(int i = 0; i < MAX_TASKS; i++) {
@@ -2854,6 +3638,7 @@ void Sched_ClearState(void)
         case TK_READY:
         case TK_READY_MAIN:
         case TK_EVENT_BLOCKED:
+        case TK_SLEEP_BLOCKED:
         case TK_RECV_BLOCKED:
         case TK_SEND_BLOCKED:
             task_cleanup(task);
@@ -3012,7 +3797,7 @@ static void flush_home(void *arg)
 {
     struct home *home = arg;
     assert(thread_home(sched_self()) == home 
-        || (home == VIEW_HOME && thread_home(sched_self()) == SCRIPT_HOME));
+        || ((home == VIEW_HOME || home == FRAME_HOME) && thread_home(sched_self()) == SCRIPT_HOME));
     struct task *curr;
 
     for(;;) {
@@ -3029,6 +3814,16 @@ static void flush_home(void *arg)
         task_publish(curr, TK_ACTIVE);
         run_claimed(curr);
     }
+    /* The backlog the windows' budget follows has just been run */
+    if(home == SCRIPT_HOME) {
+        s_backlog_ticks = 0;
+    }
+}
+
+static void flush_crossings_call(void *arg)
+{
+    (void)arg;
+    flush_crossings();
 }
 
 void Sched_Flush(void)
@@ -3043,7 +3838,9 @@ void Sched_Flush(void)
         run_claimed(curr);
     }
     S_Thread_CallMain(flush_home, MAIN_HOME);
+    S_Thread_Call(flush_crossings_call, NULL);
     S_Thread_Call(flush_home, SCRIPT_HOME);
+    S_Thread_Call(flush_home, FRAME_HOME);
     S_Thread_Call(flush_home, VIEW_HOME);
     s_flushing = false;
 }
@@ -3055,7 +3852,8 @@ bool Sched_HasBlocked(void)
         if(lf_ring_maybe_nonempty(&s_rings[i]))
             return true;
     }
-    return home_has_work(MAIN_HOME) || home_has_work(SCRIPT_HOME) || home_has_work(VIEW_HOME);
+    return home_has_work(MAIN_HOME) || home_has_work(SCRIPT_HOME) || home_has_work(FRAME_HOME)
+        || home_has_work(VIEW_HOME);
 }
 
 bool Sched_IsReady(uint32_t tid)
@@ -3114,15 +3912,18 @@ bool Sched_AbortScriptBlocked(uint32_t tid)
         if(source)
             *source = ES_ENGINE;
         task->retval = 0;
+        s_ending = true;
         make_ready(task);
         return true;
     }
     case TK_RECV_BLOCKED:
     case TK_SEND_BLOCKED:
     case TK_REPLY_BLOCKED:
-        /* A message node left behind no longer matches the task's state */
+    case TK_SLEEP_BLOCKED:
+        /* A message node or a sleep left behind no longer matches the task's state */
         if(!task_claim(task, st))
             return false;
+        s_ending = true;
         make_ready(task);
         return true;
     default:

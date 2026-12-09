@@ -46,6 +46,8 @@ struct SDL_RWops;
 
 bool G_Garrison_Init(const struct map *map);
 void G_Garrison_Shutdown(void);
+/* Hashes the garrisons and those bound for them for the determinism checks */
+uint64_t G_Garrison_DetHash(const char *dump);
 bool G_Garrison_AddGarrison(uint32_t uid);
 void G_Garrison_RemoveGarrison(uint32_t uid);
 bool G_Garrison_AddGarrisonable(uint32_t uid);

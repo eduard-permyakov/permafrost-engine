@@ -5323,6 +5323,25 @@ void Move_Formation_SetGatherActive(bool active)
     s_gather_active = active;
 }
 
+void Move_Formation_FinishSnapshotReaders(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    struct formation *formation;
+    kh_foreach_ptr(s_formations, formation, {
+        for(int i = 0; i < vec_size(&formation->subformations); i++) {
+            struct subformation *sub = &vec_AT(&formation->subformations, i);
+            for(int j = 0; j < vec_size(&sub->futures); j++) {
+                struct cell_field_work *curr = &vec_AT(&sub->futures, j);
+                if(curr->tid == NULL_TID || Sched_FutureIsReady(&curr->future))
+                    continue;
+                /* Its join is counted where its result is taken up */
+                Sched_AwaitHelping(curr->tid, &curr->future);
+            }
+        }
+    });
+}
+
 static formation_id_t formation_id_for_ent(uint32_t uid)
 {
     khiter_t k = kh_get(mapping, s_ent_formation_map, uid);

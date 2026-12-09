@@ -106,6 +106,13 @@
 #define SLOW_HANDLER_US (3000.0)
 /* How many collections of the middle generation pass between full ones */
 #define GC_FULL_EVERY   (100)
+/* Ticks of the simulation between collections while it ticks, and the one of
+ * them it collects on: a tick that runs the script tasks
+ */
+#define GC_TICKS        (6)
+#define GC_TICK_PHASE   (1)
+/* Reads of the game clock in a row, by one task in one frame, that found it unmoved */
+#define CLOCK_SPIN_MAX  (1000000)
 
 struct script_arg{
     const char *path;
@@ -164,6 +171,10 @@ static PyObject *PyPf_register_event_handler(PyObject *self, PyObject *args);
 static PyObject *PyPf_register_ui_event_handler(PyObject *self, PyObject *args);
 static PyObject *PyPf_unregister_event_handler(PyObject *self, PyObject *args);
 static PyObject *PyPf_global_event(PyObject *self, PyObject *args);
+static PyObject *PyPf_is_frame_event(PyObject *self, PyObject *args);
+static PyObject *PyPf_sim_bound(PyObject *self);
+static PyObject *PyPf_slice_work(PyObject *self);
+static PyObject *PyPf_give_way(PyObject *self, PyObject *args);
 static PyObject *PyPf_get_ticks(PyObject *self);
 static PyObject *PyPf_perf_us(PyObject *self);
 static PyObject *PyPf_ticks_delta(PyObject *self, PyObject *args);
@@ -675,6 +686,26 @@ static PyMethodDef pf_module_methods[] = {
     (PyCFunction)PyPf_global_event, METH_VARARGS,
     "Broadcast a global event so all handlers can get invoked. Any weakref argument is "
     "automatically unpacked before being sent to the handler."},
+
+    {"is_frame_event", 
+    (PyCFunction)PyPf_is_frame_event, METH_VARARGS,
+    "Returns True if the event is one of the frames' (input, the frame's updates and rendering), which only "
+    "the frame's script tasks (pf.Task ui=True) should await."},
+
+    {"slice_work", 
+    (PyCFunction)PyPf_slice_work, METH_NOARGS,
+    "Returns the bytecode instructions the running script task's slice has run (0 outside a task): a measure "
+    "of its work that is the same in every run, by which a long loop gives the thread up (yield_)."},
+
+    {"give_way", 
+    (PyCFunction)PyPf_give_way, METH_VARARGS,
+    "Called from a script task's long loop with a bound of work: ends the task's slice where it stands "
+    "once the slice has run that many bytecode instructions (see slice_work). Returns True if it did."},
+
+    {"sim_bound", 
+    (PyCFunction)PyPf_sim_bound, METH_NOARGS,
+    "Returns True if the caller runs what the simulation's ticks decide, and not what the frames do: only "
+    "such a caller may fill or drop a cache the simulation reads."},
 
     {"get_ticks", 
     (PyCFunction)PyPf_get_ticks, METH_NOARGS,
@@ -1878,6 +1909,11 @@ static PyMethodDef pf_module_methods[] = {
 
 static const char        *s_progname = NULL;
 static struct py_err_ctx  s_err_ctx = {false,};
+/* The game clock as last read, by whom, and how many times in a row */
+static uint32_t           s_clock_seen;
+static uint32_t           s_clock_reader;
+static unsigned long      s_clock_frame;
+static uint32_t           s_clock_reads;
 
 
 /* An error left set by an earlier call would surface in the next Python code
@@ -2005,6 +2041,20 @@ void S_FrameUpkeep(void)
 {
     assert(!ST_OFF_SCRIPT());
     s_on_update(NULL, NULL);
+}
+
+void S_CollectGarbageDue(void)
+{
+    assert(!ST_OFF_SCRIPT());
+    PyGC_CollectDue();
+}
+
+void S_CollectGarbageOnTick(uint64_t tick)
+{
+    assert(!ST_OFF_SCRIPT());
+    if(tick % GC_TICKS == GC_TICK_PHASE) {
+        PyGC_CollectScheduled();
+    }
 }
 
 static PyObject *PyPf_load_map(PyObject *self, PyObject *args, PyObject *kwargs)
@@ -3002,6 +3052,42 @@ static PyObject *PyPf_global_event(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+static PyObject *PyPf_is_frame_event(PyObject *self, PyObject *args)
+{
+    int event;
+    if(!PyArg_ParseTuple(args, "i", &event)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be an integer.");
+        return NULL;
+    }
+    if(E_IsFrameEvent(event))
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+
+static PyObject *PyPf_slice_work(PyObject *self)
+{
+    return PyLong_FromUnsignedLongLong(S_Task_SliceWork());
+}
+
+static PyObject *PyPf_give_way(PyObject *self, PyObject *args)
+{
+    unsigned long long bound;
+    if(!PyArg_ParseTuple(args, "K", &bound)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be an integer: the slice's bound of work.");
+        return NULL;
+    }
+    if(!S_Task_GiveWay(bound))
+        Py_RETURN_FALSE;
+    Py_RETURN_TRUE;
+}
+
+static PyObject *PyPf_sim_bound(PyObject *self)
+{
+    if(G_SimBound())
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+
 static PyObject *PyPf_perf_us(PyObject *self)
 {
     return PyFloat_FromDouble(SDL_GetPerformanceCounter() * 1e6 / SDL_GetPerformanceFrequency());
@@ -3009,7 +3095,21 @@ static PyObject *PyPf_perf_us(PyObject *self)
 
 static PyObject *PyPf_get_ticks(PyObject *self)
 {
-    return PyInt_FromLong(G_ClockTicks());
+    uint32_t now = G_ClockTicks();
+    uint32_t reader = Sched_ActiveTID();
+    if(now != s_clock_seen || reader != s_clock_reader || g_frame_idx != s_clock_frame) {
+        s_clock_seen = now;
+        s_clock_reader = reader;
+        s_clock_frame = g_frame_idx;
+        s_clock_reads = 0;
+    }
+    if(++s_clock_reads > CLOCK_SPIN_MAX) {
+        s_clock_reads = 0;
+        PyErr_SetString(PyExc_RuntimeError, "pf.get_ticks() read the same time a million times in a row: "
+            "the game clock moves only between ticks, so wait for it with a sleep or an event");
+        return NULL;
+    }
+    return PyInt_FromLong(now);
 }
 
 static PyObject *PyPf_ticks_delta(PyObject *self, PyObject *args)
@@ -5311,11 +5411,12 @@ static PyObject *PyPf_rand(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be a single integer.");
         return NULL;
     }
-    /* A view slice runs alongside the main thread at times the frames decide,
-     * so it must not take from the simulation's stream
+    /* A view slice, and the frame's script tasks, run at times the frames
+     * decide, so they must not take from the simulation's stream
      */
-    float frac = S_View_Active() ? ((float)rand()) / RAND_MAX
-                                 : ((float)(G_SimRand() >> 1)) / INT32_MAX;
+    bool frame = S_View_Active() || Sched_InFrameWork() || E_InFrameRecords();
+    float frac = frame ? ((float)rand()) / RAND_MAX
+                       : ((float)(G_SimRand() >> 1)) / INT32_MAX;
     int ret = frac * max;
     assert(ret >= 0 && ret <= max);
     return PyInt_FromLong(ret);
@@ -7699,6 +7800,9 @@ static PyObject *PyPf_districts_of(PyObject *self, PyObject *args, PyObject *kwa
     static char *kwlist[] = {"entities", "homes", NULL};
     PyObject *ents;
     int homes = 1;
+    /* The exception a task is ended with at teardown may already be set: it is kept */
+    if(PyErr_Occurred())
+        return NULL;
     if(!PyArg_ParseTupleAndKeywords(args, kwargs, "O|i", kwlist, &ents, &homes)) {
         PyErr_SetString(PyExc_TypeError, "Arguments must be a sequence of pf.Entity objects and an optional flag.");
         return NULL;
@@ -8095,6 +8199,7 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
     Py_SetPythonHome(script_dir); /* caches passed in pointer */
     Py_InitializeEx(0);
     gc_collect_rarely();
+    PyGC_SetDeferred(1);
 
     if(!S_UI_Init(ctx))
         return false;
@@ -8278,7 +8383,7 @@ void S_RunFileAsync(const char *path, int argc, char **argv, struct future *resu
     arg->argv = (const char**)argv;
 
     uint32_t tid = Sched_Create(31, script_task, arg, "script_task",
-        result, TASK_MAIN_THREAD_PINNED | TASK_BIG_STACK | TASK_SCRIPT);
+        result, TASK_MAIN_THREAD_PINNED | TASK_BIG_STACK | TASK_SCRIPT | TASK_LOADER);
 }
 
 struct fwd_S_GetFilePath{

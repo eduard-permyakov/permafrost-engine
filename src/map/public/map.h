@@ -85,6 +85,8 @@ struct splatmap{
  * ------------------------------------------------------------------------
  */
 void   M_Update(const struct map *map);
+/* Whether the next update rewrites what the navigation snapshot's readers see */
+bool   M_UpdatePending(const struct map *map);
 
 /* ------------------------------------------------------------------------
  * This renders all the chunks at once, which is wasteful when there are 

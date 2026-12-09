@@ -53,6 +53,12 @@ void G_Automation_RemoveEntity(uint32_t uid);
  * let it go idle, has changed: its flags, faction or duty, a post let go, its
  * gathering or building stopped, or a site's command queued */
 void G_Automation_NoteChange(uint32_t uid);
+/* Whether the tick, once its handlers ran, made the pass over the requests */
+bool G_Automation_JobPassTick(uint64_t tick);
+
+/* Hash the automation's state, and its memos of earlier passes, for the determinism checks */
+uint64_t G_Automation_DetHash(const char *dump);
+uint64_t G_Automation_DetHashMemos(const char *dump);
 
 bool G_Automation_SaveState(struct SDL_RWops *stream);
 bool G_Automation_LoadState(struct SDL_RWops *stream);

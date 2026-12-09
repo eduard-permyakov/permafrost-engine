@@ -210,6 +210,16 @@ const char *E_EngineEventString(enum eventtype event);
 bool        E_EventsQueued(void);
 bool        E_InImmediateDispatch(void);
 bool        E_QueuedThisFrame(enum eventtype event);
+/* An event of the frame, not of the simulation: the script side handles it
+ * alongside the main thread, and not in a tick
+ */
+bool        E_IsFrameEvent(int type);
+/* Whether the main thread runs the simulation's ticks: their events, timers
+ * and script windows
+ */
+bool        E_InTicks(void);
+/* On the script thread: it hands one of the frame's events to its handlers */
+bool        E_InFrameRecords(void);
 
 /* The arguments of events raised by one module, each kept until the queue its
  * event went into has been served: a memstack per taking of the queue, two
@@ -254,6 +264,12 @@ void E_DispatchScriptEvents(void);
  * event with no argument are run at once
  */
 void E_Global_NotifyScriptNow(enum eventtype event);
+/* On the script thread: an event raised by script code for script code alone.
+ * The tasks waiting on it are made ready, to run with the frame's script work,
+ * and its handlers run at once; it does not pass through the simulation's
+ * queue. Takes the argument's reference.
+ */
+void E_Global_NotifyScriptOnly(enum eventtype event, void *event_arg);
 
 bool E_Global_RegisterNamed(enum eventtype event, handler_t handler, void *user_arg,
                             int simmask, const char *fname);

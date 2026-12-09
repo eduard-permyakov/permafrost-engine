@@ -90,6 +90,8 @@ typedef struct {
 }PyEntityObject;
 
 static PyObject *PyEntity_new(PyTypeObject *type, PyObject *args, PyObject *kwds);
+static long      PyEntity_hash(PyEntityObject *self);
+static PyObject *PyEntity_richcompare(PyObject *a, PyObject *b, int op);
 static void      PyEntity_dealloc(PyEntityObject *self);
 static PyObject *PyEntity_del(PyEntityObject *self);
 static PyObject *PyEntity_get_uid(PyEntityObject *self, void *closure);
@@ -435,7 +437,7 @@ static PyTypeObject PyEntity_type = {
     0,                         /* tp_as_number */
     0,                         /* tp_as_sequence */
     0,                         /* tp_as_mapping */
-    0,                         /* tp_hash  */
+    (hashfunc)PyEntity_hash,   /* tp_hash  */
     0,                         /* tp_call */
     0,                         /* tp_str */
     0,                         /* tp_getattro */
@@ -445,7 +447,7 @@ static PyTypeObject PyEntity_type = {
     "Permafrost Engine generic game entity.", /* tp_doc */
     0,                         /* tp_traverse */
     0,                         /* tp_clear */
-    0,                         /* tp_richcompare */
+    PyEntity_richcompare,      /* tp_richcompare */
     0,                         /* tp_weaklistoffset */
     0,                         /* tp_iter */
     0,                         /* tp_iternext */
@@ -2252,6 +2254,36 @@ static void PyEntity_dealloc(PyEntityObject *self)
 static PyObject *PyEntity_get_uid(PyEntityObject *self, void *closure)
 {
     return PyInt_FromLong(self->ent);
+}
+
+/* By its UID, so that a set or a dict of entities is gone through in the same
+ * order in every run
+ */
+static long PyEntity_hash(PyEntityObject *self)
+{
+    /* -1 tells of an error */
+    long ret = (long)self->ent;
+    return (ret == -1) ? -2 : ret;
+}
+
+/* Entities are ordered by their UIDs, and equal only to themselves */
+static PyObject *PyEntity_richcompare(PyObject *a, PyObject *b, int op)
+{
+    if(op == Py_EQ || op == Py_NE
+    || !PyObject_TypeCheck(a, &PyEntity_type) || !PyObject_TypeCheck(b, &PyEntity_type)) {
+        Py_INCREF(Py_NotImplemented);
+        return Py_NotImplemented;
+    }
+    uint32_t ua = ((PyEntityObject*)a)->ent;
+    uint32_t ub = ((PyEntityObject*)b)->ent;
+    bool ret;
+    switch(op) {
+    case Py_LT: ret = (ua < ub);  break;
+    case Py_LE: ret = (ua <= ub); break;
+    case Py_GT: ret = (ua > ub);  break;
+    default:    ret = (ua >= ub); break;
+    }
+    return PyBool_FromLong(ret);
 }
 
 static PyObject *PyEntity_get_name(PyEntityObject *self, void *closure)

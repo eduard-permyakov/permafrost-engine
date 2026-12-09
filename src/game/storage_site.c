@@ -57,6 +57,7 @@
 #include "../lib/public/hash64.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 
@@ -375,6 +376,8 @@ static mp_strbuff_t     s_stringpool;
  */
 static const char      *s_last_key;
 static const char      *s_last_name;
+/* Whether a call that found no site state was told of */
+static bool             s_stateless_told;
 static struct event_args s_eventargs;
 struct store_cand{
     float    dist2;
@@ -738,8 +741,24 @@ static struct ss_good *good_row_add(struct ss_goods *goods, const char *key)
     return ret;
 }
 
+/* A call that reached a site with no state left, such as one removed in the
+ * same tick: it is refused, and the first is told of
+ */
+static bool stateless_site(const struct ss_state *ss, const char *name)
+{
+    if(ss)
+        return false;
+    if(!s_stateless_told) {
+        fprintf(stderr, "[storage] a storage site call for '%s' found no site state\n", name ? name : "?");
+        s_stateless_told = true;
+    }
+    return true;
+}
+
 static bool ss_state_set_key(struct ss_state *ss, enum ss_col col, const char *name, int val)
 {
+    if(stateless_site(ss, name))
+        return false;
     const char *key = si_intern(name, &s_stringpool, s_stridx);
     if(!key)
         return false;
@@ -801,6 +820,8 @@ static const struct ss_good *good_find(const struct ss_state *ss, const char *na
 
 static bool ss_state_get_key(const struct ss_state *ss, enum ss_col col, const char *name, int *out)
 {
+    if(stateless_site(ss, name))
+        return false;
     const struct ss_good *row = good_find(ss, name);
     if(!row || !(row->has & (1u << col)))
         return false;
@@ -2594,21 +2615,24 @@ void G_StorageSite_OnDeath(uint32_t uid)
 void G_StorageSite_SetPriority(uint32_t uid, int priority)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return;
     ss->priority = MAX(SS_PRIORITY_LOW, MIN(priority, SS_PRIORITY_UPKEEP));
 }
 
 int G_StorageSite_GetPriority(uint32_t uid)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return 0;
     return ss->priority;
 }
 
 void G_StorageSite_SetKeep(uint32_t uid, const char *rname, int keep)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return;
     ss_state_set_key(ss, SS_COL_KEEP, rname, MAX(keep, 0));
 }
 
@@ -2616,7 +2640,8 @@ int G_StorageSite_GetKeep(uint32_t uid, const char *rname)
 {
     int ret = 0;
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     ss_state_get_key(ss, SS_COL_KEEP, rname, &ret);
     return ret;
 }
@@ -2624,7 +2649,8 @@ int G_StorageSite_GetKeep(uint32_t uid, const char *rname)
 void G_StorageSite_SetHeld(uint32_t uid, const char *rname, int held)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return;
     ss_state_set_key(ss, SS_COL_HELD, rname, MAX(held, 0));
 }
 
@@ -2632,7 +2658,8 @@ int G_StorageSite_GetHeld(uint32_t uid, const char *rname)
 {
     int ret = 0;
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     ss_state_get_key(ss, SS_COL_HELD, rname, &ret);
     return ret;
 }
@@ -2640,7 +2667,8 @@ int G_StorageSite_GetHeld(uint32_t uid, const char *rname)
 void G_StorageSite_SetLaidUp(uint32_t uid, const char *rname, int amount)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return;
     ss_state_set_key(ss, SS_COL_LAID_UP, rname, MAX(amount, 0));
 }
 
@@ -2648,7 +2676,8 @@ int G_StorageSite_GetLaidUp(uint32_t uid, const char *rname)
 {
     int ret = 0;
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     ss_state_get_key(ss, SS_COL_LAID_UP, rname, &ret);
     return ret;
 }
@@ -2657,7 +2686,8 @@ void G_StorageSite_SetDraw(uint32_t uid, size_t nmembers, const char **members, 
                            int batch, int cap)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, nmembers > 0 ? members[0] : NULL))
+        return;
     nmembers = MIN(nmembers, MAX_DRAW_MEMBERS);
 
     struct ss_draw *d = NULL;
@@ -2695,7 +2725,8 @@ void G_StorageSite_SetDraw(uint32_t uid, size_t nmembers, const char **members, 
 void G_StorageSite_ClearDraw(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return;
     struct ss_draw *d = draw_of(ss, uid, rname);
     if(d) {
         draw_remove(ss, d - ss->draws);
@@ -2705,14 +2736,16 @@ void G_StorageSite_ClearDraw(uint32_t uid, const char *rname)
 float G_StorageSite_GetDraw(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     return draw_rate(ss, rname);
 }
 
 int G_StorageSite_WorkingStock(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     int stock;
     return draw_working_of(ss, rname, &stock);
 }
@@ -2720,14 +2753,16 @@ int G_StorageSite_WorkingStock(uint32_t uid, const char *rname)
 int G_StorageSite_LowMark(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     return low_mark(ss, rname);
 }
 
 float G_StorageSite_MinutesOfStock(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     float rate = draw_rate(ss, rname);
     if(rate <= 0.0f)
         return INFINITY;
@@ -2739,7 +2774,8 @@ float G_StorageSite_MinutesOfStock(uint32_t uid, const char *rname)
 size_t G_StorageSite_DrawMembers(uint32_t uid, const char *rname, size_t maxout, const char **out)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     size_t ret = 0;
     for(int i = 0; i < ss->ndraws; i++) {
         const struct ss_draw *d = &ss->draws[i];
@@ -2769,14 +2805,16 @@ uint32_t G_StorageSite_NowS(void)
 void G_StorageSite_NoteRoute(uint32_t uid, float trip_s)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return;
     ss->route_s += (trip_s - ss->route_s) * ROUTE_SMOOTH;
 }
 
 void G_StorageSite_SetChip(uint32_t uid, const char *rname, enum ss_chip chip)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return;
     ss_state_set_key(ss, SS_COL_CHIP, rname, chip);
 }
 
@@ -2784,7 +2822,8 @@ enum ss_chip G_StorageSite_GetChip(uint32_t uid, const char *rname)
 {
     int ret = SS_CHIP_STORE;
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return ret;
     ss_state_get_key(ss, SS_COL_CHIP, rname, &ret);
     return ret;
 }
@@ -2792,7 +2831,8 @@ enum ss_chip G_StorageSite_GetChip(uint32_t uid, const char *rname)
 int G_StorageSite_Request(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
 
     int desired = 0;
     if(ss->use_alt) {
@@ -2817,7 +2857,8 @@ int G_StorageSite_Request(uint32_t uid, const char *rname)
 static int surplus_beyond(uint32_t uid, const char *rname, bool laid_up_held)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     if(ss->use_alt)
         return 0;
 
@@ -2847,7 +2888,8 @@ bool G_StorageSite_RunningDry(uint32_t uid, const char *rname)
     if(G_StorageSite_GetUseAlt(uid))
         return false;
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return false;
     if(draw_rate(ss, rname) <= 0.0f)
         return false;
     int curr = 0;
@@ -2868,7 +2910,8 @@ int G_StorageSite_SurplusInNeed(uint32_t uid, const char *rname)
 int G_StorageSite_GetReserve(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
 
     int desired = 0;
     if(ss->use_alt) {
@@ -2887,7 +2930,8 @@ int G_StorageSite_GetReserve(uint32_t uid, const char *rname)
 int G_StorageSite_SurplusForSite(uint32_t uid, const char *rname, uint32_t site)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     if(ss->use_alt)
         return 0;
 
@@ -2917,7 +2961,8 @@ int G_StorageSite_SurplusForSite(uint32_t uid, const char *rname, uint32_t site)
 int G_StorageSite_SurplusForSowing(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
     if(ss->use_alt)
         return 0;
 
@@ -2983,7 +3028,8 @@ uint32_t G_StorageSite_NearestWithPred(vec2_t xz_point, bool (*predicate)(uint32
 bool G_StorageSite_IsSaturated(uint32_t uid)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return false;
 
     const char *key;
     int amount;
@@ -3000,7 +3046,8 @@ bool G_StorageSite_IsSaturated(uint32_t uid)
 bool G_StorageSite_SetCapacity(uint32_t uid, const char *rname, int max)
 {
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return false;
 
     int prev = 0;
     ss_state_get_key(ss, SS_COL_CAPACITY, rname, &prev);
@@ -3027,7 +3074,8 @@ int G_StorageSite_GetCapacity(uint32_t uid, const char *rname)
 {
     int ret = DEFAULT_CAPACITY;
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return ret;
 
     ss_state_get_key(ss, ss->use_alt ? SS_COL_ALT_CAPACITY : SS_COL_CAPACITY, rname, &ret);
     return ret;
@@ -3037,7 +3085,8 @@ int G_StorageSite_GetOwnCapacity(uint32_t uid, const char *rname)
 {
     int ret = DEFAULT_CAPACITY;
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return ret;
     ss_state_get_key(ss, SS_COL_CAPACITY, rname, &ret);
     return ret;
 }
@@ -3045,7 +3094,8 @@ int G_StorageSite_GetOwnCapacity(uint32_t uid, const char *rname)
 bool G_StorageSite_SetCurr(uint32_t uid, const char *rname, int curr)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return false;
 
     int cap = 0;
     ss_state_get_key(ss, ss->use_alt ? SS_COL_ALT_CAPACITY : SS_COL_CAPACITY, rname, &cap);
@@ -3079,7 +3129,8 @@ int G_StorageSite_GetCurr(uint32_t uid, const char *rname)
 {
     int ret = 0;
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return 0;
 
     ss_state_get_key(ss, SS_COL_CURR, rname, &ret);
     return ret;
@@ -3088,7 +3139,8 @@ int G_StorageSite_GetCurr(uint32_t uid, const char *rname)
 bool G_StorageSite_SetDesired(uint32_t uid, const char *rname, int des)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return false;
     bool ret = ss_state_set_key(ss, SS_COL_DESIRED, rname, des);
     constrain_desired(ss, rname);
     return ret;
@@ -3098,7 +3150,8 @@ int G_StorageSite_GetDesired(uint32_t uid, const char *rname)
 {
     int ret = DEFAULT_CAPACITY;
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return ret;
 
     ss_state_get_key(ss, SS_COL_DESIRED, rname, &ret);
     return ret;
@@ -3349,7 +3402,8 @@ int G_StorageSite_GetAllNames(size_t maxout, const char *out[])
 int G_StorageSite_GetStorableResources(uint32_t uid, size_t maxout, const char *out[])
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return 0;
     return ss_get_keys(ss, out, maxout);
 }
 
@@ -3385,28 +3439,32 @@ void G_StorageSite_GetAll(vec_entity_t *out)
 bool G_StorageSite_GetDoNotTakeLand(uint32_t uid)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return false;
     return ss->do_not_take_land;
 }
 
 void G_StorageSite_SetDoNotTakeLand(uint32_t uid, bool on)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return;
     ss->do_not_take_land = on;
 }
 
 bool G_StorageSite_GetDoNotTakeWater(uint32_t uid)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return false;
     return ss->do_not_take_water;
 }
 
 void G_StorageSite_SetDoNotTakeWater(uint32_t uid, bool on)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return;
     ss->do_not_take_water = on;
 }
 
@@ -3422,7 +3480,8 @@ bool G_StorageSite_GetDoNotTake(uint32_t flags, uint32_t uid)
 void G_StorageSite_SetUseAlt(uint32_t uid, bool use)
 {
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return;
 
     if(use == ss->use_alt)
         return;
@@ -3451,14 +3510,16 @@ void G_StorageSite_SetUseAlt(uint32_t uid, bool use)
 bool G_StorageSite_GetUseAlt(uint32_t uid)
 {
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return false;
     return ss->use_alt;
 }
 
 void G_StorageSite_ClearAlt(uint32_t uid)
 {
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return;
 
     if(ss->use_alt) {
         const char *key;
@@ -3476,7 +3537,8 @@ void G_StorageSite_ClearAlt(uint32_t uid)
 void G_StorageSite_ClearCurr(uint32_t uid)
 {
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, NULL))
+        return;
 
     const char *key;
     int amount;
@@ -3497,7 +3559,8 @@ void G_StorageSite_ClearCurr(uint32_t uid)
 bool G_StorageSite_SetAltCapacity(uint32_t uid, const char *rname, int max)
 {
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return false;
 
     int prev = 0;
     ss_state_get_key(ss, SS_COL_ALT_CAPACITY, rname, &prev);
@@ -3516,7 +3579,8 @@ int G_StorageSite_GetAltCapacity(uint32_t uid, const char *rname)
 {
     int ret = DEFAULT_CAPACITY;
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return ret;
 
     ss_state_get_key(ss, SS_COL_ALT_CAPACITY, rname, &ret);
     return ret;
@@ -3525,7 +3589,8 @@ int G_StorageSite_GetAltCapacity(uint32_t uid, const char *rname)
 bool G_StorageSite_SetAltDesired(uint32_t uid, const char *rname, int des)
 {
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return false;
     bool ret = ss_state_set_key(ss, SS_COL_ALT_DESIRED, rname, des);
     constrain_desired(ss, rname);
     return ret;
@@ -3535,7 +3600,8 @@ int G_StorageSite_GetAltDesired(uint32_t uid, const char *rname)
 {
     int ret = DEFAULT_CAPACITY;
     struct ss_state *ss = ss_state_get(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return ret;
 
     ss_state_get_key(ss, SS_COL_ALT_DESIRED, rname, &ret);
     return ret;
@@ -3567,7 +3633,8 @@ void G_StorageSite_UpdateFaction(uint32_t uid, int oldfac, int newfac)
 bool G_StorageSite_Desires(uint32_t uid, const char *rname)
 {
     struct ss_state *ss = ss_view(uid);
-    assert(ss);
+    if(stateless_site(ss, rname))
+        return false;
     int rcurr = 0;
     ss_state_get_key(ss, SS_COL_CURR, rname, &rcurr);
     return G_StorageSite_Request(uid, rname) > rcurr;
@@ -3848,6 +3915,58 @@ uint64_t G_StorageSite_DetHash(const char *dump)
         sum += hash_amounts(uid, "curr", hs->curr, dump);
         sum += hash_amounts(uid, "held", hs->held, dump);
         sum += hash_amounts(uid, "laid_up", hs->laid_up, dump);
+    });
+    return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
+}
+
+uint64_t G_StorageSite_DetHashSettings(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct ss_state *hs;
+
+    kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
+        sum += hash_amounts(uid, "capacity", hs->capacity, dump);
+        sum += hash_amounts(uid, "desired", hs->desired, dump);
+        sum += hash_amounts(uid, "alt_capacity", hs->alt_capacity, dump);
+        sum += hash_amounts(uid, "alt_desired", hs->alt_desired, dump);
+        sum += hash_amounts(uid, "keep", hs->keep, dump);
+        sum += hash_amounts(uid, "chip", hs->chip, dump);
+
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, hs->use_alt);
+        h = h64_mix(h, hs->do_not_take_land);
+        h = h64_mix(h, hs->do_not_take_water);
+        h = h64_mix(h, (uint32_t)hs->pool);
+        h = h64_mix(h, (uint32_t)hs->nmembers);
+        h = h64_mix(h, hs->anchor);
+        h = h64_mix(h, (uint32_t)hs->priority);
+        h = h64_mix_f(h, hs->route_s);
+        h = h64_mix(h, (uint32_t)hs->ndraws);
+        for(int i = 0; i < hs->ndraws; i++) {
+            const struct ss_draw *d = &hs->draws[i];
+            h = h64_mix(h, d->site);
+            h = h64_mix(h, (uint32_t)d->nmembers);
+            for(int j = 0; j < d->nmembers; j++) {
+                h = h64_mix(h, kh_str_hash_func(d->members[j]));
+            }
+            h = h64_mix_f(h, d->rate);
+            h = h64_mix_f(h, d->eff);
+            h = h64_mix(h, (uint32_t)d->batch);
+            h = h64_mix(h, (uint32_t)d->cap);
+            h = h64_mix(h, d->set_s);
+        }
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s %u use_alt %d dnt %d %d pool %d nmembers %d anchor %u priority %d route %a ndraws %d\n",
+                dump, uid, hs->use_alt, hs->do_not_take_land, hs->do_not_take_water, hs->pool,
+                hs->nmembers, hs->anchor, hs->priority, hs->route_s, hs->ndraws);
+            for(int i = 0; i < hs->ndraws; i++) {
+                const struct ss_draw *d = &hs->draws[i];
+                printf("%s %u draw %d site %u n %d rate %a eff %a batch %d cap %d set %u\n", dump, uid, i,
+                    d->site, d->nmembers, d->rate, d->eff, d->batch, d->cap, d->set_s);
+            }
+        }
     });
     return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
 }

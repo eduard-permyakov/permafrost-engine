@@ -57,6 +57,10 @@ bool S_View_Active(void);
 void S_View_EnterTask(bool view, bool poll);
 /* Runs a view task's slice, alongside the main thread, on the newest view */
 bool S_View_RunSlice(void);
+/* The same in the join before a tick, on the view of the last: false once
+ * none is due or no view of that tick was published
+ */
+bool S_View_RunJoinSlice(void);
 /* For a binding: the view to read in a view slice, or NULL for the live world.
  * Returns -1 if the task was ended while it waited for the world. */
 struct script_view;

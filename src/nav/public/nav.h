@@ -192,6 +192,8 @@ void      N_ClearState(void);
  * ------------------------------------------------------------------------
  */
 void      N_Update(void *nav_private);
+/* Whether the next update has changes to publish to the snapshot's readers */
+bool      N_UpdatePending(void *nav_private);
 
 /* ------------------------------------------------------------------------
  * Clear the state of the context.

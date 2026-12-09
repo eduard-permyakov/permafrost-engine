@@ -57,8 +57,10 @@
 #include "../lib/public/attr.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../lib/public/pf_string.h"
+#include "../lib/public/hash64.h"
 
 #include <assert.h>
+#include <stdio.h>
 
 #include "../perf/public/mem.h"
 
@@ -960,6 +962,7 @@ bool G_Garrison_AddGarrisonable(uint32_t uid)
     gbs.capacity = 0;
     gbs.current = 0;
     gbs.ingredients = 0;
+    gbs.wants_ingredient = false;
     vec_entity_init(&gbs.garrisoned);
     return gb_state_set(uid, gbs);
 }
@@ -1471,6 +1474,53 @@ void G_Garrison_ClearGarrison(uint32_t uid)
     gbs->ingredients = 0;
 }
 
+uint64_t G_Garrison_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct garrison_state *gus;
+    kh_foreach_val_ptr(s_garrison_state_table, uid, gus, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, (uint32_t)gus->capacity_consumed);
+        h = h64_mix(h, gus->target);
+        h = h64_mix(h, gus->target_rendevouz_issued);
+        h = h64_mix(h, gus->state);
+        h = h64_mix(h, (uint32_t)gus->wait_ticks);
+        h = h64_mix(h, (uint32_t)gus->approaches);
+        h = h64_mix(h, gus->ingredient);
+        h = h64_mix(h, gus->has_entered_from);
+        if(gus->has_entered_from) {
+            h = h64_mix_vec2(h, gus->entered_from);
+        }
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s %u consumed %d target %u issued %d state %d wait %d approaches %d ingredient %d\n", dump,
+                uid, gus->capacity_consumed, gus->target, gus->target_rendevouz_issued, gus->state,
+                gus->wait_ticks, gus->approaches, gus->ingredient);
+        }
+    });
+    struct garrisonable_state *gbs;
+    kh_foreach_val_ptr(s_garrisonable_state_table, uid, gbs, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED, 1), uid);
+        h = h64_mix(h, gbs->state);
+        h = h64_mix(h, (uint32_t)gbs->wait_ticks);
+        h = h64_mix(h, (uint32_t)gbs->capacity);
+        h = h64_mix(h, (uint32_t)gbs->current);
+        h = h64_mix(h, (uint32_t)gbs->ingredients);
+        h = h64_mix(h, gbs->wants_ingredient);
+        for(int i = 0; i < vec_size(&gbs->garrisoned); i++) {
+            h = h64_mix(h, vec_AT(&gbs->garrisoned, i));
+        }
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s holder %u state %d wait %d capacity %d current %d ingredients %d wants %d n %d\n", dump,
+                uid, gbs->state, gbs->wait_ticks, gbs->capacity, gbs->current, gbs->ingredients,
+                gbs->wants_ingredient, (int)vec_size(&gbs->garrisoned));
+        }
+    });
+    return h64_final(h64_mix(sum, kh_size(s_garrison_state_table)));
+}
+
 bool G_Garrison_SaveState(struct SDL_RWops *stream)
 {
     struct attr num_ents = (struct attr){
@@ -1626,6 +1676,12 @@ bool G_Garrison_SaveState(struct SDL_RWops *stream)
             };
             CHK_TRUE_RET(Attr_Write(stream, &uid, "garrisoned_uid"));
         }
+
+        struct attr wants_ingredient = (struct attr){
+            .type = TYPE_BOOL,
+            .val.as_bool = curr_gbs.wants_ingredient
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &wants_ingredient, "wants_ingredient"));
         Sched_TryYield();
     });
 
@@ -1813,6 +1869,12 @@ bool G_Garrison_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(attr.type == TYPE_INT);
             uint32_t uid = attr.val.as_int;
             vec_entity_push(&gbs->garrisoned, uid);
+        }
+
+        if(Attr_NextKeyIs(stream, "wants_ingredient")) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_BOOL);
+            gbs->wants_ingredient = attr.val.as_bool;
         }
         Sched_TryYield();
     }

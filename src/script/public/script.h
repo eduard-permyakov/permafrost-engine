@@ -138,12 +138,29 @@ void            S_EventsPump(void);
  * for the main thread's next call
  */
 void            S_Thread_ServeParked(void);
+/* Set by the main thread around the simulation's ticks: no view slice runs
+ * meanwhile, and one under way or parked finishes first
+ */
+void            S_Thread_HoldViews(bool on);
+/* Called by the main thread before each tick of the simulation: the view
+ * slices still due on the last tick's view run now, with the world, and none
+ * starts until the views are let go
+ */
+void            S_Thread_JoinViews(void);
 /* Once a frame, on the script thread with the world: the sleeping tasks'
  * clocks and the interpreter's memory figures
  */
 void            S_FrameUpkeep(void);
+/* Python's collector runs only here: at a tick's end, or once a frame while
+ * the simulation does not tick, never inside a task's slice
+ */
+void            S_CollectGarbageDue(void);
+/* While the simulation ticks: a collection every so many of its ticks */
+void            S_CollectGarbageOnTick(uint64_t tick);
 /* From C code a script task called: ends the task's slice where it stands */
 void            S_Task_YieldSlice(void);
+/* Bytecode instructions the script tasks' slices ran, from the start: a measure of their work that is the same in every run */
+uint64_t        S_Task_Work(void);
 /* Whether the running script task was told to end */
 bool            S_Task_Ending(void);
 bool            S_UI_TextEditHasFocus(void);
@@ -195,6 +212,11 @@ bool            S_Thread_Start(void);
 void            S_Thread_Stop(void);
 bool            S_Thread_Running(void);
 bool            S_Thread_OnScript(void);
+/* Whether the calling thread runs what the simulation's ticks decide on the
+ * script thread's behalf: the script thread's tick-bound work, or a call it
+ * made to the main thread from there
+ */
+bool            S_Thread_InTickBound(void);
 /* Runs 'fn' on the script thread and waits for it. Called on the script
  * thread, it runs 'fn' directly. */
 void            S_Thread_Call(void (*fn)(void *arg), void *arg);

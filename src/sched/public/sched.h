@@ -97,7 +97,16 @@ enum{
     /* A view task that only shows what it reads: it may read a view that
      * script code has written past since it was published
      */
-    TASK_VIEW_STALE_OK      = (1 << 7)
+    TASK_VIEW_STALE_OK      = (1 << 7),
+    /* A script task that only shows things: it always runs with the frame's
+     * script work, never in the simulation's tick windows
+     */
+    TASK_FRAME              = (1 << 8),
+    /* The script task that loads or saves a session, or runs its script: while
+     * the engine loads, the simulation's other script tasks wait for its first
+     * tick
+     */
+    TASK_LOADER             = (1 << 9)
 };
 
 typedef struct result (*task_func_t)(void *);
@@ -118,9 +127,38 @@ void     Sched_HandleEvent(int event, void *arg, int event_source, bool immediat
 /* The script thread's part: the script tasks waiting on the event. 'arg' is
  * the event's argument as a script sees it: encoded, or the script object */
 void     Sched_HandleScriptEvent(int event, void *arg, int event_source, bool immediate);
+/* The same for an event raised at a time the frames decided: the tasks it
+ * wakes run with the frame's script work
+ */
+void     Sched_HandleFrameScriptEvent(int event, void *arg, int event_source);
+/* On the script thread, in a tick of the simulation: its script tasks' turn */
+void     Sched_ScriptTickWindow(uint64_t tick);
+/* The tick of the simulation a sleep of 'ms' begun now ends in, the place a
+ * sleep begun now takes among those due on one tick, and a script task's
+ * sleep until a tick in its place
+ */
+uint64_t Sched_ScriptWakeTick(int ms);
+uint64_t Sched_ScriptSleepOrder(void);
+void     Sched_ScriptSleepUntil(uint64_t wake_tick, uint64_t order);
+/* Whether the simulation's script work runs in its ticks: while the game
+ * runs, and not while it is paused or a session loads
+ */
+bool     Sched_ScriptTasksTick(void);
+/* Whether the running task is a script task of the frame's, as one that
+ * shows something is: its class is set when it is made and never changes
+ * but to the frame's, by Sched_MakeFrameClass
+ */
+bool     Sched_InFrameTask(void);
+/* The same, or one of the engine's own view tasks that hand on the frame's work */
+bool     Sched_InFrameWork(void);
+/* Makes a script task the frame's for good, from its next wake */
+void     Sched_MakeFrameClass(uint32_t tid);
+/* The order-sensitive hash of every tick window's slices, a det module */
+uint64_t Sched_DetHashWindows(const char *dump);
 /* Called on the script thread between its calls: runs one slice of a view
- * task, alongside the main thread. Returns false when none is ready. */
-bool     Sched_RunViewSlice(bool fresh);
+ * task, alongside the main thread or, with 'join', in the join before a tick.
+ * Returns false when none is ready. */
+bool     Sched_RunViewSlice(bool fresh, bool join);
 bool     Sched_InViewSlice(void);
 /* Whether a view task is ready or runs, and so a view of the world is wanted */
 bool     Sched_ViewBacklog(void);
@@ -134,6 +172,18 @@ void     Sched_ViewPark(void);
  * task's slice to its end
  */
 void     Sched_RunParked(void);
+/* Called on the script thread before a tick of the simulation: runs with the
+ * world the view tasks' slices still due on the last tick's view
+ */
+void     Sched_JoinViews(void);
+/* Whether the script thread runs what the simulation's ticks decide: a tick
+ * window, a view slice or the join of the views
+ */
+bool     Sched_InTickBoundScript(void);
+/* While the simulation ticks, the tick whose view the view tasks' slices read */
+uint64_t Sched_ViewTick(void);
+/* Whether the script tasks are being ended, as at a session's end */
+bool     Sched_ScriptTasksEnding(void);
 void     Sched_StartBackgroundTasks(void);
 void     Sched_Tick(void);
 /* Park the workers at their next yield point; the frame's buffers may be
@@ -166,6 +216,15 @@ bool     Sched_AwaitHelping(uint32_t tid, const struct future *future);
 void     Sched_ParallelFor(void (*fn)(int begin, int end, void *arg), void *arg,
                            size_t nitems, size_t chunk);
 void     Sched_ClearState(void);
+/* What the tick windows carry from one to the next and a session saves */
+struct sched_window_state{
+    uint64_t backlog_ticks;
+    uint32_t births;
+    uint64_t window_chain;
+};
+struct sched_window_state Sched_GetWindowState(void);
+/* For a loaded session, after Sched_ClearState */
+void     Sched_SetWindowState(struct sched_window_state state);
 void     Sched_Flush(void);
 bool     Sched_HasBlocked(void);
 bool     Sched_IsReady(uint32_t tid);
@@ -188,6 +247,7 @@ enum reqtype{
     SCHED_REQ_SET_DESTRUCTOR,
     SCHED_REQ_WAIT,
     SCHED_REQ_RESCHED_ON_MAIN,
+    SCHED_REQ_SLEEP,
     _SCHED_REQ_COUNT,
 };
 

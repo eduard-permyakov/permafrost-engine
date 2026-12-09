@@ -248,6 +248,15 @@ bool            G_GetTile(const struct tile_desc *desc, struct tile *out);
 #define SIM_TICK_HZ (60)
 uint64_t        G_SimTick(void);
 void            G_SimTickAdvance(void);
+/* Whether the tick runs the script tasks, asked once its handlers ran: the
+ * movement step's 20 Hz tick and the automation's pass over the requests do
+ * not, and the others take their share
+ */
+bool            G_SimTickScripted(uint64_t tick);
+/* Whether the caller runs what the ticks decide, and not what the frames do:
+ * only such a caller may fill or drop a cache the simulation reads
+ */
+bool            G_SimBound(void);
 /* The simulation's own work at the start of each tick, before its handlers,
  * and at its end, after them
  */
@@ -1911,6 +1920,9 @@ bool        G_ScriptView_Published(void);
 void        G_ScriptView_Shutdown(void);
 const struct script_view *G_ScriptView_Pin(void);
 void        G_ScriptView_Unpin(void);
+/* The simulation tick a view is a copy of the world at the end of; UINT64_MAX with none published */
+uint64_t    G_ScriptView_Tick(const struct script_view *view);
+uint64_t    G_ScriptView_PublishedTick(void);
 
 uint32_t    G_ScriptView_Flags(const struct script_view *view, uint32_t uid);
 int         G_ScriptView_FactionID(const struct script_view *view, uint32_t uid);
@@ -2010,6 +2022,12 @@ bool        G_Det_RegisterModule(const char *name, det_module_t hash);
 void        G_Det_NoteEvent(int type, uint32_t receiver);
 /* Takes the checkpoint due at the end of the tick being run */
 void        G_Det_TickEnd(void);
+/* Whether pf.debug.det_hash is on */
+bool        G_Det_On(void);
+/* Whether the tick windows' slices are named: in pf.debug.det_dump's range, or
+ * every tick with pf.debug.det_window_log
+ */
+bool        G_Det_LogWindows(void);
 
 #endif
 

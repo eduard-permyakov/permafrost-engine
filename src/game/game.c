@@ -116,6 +116,8 @@
 /* Uids up to this many have their flags, factions and presence kept by uid as well */
 #define MAX_FLAGS_BY_UID    (1u << 24)
 #define MINIMAP_REFRESH_FRAMES (3)
+/* The flags an entity let go of keeps until it is freed: none that a module answers for */
+#define REMOVED_FLAGS_KEPT  (ENTITY_FLAG_ZOMBIE | ENTITY_FLAG_MARKER | ENTITY_FLAG_INVISIBLE)
 #define SIM_RNG_SEED        (0x9e3779b9u)
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
@@ -2222,14 +2224,30 @@ static void g_scene_minimap(struct scene_minimap *out)
     PERF_RETURN_VOID();
 }
 
-static void g_remove_queued(void)
+static void g_remove_queued_from_sim(void)
 {
     for(int i = 0; i < vec_size(&s_gs.removed); i++) {
         uint32_t curr = vec_AT(&s_gs.removed, i);
-        G_RemoveEntity(curr);
-        G_FreeEntity(curr);
+        if(G_RemoveEntity(curr)) {
+            /* Until it is freed, nothing finds what it was by its flags */
+            G_FlagsSet(curr, G_FlagsGet(curr) & REMOVED_FLAGS_KEPT);
+        }
+        vec_entity_push(&s_gs.unfreed, curr);
     }
     vec_entity_reset(&s_gs.removed);
+}
+
+static void g_remove_queued(void)
+{
+    /* While the simulation ticks, what was let go of leaves it only where a
+     * tick begins: here it is only freed
+     */
+    if(!Sched_ScriptTasksTick())
+        g_remove_queued_from_sim();
+    for(int i = 0; i < vec_size(&s_gs.unfreed); i++) {
+        G_FreeEntity(vec_AT(&s_gs.unfreed, i));
+    }
+    vec_entity_reset(&s_gs.unfreed);
 }
 
 static void *g_water_lod_priv(uint32_t uid, bool lod_enabled)
@@ -2418,6 +2436,7 @@ bool G_Init(void)
     vec_obb_init(&s_gs.visible_obbs);
     vec_entity_init(&s_gs.cull_cands);
     vec_entity_init(&s_gs.removed);
+    vec_entity_init(&s_gs.unfreed);
     vec_entity_init(&s_gs.added);
     g_create_settings();
     s_gs.attack_on_rclick = true;
@@ -2552,6 +2571,7 @@ void G_ClearState(void)
     PERF_ENTER();
     G_ScriptView_Invalidate();
     G_Sel_Clear();
+    g_remove_queued_from_sim();
     g_remove_queued();
 
     uint32_t curr;
@@ -2949,6 +2969,7 @@ void G_Shutdown(void)
     vec_obb_destroy(&s_gs.visible_obbs);
     vec_entity_destroy(&s_gs.cull_cands);
     vec_entity_destroy(&s_gs.removed);
+    vec_entity_destroy(&s_gs.unfreed);
     vec_entity_destroy(&s_gs.added);
     PF_FREE(s_minimap.pos);
     PF_FREE(s_minimap.clr);
@@ -2994,9 +3015,24 @@ static int clock_ticks_spread(int due)
     return ret;
 }
 
+bool G_SimTickScripted(uint64_t tick)
+{
+    return (tick % 3 != 0) && !G_Automation_JobPassTick(tick);
+}
+
 uint64_t G_SimTick(void)
 {
     return LF_LOAD(&s_sim_tick, LF_RLX);
+}
+
+bool G_SimBound(void)
+{
+    if(!Sched_ScriptTasksTick())
+        return true;
+    /* The frame's work is never the simulation's, in a view slice or the ticks' span alike */
+    if(Sched_InFrameWork())
+        return false;
+    return E_InTicks() || S_Thread_InTickBound();
 }
 
 void G_SimTickAdvance(void)
@@ -3009,6 +3045,10 @@ void G_SimTickBegin(void)
 {
     ASSERT_IN_MAIN_THREAD();
     Perf_RecordSimTick(G_SimTick());
+    /* What was let go of in the last tick, or between ticks, leaves at the
+     * same point of every run
+     */
+    g_remove_queued_from_sim();
 
     uint64_t st0 = SDL_GetPerformanceCounter();
     A_Tick();
@@ -5014,6 +5054,7 @@ bool G_LoadGlobalState(SDL_RWops *stream)
 bool G_SaveEntityState(SDL_RWops *stream)
 {
     ASSERT_IN_MAIN_THREAD();
+    g_remove_queued_from_sim();
     g_remove_queued();
 
     if(!g_save_anim_state(stream))

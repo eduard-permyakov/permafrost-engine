@@ -57,10 +57,12 @@
 #include "../lib/public/string_intern.h"
 #include "../lib/public/mpool_allocator.h"
 #include "../lib/public/attr.h"
+#include "../lib/public/hash64.h"
 
 #include <stddef.h>
 #include <assert.h>
 #include <string.h>
+#include <stdio.h>
 
 #include "../perf/public/mem.h"
 
@@ -347,6 +349,8 @@ static bool place_holds(uint32_t uid, const struct hstate *hs);
 static void take_place(struct hstate *hs, uint32_t resource);
 static bool resource_full(uint32_t resource, uint32_t uid);
 static void state_changed(uint32_t uid, struct hstate *hs);
+static uint64_t det_amounts(uint64_t h, const kh_int_t *table);
+static uint64_t det_lists(const khash_t(enroute) *table, uint32_t tag, const char *what, const char *dump);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -377,6 +381,9 @@ static uint32_t          s_tick;
  * afresh in a tick they are asked for and after any is taken */
 static khash_t(places)  *s_places;
 static uint32_t          s_places_tick = UINT32_MAX;
+/* The same, counted for the frames' callers alone */
+static khash_t(places)  *s_places_shown;
+static uint32_t          s_places_shown_tick = UINT32_MAX;
 /* The gatherers bound for each node, and those of each faction gathering each
  * good, kept as they change */
 static khash_t(aimed)   *s_aimed;
@@ -3524,6 +3531,11 @@ void G_Harvester_Shutdown(void)
         s_places = NULL;
     }
     s_places_tick = UINT32_MAX;
+    if(s_places_shown) {
+        kh_destroy(places, s_places_shown);
+        s_places_shown = NULL;
+    }
+    s_places_shown_tick = UINT32_MAX;
     mpa_buff_destroy(&s_mpool);
 }
 
@@ -4316,28 +4328,31 @@ const char *G_Harvester_QueuedGather(uint32_t uid)
 
 int G_Harvester_PlacesHeld(uint32_t resource, uint32_t exclude)
 {
-    if(!s_places) {
-        s_places = kh_init(places);
+    const bool sim = G_SimBound();
+    khash_t(places) **table = sim ? &s_places : &s_places_shown;
+    uint32_t *stamp = sim ? &s_places_tick : &s_places_shown_tick;
+    if(!*table) {
+        *table = kh_init(places);
     }
-    if(s_places && s_places_tick != s_tick) {
-        kh_clear(places, s_places);
+    if(*table && *stamp != s_tick) {
+        kh_clear(places, *table);
         uint32_t uid;
         struct hstate *hs;
         kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
             if(!place_holds(uid, hs))
                 continue;
             int status;
-            khiter_t k = kh_put(places, s_places, hs->place, &status);
+            khiter_t k = kh_put(places, *table, hs->place, &status);
             if(status == -1)
                 continue;
-            kh_value(s_places, k) = (status == 0) ? kh_value(s_places, k) + 1 : 1;
+            kh_value(*table, k) = (status == 0) ? kh_value(*table, k) + 1 : 1;
         });
-        s_places_tick = s_tick;
+        *stamp = s_tick;
     }
-    if(!s_places)
+    if(!*table)
         return 0;
-    khiter_t k = kh_get(places, s_places, resource);
-    int ret = (k == kh_end(s_places)) ? 0 : kh_value(s_places, k);
+    khiter_t k = kh_get(places, *table, resource);
+    int ret = (k == kh_end(*table)) ? 0 : kh_value(*table, k);
     return ret - (int)(exclude != NULL_UID && G_Harvester_Place(exclude) == resource);
 }
 
@@ -4764,6 +4779,151 @@ bool G_Harvester_GetContextualCursor(char *out, size_t maxout)
     const char *name = G_Resource_GetCursor(hovered);
     pf_strlcpy(out, name, maxout);
     return true;
+}
+
+static uint64_t det_amounts(uint64_t h, const kh_int_t *table)
+{
+    const char *key;
+    int val;
+    uint64_t sum = 0;
+    kh_foreach(table, key, val, {
+        sum += h64_final(h64_mix(h64_mix(H64_SEED, kh_str_hash_func(key)), (uint32_t)val));
+    });
+    return h64_mix(h, sum);
+}
+
+uint64_t G_Harvester_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct hstate *hs;
+
+    kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, hs->state);
+        h = h64_mix(h, hs->strategy);
+        h = h64_mix(h, hs->ss_uid);
+        h = h64_mix(h, hs->res_uid);
+        h = h64_mix_vec2(h, hs->res_last_pos);
+        h = h64_mix(h, hs->res_name ? kh_str_hash_func(hs->res_name) : 0);
+        h = det_amounts(h, hs->max_carry);
+        h = det_amounts(h, hs->curr_carry);
+        h = det_amounts(h, hs->do_not_transport);
+        for(int i = 0; i < vec_size(&hs->priority); i++) {
+            h = h64_mix(h, kh_str_hash_func(vec_AT(&hs->priority, i)));
+        }
+        h = h64_mix(h, hs->drop_off_only);
+        h = h64_mix_f(h, hs->accum);
+        h = h64_mix(h, hs->queued.cmd);
+        h = h64_mix(h, hs->queued.uid_arg);
+        h = h64_mix(h, hs->transport_src_uid);
+        h = h64_mix(h, hs->transport_dest_uid);
+        h = h64_mix(h, (uint32_t)hs->job_amount);
+        h = h64_mix(h, hs->trip_start_s);
+        h = h64_mix(h, (uint32_t)hs->top_ups);
+        h = h64_mix(h, hs->reach_site);
+        h = h64_mix(h, (uint32_t)hs->reach_fails);
+        h = h64_mix(h, (uint32_t)hs->still_ticks);
+        h = h64_mix(h, (uint32_t)hs->press_ticks);
+        h = h64_mix_vec2(h, hs->press_pos);
+        h = h64_mix(h, hs->press_target);
+        h = h64_mix_vec2(h, hs->order_pos);
+        h = h64_mix(h, (uint32_t)hs->nfailed);
+        for(int i = 0; i < hs->nfailed; i++) {
+            h = h64_mix(h, hs->failed[i]);
+        }
+        h = h64_mix(h, hs->gather_for);
+        h = h64_mix(h, hs->sowing);
+        h = h64_mix(h, hs->place);
+        h = h64_mix(h, hs->counted_node);
+        h = h64_mix(h, hs->counted_name ? kh_str_hash_func(hs->counted_name) : 0);
+        h = h64_mix(h, (uint32_t)hs->counted_faction);
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s %u state %d strat %d ss %u res %u last %a %a name %s off %d accum %a queued %d %u "
+                "src %u dest %u job %d trip %u tops %d reach %u %d still %d press %d %a %a %u order %a %a "
+                "failed %d for %u sow %u place %u counted %u %s %d carry %llx\n", dump, uid, hs->state,
+                hs->strategy, hs->ss_uid, hs->res_uid, hs->res_last_pos.x, hs->res_last_pos.z,
+                hs->res_name ? hs->res_name : "-", hs->drop_off_only, hs->accum, hs->queued.cmd,
+                hs->queued.uid_arg, hs->transport_src_uid, hs->transport_dest_uid, hs->job_amount,
+                hs->trip_start_s, hs->top_ups, hs->reach_site, hs->reach_fails, hs->still_ticks,
+                hs->press_ticks, hs->press_pos.x, hs->press_pos.z, hs->press_target, hs->order_pos.x,
+                hs->order_pos.z, hs->nfailed, hs->gather_for, hs->sowing, hs->place, hs->counted_node,
+                hs->counted_name ? hs->counted_name : "-", hs->counted_faction,
+                (unsigned long long)det_amounts(H64_SEED, hs->curr_carry));
+        }
+    });
+    return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
+}
+
+static uint64_t det_lists(const khash_t(enroute) *table, uint32_t tag, const char *what, const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t key;
+    vec_entity_t list;
+    kh_foreach(table, key, list, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED, tag), key);
+        for(int i = 0; i < vec_size(&list); i++) {
+            h = h64_mix(h, vec_AT(&list, i));
+        }
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s %s %u n %d\n", dump, what, key, (int)vec_size(&list));
+        }
+    });
+    return sum;
+}
+
+uint64_t G_Harvester_DetHashMemos(const char *dump)
+{
+    uint64_t sum = 0;
+    struct reach_key rkey;
+    struct reach_memo memo;
+    kh_foreach(s_reach_memo, rkey, memo, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED, rkey.ground), rkey.member);
+        h = h64_mix(h64_mix(h, memo.open), memo.tick);
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s reach %llx %u open %d tick %u\n", dump, (unsigned long long)rkey.ground, rkey.member,
+                memo.open, memo.tick);
+        }
+    });
+    sum += det_lists(s_enroute, 1, "enroute", dump);
+    sum += det_lists(s_pickups, 2, "pickups", dump);
+    sum += det_lists(s_feeders, 3, "feeders", dump);
+    uint32_t key;
+    int val;
+    if(s_places) {
+        kh_foreach(s_places, key, val, {
+            sum += h64_final(h64_mix(h64_mix(h64_mix(H64_SEED, 4), key), (uint32_t)val));
+            if(dump) {
+                printf("%s places %u %d\n", dump, key, val);
+            }
+        });
+    }
+    kh_foreach(s_aimed, key, val, {
+        sum += h64_final(h64_mix(h64_mix(h64_mix(H64_SEED, 5), key), (uint32_t)val));
+        if(dump) {
+            printf("%s aimed %u %d\n", dump, key, val);
+        }
+    });
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        if(!s_gathering[i])
+            continue;
+        const char *name;
+        kh_foreach(s_gathering[i], name, val, {
+            sum += h64_final(h64_mix(h64_mix(h64_mix(H64_SEED, 6 + i), kh_str_hash_func(name)), (uint32_t)val));
+            if(dump) {
+                printf("%s gathering %d %s %d\n", dump, i, name, val);
+            }
+        });
+    }
+    if(dump) {
+        printf("%s tick %u clears %llu places_tick %u stale %d nreach %u\n", dump, s_tick,
+            (unsigned long long)s_reach_clears, s_places_tick, s_counts_stale, (unsigned)kh_size(s_reach_memo));
+    }
+    uint64_t h = h64_mix(h64_mix(h64_mix(sum, s_tick), s_reach_clears), s_places_tick);
+    return h64_final(h64_mix(h, s_counts_stale));
 }
 
 bool G_Harvester_SaveState(struct SDL_RWops *stream)

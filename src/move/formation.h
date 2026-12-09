@@ -105,6 +105,10 @@ struct formation_submit_state{
 
 bool           Move_Formation_SubmitStateGather(uint32_t uid, struct formation_submit_state *out);
 void           Move_Formation_SetGatherActive(bool active);
+/* Finishes the cell field work under way: it reads the navigation snapshot it
+ * was given, whose shared view a publish of the map's changes would rewrite
+ */
+void           Move_Formation_FinishSnapshotReaders(void);
 
 /* Size one shell per group, from the innermost group outwards. 'counts' is
  * ordered from the outermost group to the innermost and must hold no zeroes.

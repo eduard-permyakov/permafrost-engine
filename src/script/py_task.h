@@ -46,6 +46,10 @@ void      S_Task_KillAll(void);
 void      S_Task_PyRegister(PyObject *module);
 PyObject *S_Task_GetAll(void);
 void      S_Task_Flush(void);
+/* The bytecode instructions the running script task's slice has run, or 0 outside one */
+uint64_t  S_Task_SliceWork(void);
+/* Ends the running script task's slice where it stands, as its yield_ would, once it has run 'bound' of them */
+bool      S_Task_GiveWay(uint64_t bound);
 
 /* From inside a view task's slice: gives the script thread up, to take a call
  * or to run on in the next world window */

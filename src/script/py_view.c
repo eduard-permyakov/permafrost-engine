@@ -147,6 +147,10 @@ static const char *s_allowed[] = {
     "pf.set_active_font",
     "pf.get_active_font",
     "pf.get_ticks",
+    "pf.slice_work",
+    "pf.give_way",
+    "pf.sim_bound",
+    "pf.is_frame_event",
     "pf.get_window_size",
     "pf.prev_frame_ms",
     "pf.Entity.uid.get",
@@ -434,6 +438,19 @@ static void note_module(PyObject *module, int depth)
     }
 }
 
+/* While the simulation ticks, a view slice reads the view of the tick its
+ * task's slices are counted against however far script code has written past
+ * it, so that it reads the same whether it runs alongside the main thread or
+ * in the join before the next tick; otherwise only a view nothing was written
+ * past since serves, but for the tasks that just show what they read
+ */
+static bool view_usable(const struct script_view *view)
+{
+    if(Sched_ScriptTasksTick())
+        return G_ScriptView_Tick(view) == Sched_ViewTick();
+    return G_ScriptView_Fresh();
+}
+
 static void view_unpin(void)
 {
     if(s_current)
@@ -496,10 +513,17 @@ bool S_View_RunSlice(void)
     s_current = G_ScriptView_Pin();
     if(!s_current)
         return false;
-    /* One that script code has written past since it was published is read
-     * only by the tasks that just show what they read
-     */
-    bool ret = Sched_RunViewSlice(G_ScriptView_Fresh());
+    bool ret = Sched_RunViewSlice(view_usable(s_current), false);
+    view_unpin();
+    return ret;
+}
+
+bool S_View_RunJoinSlice(void)
+{
+    s_current = G_ScriptView_Pin();
+    if(!s_current)
+        return false;
+    bool ret = (G_ScriptView_Tick(s_current) == Sched_ViewTick()) && Sched_RunViewSlice(true, true);
     view_unpin();
     return ret;
 }
@@ -523,7 +547,10 @@ bool S_View_Poll(int kind, void *fn, struct _object *self, struct _object *args,
     bool view = Sched_InViewSlice();
     if(s_poll_working || !s_init)
         return false;
-    if(view && !s_task_polls) {
+    /* While the simulation ticks, the answers polled once a frame are as of
+     * a tick the frames chose: only a task the frame woke may take them
+     */
+    if(view && (!s_task_polls || (Sched_ScriptTasksTick() && !Sched_InFrameWork()))) {
         /* Read with the world, after the wait */
         if(park(what) < 0) {
             *out = NULL;

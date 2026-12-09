@@ -268,6 +268,11 @@ void M_Update(const struct map *map)
     N_Update(map->nav_private);
 }
 
+bool M_UpdatePending(const struct map *map)
+{
+    return N_UpdatePending(map->nav_private);
+}
+
 void M_ModelMatrixForChunk(const struct map *map, struct chunkpos p, mat4x4_t *out)
 {
     int x_offset = -(p.c * TILES_PER_CHUNK_WIDTH  * X_COORDS_PER_TILE);

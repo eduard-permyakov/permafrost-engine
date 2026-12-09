@@ -7457,8 +7457,14 @@ void Move_TickPrepare(void)
     s_last_nav_tick_stats.flock_us =
         perf_ticks_to_us(SDL_GetPerformanceCounter() - phase_start);
 
-    /* Run the navigation updates synchronous to the movement tick */
+    /* Run the navigation updates synchronous to the movement tick. The field
+     * work still reading the last snapshot finishes first: a publish rewrites
+     * the view it reads, so it would see the map as of whenever it ran.
+     */
     phase_start = SDL_GetPerformanceCounter();
+    if(M_UpdatePending(s_map)) {
+        Move_Formation_FinishSnapshotReaders();
+    }
     M_Update(s_map);
     s_last_nav_tick_stats.map_update_us =
         perf_ticks_to_us(SDL_GetPerformanceCounter() - phase_start);
@@ -8699,17 +8705,19 @@ uint64_t Move_DetHash(const char *dump)
         sum += h64_final(h);
 
         if(dump) {
-            printf("%s %u state %d vel %a %a next %a %a %a prev %a %a %a rot %a %a %a %a "
+            printf("%s %u state %d speed %a %a %a vel %a %a next %a %a %a prev %a %a %a rot %a %a %a %a "
+                "prot %a %a "
                 "step %a blocking %d stop %a %a %a surround %u %d", dump, uid,
-                (int)ms->state, ms->velocity.x, ms->velocity.z,
+                (int)ms->state, ms->max_speed, ms->base_speed, ms->speed_bonus, ms->velocity.x, ms->velocity.z,
                 ms->next_pos.x, ms->next_pos.y, ms->next_pos.z,
                 ms->prev_pos.x, ms->prev_pos.y, ms->prev_pos.z,
                 ms->next_rot.x, ms->next_rot.y, ms->next_rot.z, ms->next_rot.w,
-                ms->step, (int)ms->blocking, ms->last_stop_pos.x, ms->last_stop_pos.z,
+                ms->prev_rot.y, ms->prev_rot.w, ms->step, (int)ms->blocking, ms->last_stop_pos.x, ms->last_stop_pos.z,
                 ms->last_stop_radius, ms->surround_target_uid, (int)ms->using_surround_field);
             if(aux) {
-                printf(" wait %d %d target_dir %a %a facing %a %a pin %u standing %u",
-                    (int)aux->wait_prev, aux->wait_ticks_left, aux->target_dir.y, aux->target_dir.w,
+                printf(" wait %d %d hist %d flee %d target_dir %a %a facing %a %a pin %u standing %u",
+                    (int)aux->wait_prev, aux->wait_ticks_left, (int)aux->vel_hist_idx, (int)aux->flee_prev,
+                    aux->target_dir.y, aux->target_dir.w,
                     aux->combat_facing.y, aux->combat_facing.w, aux->seek_pin_target,
                     (unsigned)aux->standing_ticks);
             }

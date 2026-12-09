@@ -51,6 +51,11 @@ PyGC_Head *_PyGC_generation0 = GEN_HEAD(0);
 
 static int enabled = 1; /* automatic collection enabled? */
 
+/* Permafrost Engine: when set, allocations do not collect; the embedder calls
+ * PyGC_CollectDue at points of its choosing instead
+ */
+static int deferred = 0;
+
 /* true if we are currently running the collector */
 static int collecting = 0;
 
@@ -1424,6 +1429,62 @@ initgc(void)
 #undef ADD_INT
 }
 
+void
+PyGC_SetDeferred(int on)
+{
+    deferred = on;
+}
+
+/* The collection an allocation would have made by now, if any is due */
+Py_ssize_t
+PyGC_CollectDue(void)
+{
+    Py_ssize_t n = 0;
+
+    if (generations[0].count > generations[0].threshold &&
+        enabled &&
+        generations[0].threshold &&
+        !collecting) {
+        PyObject *exc, *value, *tb;
+        collecting = 1;
+        PyErr_Fetch(&exc, &value, &tb);
+        n = collect_generations();
+        PyErr_Restore(exc, value, tb);
+        collecting = 0;
+    }
+    return n;
+}
+
+/* A collection at a point the embedder chose, however few were allocated
+ * since the last: the older generations come due by the collections alone
+ */
+Py_ssize_t
+PyGC_CollectScheduled(void)
+{
+    Py_ssize_t n = 0;
+    int generation = 0;
+    int i;
+
+    for (i = NUM_GENERATIONS-1; i > 0; i--) {
+        if (generations[i].count > generations[i].threshold) {
+            if (i == NUM_GENERATIONS - 1
+                && long_lived_pending < long_lived_total / 4)
+                continue;
+            generation = i;
+            break;
+        }
+    }
+    if (enabled && !collecting) {
+        PyObject *exc, *value, *tb;
+        collecting = 1;
+        PyErr_Fetch(&exc, &value, &tb);
+        n = collect(generation);
+        PyErr_Restore(exc, value, tb);
+        collecting = 0;
+    }
+    return n;
+}
+
 /* API to invoke gc.collect() from C */
 Py_ssize_t
 PyGC_Collect(void)
@@ -1504,6 +1565,7 @@ _PyObject_GC_Malloc(size_t basicsize)
     generations[0].count++; /* number of allocated GC objects */
     if (generations[0].count > generations[0].threshold &&
         enabled &&
+        !deferred &&
         generations[0].threshold &&
         !collecting &&
         !PyErr_Occurred()) {

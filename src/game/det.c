@@ -38,6 +38,10 @@
 #include "position.h"
 #include "combat.h"
 #include "storage_site.h"
+#include "automation.h"
+#include "duty.h"
+#include "harvester.h"
+#include "garrison.h"
 #include "../main.h"
 #include "../entity.h"
 #include "../settings.h"
@@ -256,6 +260,19 @@ bool G_Det_Init(void)
     });
     assert(status == SS_OKAY);
 
+    /* Every tick window's slices named, as in the dumped ticks, without the dump */
+    status = Settings_Create((struct setting){
+        .name = "pf.debug.det_window_log",
+        .val = (struct sval) {
+            .type = ST_TYPE_BOOL,
+            .as_bool = false
+        },
+        .prio = 0,
+        .validate = det_hash_validate,
+        .commit = NULL,
+    });
+    assert(status == SS_OKAY);
+
     bool ret = true;
     ret &= G_Det_RegisterModule("core", hash_core);
     ret &= G_Det_RegisterModule("pos", G_Pos_DetHash);
@@ -264,6 +281,14 @@ bool G_Det_Init(void)
     ret &= G_Det_RegisterModule("combat", G_Combat_DetHash);
     ret &= G_Det_RegisterModule("store", G_StorageSite_DetHash);
     ret &= G_Det_RegisterModule("rng", G_SimRandDetHash);
+    ret &= G_Det_RegisterModule("storecfg", G_StorageSite_DetHashSettings);
+    ret &= G_Det_RegisterModule("auto", G_Automation_DetHash);
+    ret &= G_Det_RegisterModule("automemo", G_Automation_DetHashMemos);
+    ret &= G_Det_RegisterModule("duty", G_Duty_DetHash);
+    ret &= G_Det_RegisterModule("harv", G_Harvester_DetHash);
+    ret &= G_Det_RegisterModule("harvmemo", G_Harvester_DetHashMemos);
+    ret &= G_Det_RegisterModule("garrison", G_Garrison_DetHash);
+    ret &= G_Det_RegisterModule("win", Sched_DetHashWindows);
     return ret;
 }
 
@@ -299,6 +324,21 @@ bool G_Det_RegisterModule(const char *name, det_module_t hash)
         return false;
     s_modules[s_nmodules++] = (struct det_module){name, hash};
     return true;
+}
+
+bool G_Det_On(void)
+{
+    return s_on;
+}
+
+bool G_Det_LogWindows(void)
+{
+    if(!s_on)
+        return false;
+    if(dumping())
+        return true;
+    struct sval setting;
+    return (Settings_Get("pf.debug.det_window_log", &setting) == SS_OKAY) && setting.as_bool;
 }
 
 void G_Det_NoteEvent(int type, uint32_t receiver)

@@ -4319,6 +4319,18 @@ static void n_update_components_range(int begin, int end, void *arg)
     }
 }
 
+bool N_UpdatePending(void *nav_private)
+{
+    struct nav_private *priv = nav_private;
+    if(kh_size(priv->road_dirty) > 0)
+        return true;
+    for(int layer = 0; layer < NAV_LAYER_MAX; layer++) {
+        if(kh_size(priv->dirty_chunks[layer]) > 0 || priv->edge_chunks_dirty[layer])
+            return true;
+    }
+    return false;
+}
+
 void N_Update(void *nav_private)
 {
     PERF_ENTER();

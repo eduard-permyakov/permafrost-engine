@@ -59,11 +59,13 @@
 #include "../lib/public/stalloc.h"
 #include "../lib/public/pf_string.h"
 #include "../lib/public/attr.h"
+#include "../lib/public/hash64.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <assert.h>
 #include <math.h>
+#include <stdio.h>
 
 #include "../perf/public/mem.h"
 
@@ -329,6 +331,9 @@ struct pending{
     enum request_status reason;
     bool                touched;
     int                 tier;
+    /* What it is keyed by, as the key holds the name's address */
+    uint32_t            site;
+    const char         *rname;
 };
 
 VEC_TYPE(request, struct job_request)
@@ -783,6 +788,11 @@ static bool districts_equal(const int *a, const int *b);
 static bool pool_may_reassign(uint32_t uid, const struct automation_state *astate);
 static void note_reassigned(uint32_t uid, const struct automation_state *astate);
 static void counts_update(void);
+static uint64_t det_str(uint64_t h, const char *str);
+static const char *det_name(const char *str);
+static uint64_t det_entities(uint64_t h, const vec_entity_t *ents, const char *what, const char *dump);
+static uint64_t det_lane(uint64_t h, const struct carry_lane *lane, const char *what, int i, const char *dump);
+static uint64_t det_fleet(uint64_t h, const struct cart_fleet *fleet, const char *what, int i, const char *dump);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -804,6 +814,8 @@ static khash_t(pending)*s_pending;
 static uint32_t        s_tick;
 static bool            s_tick_due;
 static bool            s_judging_due;
+/* The simulation tick that ran the last pass over the requests */
+static uint64_t        s_job_pass_sim_tick;
 
 /* What a search for a good's nodes about a point found: the points are the
  * hubs, so that hundreds of workers' searches are a dozen */
@@ -1519,7 +1531,9 @@ static struct pending *pending_get(uint32_t site, const char *rname, bool create
         .since_tick = s_tick,
         .posted_tick = s_tick,
         .reason = REQUEST_OK,
-        .touched = true
+        .touched = true,
+        .site = site,
+        .rname = rname
     };
     return &kh_value(s_pending, k);
 }
@@ -6258,7 +6272,7 @@ static uint64_t work_kind(uint32_t uid, const struct automation_state *astate, b
     size_t ngoods = G_Harvester_GetGatherable(uid, ARR_SIZE(goods), goods);
     uint64_t set = 0;
     for(int i = 0; i < ngoods; i++) {
-        set += mix_kind(0, (uint64_t)(uintptr_t)goods[i]);
+        set += mix_kind(0, kh_str_hash_func(goods[i]));
     }
     h = mix_kind(h, set);
     return h ? h : 1;
@@ -6476,6 +6490,7 @@ static void on_60hz_tick(void *user, void *event)
     }
     uint64_t t2 = SDL_GetPerformanceCounter(), t2b = t2, t3 = t2;
     if(s_tick % JOB_PASS_TICKS == 0) {
+        s_job_pass_sim_tick = G_SimTick();
         s_jobs_capped = false;
         PERF_PUSH("automation::assign_posts");
         assign_posts();
@@ -6491,6 +6506,11 @@ static void on_60hz_tick(void *user, void *event)
     assign_work();
     PERF_POP();
     log_tick_prof(t0, t0b, t1, t2, t2b, t3);
+}
+
+bool G_Automation_JobPassTick(uint64_t tick)
+{
+    return (s_job_pass_sim_tick == tick);
 }
 
 static void on_update_ui(void *user, void *event)
@@ -6715,6 +6735,7 @@ bool G_Automation_Init(void)
     vec_request_init(&s_judging.requests);
     s_judging.active = false;
     s_judging_due = false;
+    s_job_pass_sim_tick = UINT64_MAX;
     s_nlanes_next = 0;
 
     E_Global_Register(EVENT_20HZ_TICK, on_20hz_tick, NULL, G_RUNNING);
@@ -7877,6 +7898,338 @@ bool G_Automation_LoadPriorities(struct SDL_RWops *stream)
         }
     }
     return true;
+}
+
+static uint64_t det_str(uint64_t h, const char *str)
+{
+    return h64_mix(h, str ? kh_str_hash_func(str) : 0);
+}
+
+static const char *det_name(const char *str)
+{
+    return str ? str : "-";
+}
+
+static uint64_t det_entities(uint64_t h, const vec_entity_t *ents, const char *what, const char *dump)
+{
+    h = h64_mix(h, vec_size(ents));
+    for(int i = 0; i < vec_size(ents); i++) {
+        h = h64_mix(h, vec_AT(ents, i));
+        if(dump) {
+            printf("%s %s %d %u\n", dump, what, i, vec_AT(ents, i));
+        }
+    }
+    return h;
+}
+
+static uint64_t det_lane(uint64_t h, const struct carry_lane *lane, const char *what, int i, const char *dump)
+{
+    h = h64_mix(h, (uint32_t)lane->faction);
+    h = h64_mix(h, (uint32_t)lane->src_district);
+    h = h64_mix(h, (uint32_t)lane->dest_district);
+    h = det_str(h, lane->rname);
+    h = h64_mix(h, (uint32_t)lane->by_carts);
+    h = h64_mix_f(h, lane->last_eta_s);
+    h = h64_mix(h, (uint32_t)lane->by_workers);
+    h = h64_mix(h, (uint32_t)lane->uncovered);
+    if(dump) {
+        printf("%s %s %d f %d %d>%d %s carts %d eta %a workers %d uncovered %d\n", dump, what, i,
+            lane->faction, lane->src_district, lane->dest_district, det_name(lane->rname), lane->by_carts,
+            lane->last_eta_s, lane->by_workers, lane->uncovered);
+    }
+    return h;
+}
+
+static uint64_t det_fleet(uint64_t h, const struct cart_fleet *fleet, const char *what, int i, const char *dump)
+{
+    h = h64_mix(h, (uint32_t)fleet->ncarts);
+    for(int j = 0; j < fleet->ncarts; j++) {
+        const struct fleet_cart *cart = &fleet->carts[j];
+        h = h64_mix(h, cart->uid);
+        h = h64_mix_f(h, cart->speed);
+        h = h64_mix_f(h, cart->free_s);
+        h = h64_mix_vec2(h, cart->pos);
+        h = h64_mix(h, cart->waiting);
+        if(dump) {
+            printf("%s %s %d cart %d %u speed %a free %a pos %a %a waiting %d\n", dump, what, i, j,
+                cart->uid, cart->speed, cart->free_s, cart->pos.x, cart->pos.z, cart->waiting);
+        }
+    }
+    return h;
+}
+
+uint64_t G_Automation_DetHash(const char *dump)
+{
+    uint64_t sum = 0;
+    uint32_t uid;
+    struct automation_state *astate;
+
+    kh_foreach_val_ptr(s_entity_state_table, uid, astate, {
+        uint64_t h = h64_mix(H64_SEED, uid);
+        h = h64_mix(h, astate->state);
+        h = h64_mix(h, (uint32_t)astate->transient_ticks);
+        h = h64_mix(h, astate->automatic_transport);
+        h = h64_mix(h, astate->transport_target);
+        h = h64_mix(h, astate->automatic_work);
+        h = det_str(h, astate->pinned);
+        h = h64_mix(h, (uint32_t)astate->home_district);
+        h = det_str(h, astate->working);
+        h = h64_mix(h, astate->idle_walk);
+        h = h64_mix_vec2(h, astate->idle_dest);
+        h = h64_mix(h, astate->automatic_posts);
+        h = h64_mix(h, astate->mobilized);
+        h = h64_mix(h, astate->far_tick);
+        h = h64_mix(h, astate->pooled);
+        h = h64_mix(h, astate->pool);
+        h = h64_mix(h, astate->pool_duty);
+        h = h64_mix(h, astate->changed);
+        h = h64_mix(h, astate->crew_listed);
+        h = h64_mix(h, astate->cart_listed);
+        h = h64_mix(h, astate->held);
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s %u state %d trans %d at %d target %u aw %d pinned '%s' home %d working '%s' iw %d "
+                "dest %a %a ap %d mob %d far %u pooled %d pool %u pd %d ch %d crew %d cart %d held %d\n",
+                dump, uid, astate->state, astate->transient_ticks, astate->automatic_transport,
+                astate->transport_target, astate->automatic_work, det_name(astate->pinned), astate->home_district,
+                det_name(astate->working), astate->idle_walk, astate->idle_dest.x, astate->idle_dest.z,
+                astate->automatic_posts, astate->mobilized, astate->far_tick, astate->pooled, astate->pool,
+                astate->pool_duty, astate->changed, astate->crew_listed, astate->cart_listed, astate->held);
+        }
+    });
+
+    uint32_t key;
+    uint32_t count;
+    kh_foreach(s_transport_count, key, count, {
+        sum += h64_final(h64_mix(h64_mix(h64_mix(H64_SEED, 1), key), count));
+        if(dump) {
+            printf("%s transport_count %u %u\n", dump, key, count);
+        }
+    });
+    kh_foreach(s_reassigned, key, count, {
+        sum += h64_final(h64_mix(h64_mix(h64_mix(H64_SEED, 2), key), count));
+        if(dump) {
+            printf("%s reassigned %u %u\n", dump, key, count);
+        }
+    });
+    struct pool_census census;
+    kh_foreach(s_pools, key, census, {
+        uint64_t h = h64_mix(h64_mix(H64_SEED, 3), key);
+        h = h64_mix(h, (uint32_t)census.workers);
+        h = h64_mix(h, (uint32_t)census.carriers);
+        h = h64_mix(h, (uint32_t)census.builders);
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s pool %u workers %d carriers %d builders %d\n", dump, key, census.workers,
+                census.carriers, census.builders);
+        }
+    });
+    uint64_t key64;
+    struct pending pend;
+    kh_foreach(s_pending, key64, pend, {
+        uint64_t h = det_str(h64_mix(h64_mix(H64_SEED, 4), pend.site), pend.rname);
+        h = h64_mix(h, pend.since_tick);
+        h = h64_mix(h, pend.posted_tick);
+        h = h64_mix(h, pend.met_tick);
+        h = h64_mix(h, pend.reason);
+        h = h64_mix(h, pend.touched);
+        h = h64_mix(h, (uint32_t)pend.tier);
+        sum += h64_final(h);
+        if(dump) {
+            printf("%s pending %u %s since %u posted %u met %u reason %d touched %d tier %d\n", dump,
+                pend.site, det_name(pend.rname), pend.since_tick, pend.posted_tick, pend.met_tick, pend.reason,
+                pend.touched, pend.tier);
+        }
+    });
+    kh_foreach_key(s_no_work, key64, {
+        sum += h64_final(h64_mix(h64_mix(H64_SEED, 5), key64));
+        if(dump) {
+            printf("%s no_work %llx\n", dump, (unsigned long long)key64);
+        }
+    });
+
+    /* Ordered state: the lists in their order, the rest by index */
+    uint64_t h = h64_mix(H64_SEED, 6);
+    h = det_entities(h, &s_stopping, "stopping", dump);
+    h = det_entities(h, &s_changed, "changed", dump);
+    h = det_entities(h, &s_crew_listed, "crew_listed", dump);
+    h = det_entities(h, &s_cart_listed, "cart_listed", dump);
+    for(int i = 0; i < JOB_PASS_TICKS; i++) {
+        h = h64_mix(h, s_work_cursor[i]);
+    }
+    h = h64_mix(h, s_jobs_capped);
+    h = h64_mix(h, s_tick);
+    h = h64_mix(h, s_tick_due);
+    h = h64_mix(h, s_judging_due);
+    h = h64_mix(h, s_counts_stale);
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        h = h64_mix(h, (uint32_t)s_crew_size[i]);
+        h = h64_mix(h, s_far_tick[i]);
+        for(int j = 0; j < NUM_SCHED_OPTIONS; j++) {
+            h = h64_mix_f(h, s_options[i][j]);
+        }
+        h = det_fleet(h, &s_fleets[i], "fleet", i, dump);
+    }
+    for(int i = 0; i < vec_size(&s_priorities); i++) {
+        const struct good_priority *p = &vec_AT(&s_priorities, i);
+        h = h64_mix(h, (uint32_t)p->faction);
+        h = h64_mix(h, (uint32_t)p->district);
+        h = det_str(h, p->rname);
+        h = h64_mix_f(h, p->weight);
+        h = h64_mix(h, (uint32_t)p->stock_target);
+        h = h64_mix_f(h, p->gather_rate);
+        h = h64_mix_f(h, p->gathered);
+        h = h64_mix_f(h, p->gatherer_s);
+        h = h64_mix(h, (uint32_t)p->allowed);
+        h = h64_mix(h, p->allowed_tick);
+        h = h64_mix(h, p->stocked_since);
+        if(dump) {
+            printf("%s priority %d f %d d %d %s w %a target %d rate %a gathered %a gs %a allowed %d at %u "
+                "stocked %u\n", dump, i, p->faction, p->district, det_name(p->rname), p->weight, p->stock_target,
+                p->gather_rate, p->gathered, p->gatherer_s, p->allowed, p->allowed_tick, p->stocked_since);
+        }
+    }
+    for(int i = 0; i < vec_size(&s_kept_home); i++) {
+        h = h64_mix(h, (uint32_t)vec_AT(&s_kept_home, i));
+    }
+    for(int i = 0; i < vec_size(&s_carried_out); i++) {
+        h = h64_mix(h, (uint32_t)vec_AT(&s_carried_out, i) + 0x10000u);
+    }
+    for(size_t i = 0; i < s_nlanes; i++) {
+        h = det_lane(h, &s_lanes[i], "lane", (int)i, dump);
+    }
+    for(size_t i = 0; i < s_nlanes_next; i++) {
+        h = det_lane(h, &s_lanes_next[i], "lane_next", (int)i, dump);
+    }
+    h = h64_mix(h, s_judging.active);
+    h = h64_mix(h, s_judging.next);
+    h = h64_mix(h, (uint32_t)s_judging.slices_left);
+    h = h64_mix(h, vec_size(&s_judging.requests));
+    for(int i = 0; i < vec_size(&s_judging.requests); i++) {
+        const struct job_request *req = &vec_AT(&s_judging.requests, i);
+        h = h64_mix(h, req->site);
+        h = det_str(h, req->rname);
+        h = h64_mix(h, (uint32_t)req->shortfall);
+        h = h64_mix(h, (uint32_t)req->tier);
+        h = h64_mix_f(h, req->key);
+    }
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        h = det_fleet(h, &s_judging.fleets[i], "judging_fleet", i, dump);
+    }
+    for(size_t i = 0; i < s_nsite_waits; i++) {
+        h = h64_mix(h, (uint32_t)s_site_waits[i].district);
+        h = det_str(h, s_site_waits[i].rname);
+        h = h64_mix(h, (uint32_t)s_site_waits[i].amount);
+    }
+    if(dump) {
+        printf("%s globals tick %u due %d jdue %d capped %d stale %d cursors", dump, s_tick, s_tick_due,
+            s_judging_due, s_jobs_capped, s_counts_stale);
+        for(int i = 0; i < JOB_PASS_TICKS; i++) {
+            printf(" %u", s_work_cursor[i]);
+        }
+        printf(" judging %d next %zu left %d nreq %d nlanes %zu %zu waits %zu\n", s_judging.active,
+            s_judging.next, s_judging.slices_left, (int)vec_size(&s_judging.requests), s_nlanes,
+            s_nlanes_next, s_nsite_waits);
+        for(int i = 0; i < MAX_FACTIONS; i++) {
+            printf("%s options %d", dump, i);
+            for(int j = 0; j < NUM_SCHED_OPTIONS; j++) {
+                printf(" %a", s_options[i][j]);
+            }
+            printf(" crew %d far %u\n", s_crew_size[i], s_far_tick[i]);
+        }
+    }
+    sum += h64_final(h);
+    return h64_final(h64_mix(sum, kh_size(s_entity_state_table)));
+}
+
+uint64_t G_Automation_DetHashMemos(const char *dump)
+{
+    uint64_t h = H64_SEED;
+    for(int i = 0; i < NODE_MEMO_SLOTS; i++) {
+        const struct node_memo *m = &s_node_memo[i];
+        h = h64_mix(h, m->used);
+        if(!m->used)
+            continue;
+        h = det_str(h, m->rname);
+        h = h64_mix_vec2(h, m->origin);
+        h = h64_mix_f(h, m->radius);
+        h = h64_mix(h, m->tick);
+        h = h64_mix(h, m->changes);
+        h = h64_mix(h, m->checked);
+        h = h64_mix(h, m->asked);
+        h = h64_mix(h, m->nnodes);
+        for(uint32_t j = 0; j < m->nnodes; j++) {
+            h = h64_mix(h, m->nodes[j]);
+        }
+        if(dump) {
+            printf("%s node %d %s at %a %a r %a tick %u changes %u checked %u asked %u n %u\n", dump, i,
+                det_name(m->rname), m->origin.x, m->origin.z, m->radius, m->tick, m->changes, m->checked, m->asked,
+                m->nnodes);
+        }
+    }
+    for(size_t i = 0; i < s_nlistings; i++) {
+        const struct good_listing *l = &s_listings[i];
+        h = det_str(h, l->rname);
+        h = h64_mix(h, l->changes);
+        h = h64_mix(h, l->listed);
+        h = h64_mix(h, l->nnodes);
+        for(size_t j = 0; j < l->nnodes; j++) {
+            h = h64_mix(h, l->nodes[j]);
+            h = h64_mix_vec2(h, l->pos[j]);
+            h = h64_mix(h, l->moves[j]);
+        }
+        if(dump) {
+            printf("%s listing %zu %s changes %u listed %d n %zu\n", dump, i, det_name(l->rname), l->changes,
+                l->listed, l->nnodes);
+        }
+    }
+    for(int i = 0; i < DRAW_MEMO_SLOTS; i++) {
+        const struct draw_memo *m = &s_draw_memo[i];
+        h = h64_mix(h, m->used);
+        if(!m->used)
+            continue;
+        h = det_str(h, m->rname);
+        h = h64_mix(h, (uint32_t)m->faction);
+        h = h64_mix(h, m->tick);
+        h = h64_mix(h, (uint32_t)m->gatherers);
+        if(dump) {
+            printf("%s draw %d %s f %d tick %u gatherers %d\n", dump, i, det_name(m->rname), m->faction, m->tick,
+                m->gatherers);
+        }
+    }
+    for(int i = 0; i < NEAR_MEMO_SLOTS; i++) {
+        const struct near_memo *m = &s_near_memo[i];
+        h = h64_mix(h, m->used);
+        if(!m->used)
+            continue;
+        h = h64_mix(h, m->site);
+        h = det_str(h, m->rname);
+        h = h64_mix(h, m->tick);
+        h = h64_mix(h, m->near);
+        if(dump) {
+            printf("%s near %d %u %s tick %u near %d\n", dump, i, m->site, det_name(m->rname), m->tick, m->near);
+        }
+    }
+    h = h64_mix(h, s_reach_tick);
+    h = h64_mix(h, s_reach_pos_gen);
+    h = h64_mix(h, s_reach_clears);
+    uint64_t sum = 0;
+    if(s_reach_reads) {
+        uint64_t key;
+        bool open;
+        kh_foreach(s_reach_reads, key, open, {
+            sum += h64_final(h64_mix(h64_mix(H64_SEED, key), open));
+            if(dump) {
+                printf("%s reach %llx %d\n", dump, (unsigned long long)key, open);
+            }
+        });
+    }
+    if(dump) {
+        printf("%s reach_tick %u pos_gen %llu clears %llu nreads %u\n", dump, s_reach_tick,
+            (unsigned long long)s_reach_pos_gen, (unsigned long long)s_reach_clears,
+            s_reach_reads ? (unsigned)kh_size(s_reach_reads) : 0);
+    }
+    return h64_final(h64_mix(h, sum));
 }
 
 bool G_Automation_SaveState(struct SDL_RWops *stream)

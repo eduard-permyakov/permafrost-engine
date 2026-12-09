@@ -48,6 +48,7 @@
 #include "../asset/public/asset_load.h"
 #include "../lib/public/attr.h"
 #include "../lib/public/pf_string.h"
+#include "../lib/public/vec.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
 
@@ -75,11 +76,24 @@
 
 KHASH_MAP_INIT_INT(ctx, struct anim_ctx)
 
+/* An entity whose clip came to its end in the tick */
+struct ended{
+    uint32_t uid;
+    bool     once;
+};
+
+VEC_TYPE(ended, struct ended)
+VEC_IMPL(static inline, ended, struct ended)
+
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
 /*****************************************************************************/
 
 static khash_t(ctx) *s_anim_ctx;
+/* The tick's ended clips, told of in the order of their entities' UIDs and
+ * not of the table's buckets
+ */
+static vec_ended_t   s_ended;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -93,6 +107,13 @@ static uint64_t a_phase(const struct anim_ctx *ctx, uint64_t tick)
     if(tick <= ctx->start_tick)
         return 0;
     return (tick - ctx->start_tick) * ctx->key_fps / SIM_TICK_HZ;
+}
+
+static int compare_ended(const void *a, const void *b)
+{
+    uint32_t ua = ((const struct ended*)a)->uid;
+    uint32_t ub = ((const struct ended*)b)->uid;
+    return (ua > ub) - (ua < ub);
 }
 
 /* The first tick at which the context steps past 'phase' frames */
@@ -238,6 +259,7 @@ void A_Tick(void)
     PERF_ENTER();
 
     uint64_t tick = G_SimTick();
+    vec_ended_reset(&s_ended);
 
     /* Direct bucket iteration: the kh_foreach value copy plus the second
      * lookup for a writable pointer doubled the per-entity cost.
@@ -269,13 +291,10 @@ void A_Tick(void)
         if(ended && ctx->mode == ANIM_MODE_ONCE_HOLD && prev >= nframes - 1)
             ended = false;
         if(ended) {
-            if(E_Entity_HasHandler(EVENT_ANIM_CYCLE_FINISHED, uid)) {
-                E_Entity_Notify(EVENT_ANIM_CYCLE_FINISHED, uid, NULL, ES_ENGINE);
-            }
-            if((ctx->mode == ANIM_MODE_ONCE || ctx->mode == ANIM_MODE_ONCE_HOLD)
-            && E_Entity_HasHandler(EVENT_ANIM_FINISHED, uid)) {
-                E_Entity_Notify(EVENT_ANIM_FINISHED, uid, NULL, ES_ENGINE);
-            }
+            vec_ended_push(&s_ended, (struct ended){
+                .uid = uid,
+                .once = (ctx->mode == ANIM_MODE_ONCE || ctx->mode == ANIM_MODE_ONCE_HOLD)
+            });
         }
 
         /* A clip played once goes back to idle as it would wrap */
@@ -284,6 +303,17 @@ void A_Tick(void)
         }
         if(ctx->mode == ANIM_MODE_ONCE_HOLD && phase >= nframes - 1) {
             ctx->next_tick = UINT64_MAX;
+        }
+    }
+
+    qsort(s_ended.array, vec_size(&s_ended), sizeof(struct ended), compare_ended);
+    for(int i = 0; i < vec_size(&s_ended); i++) {
+        const struct ended *curr = &vec_AT(&s_ended, i);
+        if(E_Entity_HasHandler(EVENT_ANIM_CYCLE_FINISHED, curr->uid)) {
+            E_Entity_Notify(EVENT_ANIM_CYCLE_FINISHED, curr->uid, NULL, ES_ENGINE);
+        }
+        if(curr->once && E_Entity_HasHandler(EVENT_ANIM_FINISHED, curr->uid)) {
+            E_Entity_Notify(EVENT_ANIM_FINISHED, curr->uid, NULL, ES_ENGINE);
         }
     }
     PERF_RETURN_VOID();
@@ -633,6 +663,7 @@ bool A_Init(void)
     s_anim_ctx = kh_init(ctx);
     if(!s_anim_ctx)
         goto fail_ctx;
+    vec_ended_init(&s_ended);
 
     if(!A_Texture_Init())
         goto fail_texture;
@@ -640,6 +671,7 @@ bool A_Init(void)
     return true;
 
 fail_texture:
+    vec_ended_destroy(&s_ended);
     kh_destroy(ctx, s_anim_ctx);
 fail_ctx:
     return false;
@@ -648,6 +680,7 @@ fail_ctx:
 void A_Shutdown(void)
 {
     A_Texture_Shutdown();
+    vec_ended_destroy(&s_ended);
     kh_destroy(ctx, s_anim_ctx);
 }
 
