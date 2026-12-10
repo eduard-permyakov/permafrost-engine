@@ -410,6 +410,9 @@ static struct file *fb_list_through_hook(struct file *files, size_t *inout_size)
     for(size_t i = 0; files && i < *inout_size; i++) {
         if(strchr(files[i].name, '\n'))
             continue;
+        /* Hidden files are not for picking */
+        if(!files[i].is_dir && files[i].name[0] == '.')
+            continue;
         end += sprintf(end, "%c%s\n", files[i].is_dir ? 'd' : 'f', files[i].name);
     }
 
