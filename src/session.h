@@ -61,6 +61,14 @@ void     Session_RequestPush(const char *script, int argc, char **argv);
 void     Session_RequestPop(int argc, char **argv);
 void     Session_RequestPopToRoot(int argc, char **argv);
 void     Session_RequestExec(const char *script, int argc, char **argv);
+/* Puts the running session and its stack aside and starts the one a replay
+ * is viewed in: 'path' is its script, or with 'from_save' a saved session.
+ * Session_RequestReturn brings back what was put aside.
+ */
+void     Session_RequestView(bool from_save, const char *path, int argc, char **argv);
+void     Session_RequestReturn(void);
+/* Whether the request being served, or the last one served, is a save */
+bool     Session_Saving(void);
 int      Session_StackDepth(void);
 uint64_t Session_ChangeTick(void);
 

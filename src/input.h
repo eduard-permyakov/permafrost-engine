@@ -55,6 +55,7 @@ enum input_ext{
     INPUT_EXT_DIR_LIST,
     INPUT_EXT_FB_LIST,
     INPUT_EXT_FB_PLACES,
+    INPUT_EXT_REPLAY_SAVE,
 };
 
 bool        Input_Init(SDL_Window *window, const char *script);
@@ -67,8 +68,17 @@ void        Input_ApplyRecordedSettings(void);
  */
 void        Input_SegmentBegin(void);
 void        Input_SegmentEnd(bool quit);
-/* From the session's task: what the next segment starts from */
-void        Input_NoteSessionLoaded(const char *path);
+/* From the session's task: how the session the next segment covers came to
+ * be. A script run fresh, a save loaded, the same session going on (after a
+ * save, or a change that failed), or anything else.
+ */
+enum input_start{
+    INPUT_START_SCRIPT = 1,
+    INPUT_START_SAVE,
+    INPUT_START_SAME,
+    INPUT_START_OTHER,
+};
+void        Input_NoteSessionStart(enum input_start kind, const char *path, int argc, char **argv);
 /* Where a session is loaded from and saved to: a replay loads the copies the
  * recording kept, and saves beside its journal
  */
@@ -104,5 +114,48 @@ uint32_t    Input_UIRandMax(void);
  * The returned string lives until the next call.
  */
 const char *Input_External(enum input_ext kind, const char *live);
+
+/* A replay is kept of every session started from a script or a save, when
+ * pf.game.replay_recording is set: one file that a viewer can play on its own
+ */
+bool        Input_Recording(void);
+/* Copies the replay kept so far, up to the last frame, to 'path' */
+bool        Input_SaveReplay(const char *path, char *err, size_t errlen);
+
+struct input_replay_info{
+    char     engine[64];
+    char     script[512];
+    bool     from_save;
+    uint64_t frames;
+    uint64_t ticks;
+    uint32_t duration_ms;
+    int      width, height;
+};
+/* Reads a replay through without playing it. False with 'err' when it cannot
+ * be played here; what may make it play differently is listed in 'warn', a
+ * line each.
+ */
+bool        Input_ReplayCheck(const char *path, struct input_replay_info *out, char *err, size_t errlen,
+                              char *warn, size_t warnlen);
+/* Asks for the session the replay starts with and plays it there for viewing:
+ * the window's input reaches the viewer's controls alone. The session it was
+ * asked from comes back when the viewing ends, or when it cannot start.
+ */
+bool        Input_ReplayStart(const char *path, char *err, size_t errlen);
+void        Input_ViewStartFailed(void);
+bool        Input_Viewing(void);
+/* False for a change of session the viewed scripts ask for, other than a
+ * save: the viewing ends there with the world left standing
+ */
+bool        Input_ViewAllowsRequest(bool save);
+/* The frame takes nothing from the journal: only the picture is made again */
+bool        Input_ViewStill(void);
+/* The frame is run and not drawn, to catch up with the pace asked */
+bool        Input_ViewSkipsRender(void);
+/* The viewed session's own windows are left out of the picture */
+bool        Input_ViewHidesUI(void);
+/* The window was asked to close while viewing */
+bool        Input_ViewQuit(void);
+void        Input_ViewEnd(const char *why);
 
 #endif

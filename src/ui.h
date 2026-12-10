@@ -38,6 +38,7 @@
 
 #include "lib/public/pf_math.h"
 #include <stdbool.h>
+#include <stdint.h>
 #include <SDL.h>
 
 struct nk_context;
@@ -129,6 +130,41 @@ bool               UI_AnchorBegin(const struct ui_anchor *anchor, vec2_t vres);
 void               UI_AnchorEnd(void);
 bool               UI_AnchorOpen(void);
 void               UI_ClearState(void);
+
+/* The controls of a viewed replay: drawn by the engine in a context of
+ * their own, which the window's input reaches while the viewed session is
+ * run by its recording
+ */
+struct ui_view_state{
+    bool        paused;
+    bool        ended;
+    bool        free_cam;
+    bool        reveal;
+    bool        diverged;
+    int         speed;
+    uint64_t    tick, total_ticks;
+    uint32_t    ms, total_ms;
+    uint64_t    diverged_tick;
+    const char *why;
+    /* The recorded pointer, as fractions of the screen */
+    bool        cursor;
+    float       cursor_x, cursor_y;
+};
+
+struct ui_view_actions{
+    bool toggle_pause;
+    bool toggle_view;
+    bool toggle_fog;
+    bool exit;
+    /* The pace picked, or -1 */
+    int  speed;
+    bool hovered;
+};
+
+void               UI_ViewInputBegin(void);
+void               UI_ViewHandleEvent(SDL_Event *evt);
+void               UI_ViewInputEnd(void);
+void               UI_ViewControls(const struct ui_view_state *state, struct ui_view_actions *out);
 
 const char        *UI_GetActiveFont(void);
 bool               UI_SetActiveFont(const char *name);

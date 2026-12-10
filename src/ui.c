@@ -70,6 +70,10 @@
 #define MAX_VERTEX_MEMORY   (2 * 1024* 1024)
 #define MAX_ELEMENT_MEMORY      (512 * 1024)
 #define ARR_SIZE(a)             (sizeof(a)/sizeof(a[0]))
+#define VIEW_VRES_WIDTH         (1920)
+#define VIEW_BAR_WIDTH          (800)
+#define VIEW_BAR_HEIGHT         (76)
+#define VIEW_ROW_HEIGHT         (36)
 /* How far past the screen's edges labels are still drawn, for those moved on
  * to it with their anchors
  */
@@ -171,8 +175,11 @@ static struct nk_allocator s_nk_alloc = {
  * another, so that the scripts' can be drawn off the main thread. The scripts'
  * windows are always above the engine's.
  */
+static SDL_Window                  *s_window;
 static struct nk_context            s_ctx;
 static struct nk_context            s_script_ctx;
+/* The controls of a viewed replay, fed by the window's own input */
+static struct nk_context            s_view_ctx;
 static struct nk_font_atlas         s_atlas;
 static struct nk_draw_null_texture  s_null;
 static vec_td_t                     s_curr_frame_labels;
@@ -627,6 +634,20 @@ static struct nk_vec2i ui_get_drawable_size(void)
     return (struct nk_vec2i){w, h};
 }
 
+static struct nk_vec2i ui_view_drawable_size(void)
+{
+    int w = 0, h = 0;
+    SDL_GL_GetDrawableSize(s_window, &w, &h);
+    return (struct nk_vec2i){w, h};
+}
+
+static struct nk_vec2i ui_view_screen_size(void)
+{
+    SDL_DisplayMode dm = {0};
+    SDL_GetDesktopDisplayMode(0, &dm);
+    return (struct nk_vec2i){dm.w, dm.h};
+}
+
 static struct nk_vec2i ui_get_screen_size(void)
 {
     SDL_DisplayMode dm;
@@ -1063,10 +1084,13 @@ static void ui_render(void *user, void *event)
     void *engine = ui_convert(&s_ctx);
     /* Nothing draws the scripts' windows while a session loads */
     void *script = (mode == UI_RENDER_MODE_NORMAL) ? script_frame_push() : NULL;
+    void *view = Input_Viewing() ? ui_convert(&s_view_ctx) : NULL;
+    if(Input_ViewHidesUI())
+        engine = script = NULL;
 
     switch(mode) {
     case UI_RENDER_MODE_NORMAL: {
-        void *lists[] = {engine, script};
+        void *lists[] = {engine, script, view};
         for(int i = 0; i < ARR_SIZE(lists); i++) {
             if(!lists[i])
                 continue;
@@ -1096,12 +1120,29 @@ static void ui_render(void *user, void *event)
     }
 }
 
+static void ui_view_time(uint32_t ms, char *out, size_t maxout)
+{
+    uint32_t secs = ms / 1000;
+    pf_snprintf(out, maxout, "%u:%02u", secs / 60, secs % 60);
+}
+
+static bool ui_view_button(struct nk_context *ctx, const char *label, bool chosen)
+{
+    if(chosen)
+        nk_style_push_style_item(ctx, &ctx->style.button.normal, nk_style_item_color(nk_rgb(120, 86, 40)));
+    bool ret = nk_button_label(ctx, label);
+    if(chosen)
+        nk_style_pop_style_item(ctx);
+    return ret;
+}
+
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
 bool UI_Init(const char *basedir, SDL_Window *win)
 {
+    s_window = win;
     s_fontmap = kh_init(font);
     if(!s_fontmap)
         return false;
@@ -1145,10 +1186,16 @@ bool UI_Init(const char *basedir, SDL_Window *win)
         ctxs[i]->screen.get_screen_size = ui_get_screen_size;
     }
 
+    nk_init(&s_view_ctx, &s_nk_alloc, 0);
+    s_view_ctx.clip.userdata = nk_handle_ptr(0);
+    s_view_ctx.screen.get_drawable_size = ui_view_drawable_size;
+    s_view_ctx.screen.get_screen_size = ui_view_screen_size;
+
     R_PushCmd((struct rcmd) { R_GL_UI_Init, 0 });
 
     ui_init_font_stash(&s_ctx);
     nk_style_set_font(&s_script_ctx, s_ctx.style.font);
+    nk_style_set_font(&s_view_ctx, s_ctx.style.font);
 
     vec_td_init(&s_curr_frame_labels);
     E_Global_Register(EVENT_UPDATE_UI, on_update_ui, NULL, G_RUNNING | G_PAUSED_UI_RUNNING);
@@ -1169,6 +1216,8 @@ void UI_Shutdown(void)
     memset(&s_ctx, 0, sizeof(s_ctx));
     nk_free(&s_script_ctx);
     memset(&s_script_ctx, 0, sizeof(s_script_ctx));
+    nk_free(&s_view_ctx);
+    memset(&s_view_ctx, 0, sizeof(s_view_ctx));
     for(int i = 0; i < ARR_SIZE(s_script_frames); i++) {
         struct script_frame *sf = &s_script_frames[i];
         if(sf->filled) {
@@ -1224,6 +1273,112 @@ void UI_InputEnd(void)
             s_active_font = sf->font;
     }
     SDL_UnlockMutex(s_script_lock);
+}
+
+void UI_ViewInputBegin(void)
+{
+    nk_input_begin(&s_view_ctx);
+}
+
+void UI_ViewHandleEvent(SDL_Event *evt)
+{
+    ui_handle_event(&s_view_ctx, evt, false);
+}
+
+void UI_ViewInputEnd(void)
+{
+    nk_input_end(&s_view_ctx);
+}
+
+void UI_ViewControls(const struct ui_view_state *state, struct ui_view_actions *out)
+{
+    struct nk_context *ctx = &s_view_ctx;
+    memset(out, 0, sizeof(*out));
+    out->speed = -1;
+
+    struct nk_vec2i drawable = ui_view_drawable_size();
+    if(drawable.x <= 0 || drawable.y <= 0)
+        return;
+    const struct nk_vec2i vres = {VIEW_VRES_WIDTH, VIEW_VRES_WIDTH * drawable.y / drawable.x};
+    /* The font is the last one the scripts chose */
+    nk_style_set_font(ctx, s_ctx.style.font);
+
+    struct nk_style *s = &ctx->style;
+    if(state->cursor) {
+        nk_style_push_color(ctx, &s->window.background, nk_rgba(0,0,0,0));
+        nk_style_push_style_item(ctx, &s->window.fixed_background, nk_style_item_color(nk_rgba(0,0,0,0)));
+        if(nk_begin_with_vres(ctx, "__view_cursor__", nk_rect(0, 0, vres.x, vres.y),
+            NK_WINDOW_NO_INPUT | NK_WINDOW_BACKGROUND | NK_WINDOW_NO_SCROLLBAR, vres)) {
+
+            struct nk_command_buffer *canvas = nk_window_get_canvas(ctx);
+            float x = state->cursor_x * vres.x, y = state->cursor_y * vres.y;
+            nk_fill_triangle(canvas, x, y, x, y + 17, x + 12, y + 12, nk_rgba(0, 0, 0, 200));
+            nk_fill_triangle(canvas, x + 2, y + 4, x + 2, y + 13, x + 8, y + 10, nk_rgba(255, 210, 120, 255));
+        }
+        nk_end(ctx);
+        nk_style_pop_style_item(ctx);
+        nk_style_pop_color(ctx);
+    }
+
+    bool notice = state->ended || state->diverged;
+    float height = VIEW_BAR_HEIGHT + (state->ended ? VIEW_ROW_HEIGHT : 0) + (state->diverged ? VIEW_ROW_HEIGHT : 0);
+    struct nk_rect bounds = nk_rect((vres.x - VIEW_BAR_WIDTH) / 2.0f, vres.y - height - 12, VIEW_BAR_WIDTH, height);
+    (void)notice;
+
+    nk_style_push_style_item(ctx, &s->window.fixed_background, nk_style_item_color(nk_rgba(24, 20, 16, 215)));
+    if(nk_begin_with_vres(ctx, "__view_controls__", bounds, NK_WINDOW_NO_SCROLLBAR | NK_WINDOW_BORDER, vres)) {
+
+        char text[160];
+        if(state->ended) {
+            nk_layout_row_dynamic(ctx, VIEW_ROW_HEIGHT - 6, 1);
+            nk_label_colored(ctx, state->why && state->why[0] ? state->why : "The replay ends here.",
+                NK_TEXT_CENTERED, nk_rgb(255, 210, 120));
+        }
+        if(state->diverged) {
+            pf_snprintf(text, sizeof(text), "The replay left the recording at tick %llu: what follows may differ.",
+                (unsigned long long)state->diverged_tick);
+            nk_layout_row_dynamic(ctx, VIEW_ROW_HEIGHT - 6, 1);
+            nk_label_colored(ctx, text, NK_TEXT_CENTERED, nk_rgb(255, 120, 100));
+        }
+
+        static const char *speeds[] = {"1x", "2x", "4x", "Max"};
+        nk_layout_row_begin(ctx, NK_STATIC, VIEW_ROW_HEIGHT - 6, 8);
+        nk_layout_row_push(ctx, 84);
+        if(nk_button_label(ctx, state->ended ? "Ended" : state->paused ? "Play" : "Pause"))
+            out->toggle_pause = true;
+        for(int i = 0; i < ARR_SIZE(speeds); i++) {
+            nk_layout_row_push(ctx, 50);
+            if(ui_view_button(ctx, speeds[i], state->speed == i))
+                out->speed = i;
+        }
+        nk_layout_row_push(ctx, 168);
+        if(nk_button_label(ctx, state->free_cam ? "Free camera" : "Player's view"))
+            out->toggle_view = true;
+        nk_layout_row_push(ctx, 140);
+        if(nk_button_label(ctx, state->reveal ? "Fog of war: off" : "Fog of war: on"))
+            out->toggle_fog = true;
+        nk_layout_row_push(ctx, 84);
+        if(nk_button_label(ctx, "Exit"))
+            out->exit = true;
+        nk_layout_row_end(ctx);
+
+        char now[32], total[32];
+        ui_view_time(state->ms, now, sizeof(now));
+        ui_view_time(state->total_ms, total, sizeof(total));
+        pf_snprintf(text, sizeof(text), "%s / %s   tick %llu of %llu", now, total,
+            (unsigned long long)state->tick, (unsigned long long)state->total_ticks);
+        nk_layout_row_begin(ctx, NK_STATIC, VIEW_ROW_HEIGHT - 12, 2);
+        nk_layout_row_push(ctx, 470);
+        nk_size cur = state->tick, max = state->total_ticks ? state->total_ticks : 1;
+        nk_progress(ctx, &cur, max, NK_FIXED);
+        nk_layout_row_push(ctx, 290);
+        nk_label(ctx, text, NK_TEXT_RIGHT);
+        nk_layout_row_end(ctx);
+    }
+    nk_end(ctx);
+    nk_style_pop_style_item(ctx);
+
+    out->hovered = nk_window_is_any_hovered(ctx);
 }
 
 void UI_ScriptFrameAsk(void)
@@ -1503,6 +1658,17 @@ void UI_ClearState(void)
 {
     UI_SetActiveFont("__default__");
     UI_SetScriptFont("__default__");
+
+    /* A session starts with none of the last one's windows in the scripts'
+     * context, nor its pointer: what a window keeps between frames (which
+     * one is active, what is hovered) is the same however the session
+     * was come to. A second clear frees the windows the first one aged.
+     */
+    nk_clear(&s_script_ctx);
+    nk_clear(&s_script_ctx);
+    memset(&s_script_ctx.input, 0, sizeof(s_script_ctx.input));
+    s_script_ctx.input.mouse.pos = nk_vec2(-10000.0f, -10000.0f);
+    s_script_ctx.input.mouse.prev = s_script_ctx.input.mouse.pos;
 }
 
 bool UI_ImageSize(const char *texpath, int *out_w, int *out_h)

@@ -152,6 +152,16 @@ void            G_ClearRenderWork(void);
 
 void            G_Update(void);
 void            G_Render(void);
+/* The picture of the world as it stands, for a frame in which nothing of it runs */
+void            G_RenderStill(void);
+/* How a viewed replay is drawn, which nothing the simulation or the scripts
+ * read follows: through a camera of its own that G_View_MoveCamera pans (by
+ * seconds of travel) and zooms (by notches), and with the fog of war lifted
+ */
+void            G_View_SetFreeCamera(bool on);
+void            G_View_SetReveal(bool on);
+void            G_View_MoveCamera(float right, float front, int zoom);
+void            G_View_Reset(void);
 void            G_SwapBuffers(void);
 
 bool            G_GetMinimapPos(float *out_x, float *out_y);

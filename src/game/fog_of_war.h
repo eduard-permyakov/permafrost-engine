@@ -76,6 +76,8 @@ bool G_Fog_SaveState(struct SDL_RWops *stream);
 bool G_Fog_LoadState(struct SDL_RWops *stream);
 
 bool G_Fog_Enabled(void);
+/* The fog is left out of the picture alone: every question about it answers as before */
+void G_Fog_SetPictureReveal(bool on);
 
 /* Zero every faction's vision refcounts, demote VISIBLE tiles to IN_FOG and
  * drop the pending updates; the caller re-adds vision for the live entities.

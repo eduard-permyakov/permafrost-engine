@@ -262,6 +262,7 @@ static int                    s_front_frame_idx = 0;
 /* How many times a queue was taken to be served */
 static uint64_t               s_queue_takes = 0;
 static bool                   s_views_held_across_frames;
+static bool                   s_engine_only;
 static bool                   s_script_events_sync;
 /* What the script side has ever listened to, by event: sticky bits, so that
  * the dispatching thread decides what to send it without reading its tables */
@@ -778,6 +779,12 @@ static void e_handle_event(struct event event, bool immediate)
     if((G_GetSimState() != G_RUNNING) && e_is_timer_event(event.type))
         return;
 
+    /* A frame that only draws: nothing is noted and no task or script hears of it */
+    if(s_engine_only) {
+        e_run_handlers(s_event_handler_table, event, immediate, NULL);
+        return;
+    }
+
     G_Det_NoteEvent(event.type, event.receiver_id);
     /* The engine's tasks that wait on a tick run as part of it */
     Sched_HandleEvent(event.type, event.arg, event.source, immediate || e_is_timer_event(event.type));
@@ -1109,6 +1116,12 @@ void E_SetViewsHeldAcrossFrames(bool on)
 {
     ASSERT_IN_MAIN_THREAD();
     s_views_held_across_frames = on;
+}
+
+void E_SetEngineOnly(bool on)
+{
+    ASSERT_IN_MAIN_THREAD();
+    s_engine_only = on;
 }
 
 void E_SetScriptEventsSync(bool on)

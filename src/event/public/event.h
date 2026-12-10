@@ -185,6 +185,8 @@ void        E_ServiceQueue(int nticks);
  */
 void        E_SetViewsHeldAcrossFrames(bool on);
 void        E_SetScriptEventsSync(bool on);
+/* While set, an event raised runs the engine's own handlers and nothing else */
+void        E_SetEngineOnly(bool on);
 /* Where the last E_ServiceQueue spent its time, in microseconds, by kind of
  * event (enum e_time_bucket order).
  */

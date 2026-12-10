@@ -430,7 +430,7 @@ void G_Det_NoteEvent(int type, uint32_t receiver)
 
     if(dumping()) {
         const char *name = E_EngineEventString(type);
-        printf("[det-ev] %llu %llu %s %u\n", (unsigned long long)G_SimTick(),
-            (unsigned long long)s_nevents, name ? name : "SCRIPT", receiver);
+        printf("[det-ev] %llu %llu %s %u 0x%x\n", (unsigned long long)G_SimTick(),
+            (unsigned long long)s_nevents, name ? name : "SCRIPT", receiver, (unsigned)type);
     }
 }

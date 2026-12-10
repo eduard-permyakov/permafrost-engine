@@ -85,6 +85,8 @@ enum srequest{
     SESH_REQ_POP,
     SESH_REQ_POP_TO_ROOT,
     SESH_REQ_EXEC,
+    SESH_REQ_VIEW,
+    SESH_REQ_RETURN,
 };
 
 /*****************************************************************************/
@@ -103,6 +105,10 @@ static char            s_argv[MAX_ARGC][128];
 static char            s_req_path[512];
 static char            s_errbuff[512] = {0};
 static bool            s_pushing = false;
+/* What a viewing was asked from, to come back to: the session and its stack */
+static SDL_RWops      *s_view_return;
+static vec_stream_t    s_view_stack;
+static bool            s_view_from_save;
 static uint64_t        s_change_tick = UINT64_MAX;
 
 static struct arg_desc s_saved_args;
@@ -136,6 +142,8 @@ static void subsession_clear(void)
     UI_ClearState();
     AL_ClearState();
     LoadingScreen_ClearState();
+    /* What the clearing itself raised is not for the session that follows */
+    E_ClearPendingEvents();
     mi_collect(true);
 }
 
@@ -504,6 +512,72 @@ static bool session_exec_subsession(const char *script, char *errstr, size_t err
     return true;
 }
 
+static void view_stack_restore(void)
+{
+    while(vec_size(&s_subsession_stack) > 0) {
+        SDL_RWops *stream = vec_stream_pop(&s_subsession_stack);
+        SDL_RWclose(stream);
+    }
+    vec_stream_copy(&s_subsession_stack, &s_view_stack);
+    vec_stream_reset(&s_view_stack);
+    SDL_RWclose(s_view_return);
+    s_view_return = NULL;
+}
+
+/* Starts the session a viewing plays, with the one that asks put aside whole */
+static bool session_view(const char *path, char *errstr, size_t errlen)
+{
+    assert(!s_view_return);
+    s_view_return = PFSDL_VectorRWOps();
+    PFSDL_VectorRWOpsReserve(s_view_return, 64 * 1024 * 1024);
+    if(!subsession_save(s_view_return)) {
+        SDL_RWclose(s_view_return);
+        s_view_return = NULL;
+        pf_snprintf(errstr, errlen, "Could not put the running session aside");
+        return false;
+    }
+    SDL_RWseek(s_view_return, 0, RW_SEEK_SET);
+    vec_stream_copy(&s_view_stack, &s_subsession_stack);
+    vec_stream_reset(&s_subsession_stack);
+
+    bool result;
+    if(s_view_from_save) {
+        result = session_load(path, errstr, errlen);
+    }else{
+        subsession_clear();
+        STALLOC(char*, argv, s_argc);
+        for(int i = 0; i < s_argc; i++)
+            argv[i] = s_argv[i];
+        result = S_RunFile(path, s_argc, argv);
+        STFREE(argv);
+        if(!result) {
+            pf_snprintf(errstr, errlen, "The script the replay starts with failed: %s", path);
+            char rollback_err[512];
+            bool restored = subsession_load(s_view_return, rollback_err, sizeof(rollback_err));
+            assert(restored);
+            (void)restored;
+        }
+    }
+    if(!result)
+        view_stack_restore();
+    return result;
+}
+
+static bool session_return(char *errstr, size_t errlen)
+{
+    if(!s_view_return) {
+        pf_snprintf(errstr, errlen, "No session was put aside to come back to");
+        return false;
+    }
+    subsession_save_args();
+    bool result = subsession_load(s_view_return, errstr, errlen);
+    assert(result);
+    (void)result;
+    view_stack_restore();
+    E_Global_Notify(EVENT_SESSION_POPPED, &s_saved_args, ES_ENGINE);
+    return true;
+}
+
 static bool session_save(const char *file, char* errstr, size_t errlen)
 {
     SDL_RWops *stream = SDL_RWFromFile(file, "w");
@@ -580,7 +654,30 @@ static struct result session_task(void* arg)
         LoadingScreen_SetStatusText("Executing script: %s", s_req_path);
         result = session_exec_subsession(s_req_path, s_errbuff, sizeof(s_errbuff));
         break;
+    case SESH_REQ_VIEW:
+        LoadingScreen_SetStatusText("Loading replay");
+        result = session_view(s_req_path, s_errbuff, sizeof(s_errbuff));
+        break;
+    case SESH_REQ_RETURN:
+        LoadingScreen_SetStatusText("Leaving replay");
+        result = session_return(s_errbuff, sizeof(s_errbuff));
+        break;
     default: assert(0);
+    }
+
+    char *argv[MAX_ARGC + 1];
+    for(int i = 0; i < s_argc; i++)
+        argv[i] = s_argv[i];
+    if(!result || s_current == SESH_REQ_SAVE) {
+        Input_NoteSessionStart(INPUT_START_SAME, NULL, 0, NULL);
+        if(s_current == SESH_REQ_VIEW)
+            Input_ViewStartFailed();
+    }else if(s_current == SESH_REQ_LOAD || (s_current == SESH_REQ_VIEW && s_view_from_save)) {
+        Input_NoteSessionStart(INPUT_START_SAVE, s_req_path, 0, NULL);
+    }else if(s_current == SESH_REQ_PUSH || s_current == SESH_REQ_EXEC || s_current == SESH_REQ_VIEW) {
+        Input_NoteSessionStart(INPUT_START_SCRIPT, s_req_path, s_argc, argv);
+    }else{
+        Input_NoteSessionStart(INPUT_START_OTHER, NULL, 0, NULL);
     }
 
     int success_event = (s_current == SESH_REQ_SAVE) ? EVENT_SESSION_SAVED     
@@ -588,27 +685,25 @@ static struct result session_task(void* arg)
     int failure_event = (s_current == SESH_REQ_SAVE) ? EVENT_SESSION_FAIL_SAVE 
                                                      : EVENT_SESSION_FAIL_LOAD;
 
+    bool loaded = (s_current == SESH_REQ_LOAD) || (s_current == SESH_REQ_VIEW && s_view_from_save);
     if(result) {
         /* For automated runs: a session saved from a menu loads paused */
         struct sval resume;
-        if(s_current == SESH_REQ_LOAD
+        if(loaded
         && Settings_Get("pf.debug.resume_on_load", &resume) == SS_OKAY && resume.as_bool) {
             G_SetSimState(G_RUNNING);
         }
         /* For probes of a saved session: a script run in the loaded interpreter */
         struct sval script;
-        if(s_current == SESH_REQ_LOAD
+        if(loaded
         && Settings_Get("pf.debug.exec_on_load", &script) == SS_OKAY && script.as_string[0]) {
             if(!S_RunFile(script.as_string, 0, NULL)) {
                 fprintf(stderr, "Could not run the script %s after loading the session\n", script.as_string);
             }
         }
         /* The saving session and the loaded one leave the collector alike */
-        if(s_current == SESH_REQ_SAVE || s_current == SESH_REQ_LOAD) {
+        if(s_current == SESH_REQ_SAVE || loaded) {
             S_CollectGarbage();
-        }
-        if(s_current == SESH_REQ_LOAD) {
-            Input_NoteSessionLoaded(s_req_path);
         }
         E_Global_Notify(success_event, NULL, ES_ENGINE);
     }else {
@@ -631,18 +726,24 @@ static struct result session_task(void* arg)
 
 void Session_RequestSave(const char *path)
 {
+    if(!Input_ViewAllowsRequest(true))
+        return;
     s_request = SESH_REQ_SAVE;
     Input_SessionSavePath(path, s_req_path, sizeof(s_req_path));
 }
 
 void Session_RequestLoad(const char *path)
 {
+    if(!Input_ViewAllowsRequest(false))
+        return;
     s_request = SESH_REQ_LOAD;
     Input_SessionLoadPath(path, s_req_path, sizeof(s_req_path));
 }
 
 void Session_RequestPush(const char *script, int argc, char **argv)
 {
+    if(!Input_ViewAllowsRequest(false))
+        return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
         pf_strlcpy(s_argv[i], argv[i], sizeof(s_argv[i]));
@@ -653,6 +754,8 @@ void Session_RequestPush(const char *script, int argc, char **argv)
 
 void Session_RequestExec(const char *script, int argc, char **argv)
 {
+    if(!Input_ViewAllowsRequest(false))
+        return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
         pf_strlcpy(s_argv[i], argv[i], sizeof(s_argv[i]));
@@ -663,6 +766,8 @@ void Session_RequestExec(const char *script, int argc, char **argv)
 
 void Session_RequestPop(int argc, char **argv)
 {
+    if(!Input_ViewAllowsRequest(false))
+        return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
         pf_strlcpy(s_argv[i], argv[i], sizeof(s_argv[i]));
@@ -672,11 +777,35 @@ void Session_RequestPop(int argc, char **argv)
 
 void Session_RequestPopToRoot(int argc, char **argv)
 {
+    if(!Input_ViewAllowsRequest(false))
+        return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
         pf_strlcpy(s_argv[i], argv[i], sizeof(s_argv[i]));
     }
     s_request = SESH_REQ_POP_TO_ROOT;
+}
+
+void Session_RequestView(bool from_save, const char *path, int argc, char **argv)
+{
+    s_argc = MIN(argc, MAX_ARGC);
+    for(int i = 0; i < s_argc; i++) {
+        pf_strlcpy(s_argv[i], argv[i], sizeof(s_argv[i]));
+    }
+    s_view_from_save = from_save;
+    s_request = SESH_REQ_VIEW;
+    pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
+}
+
+void Session_RequestReturn(void)
+{
+    s_argc = 0;
+    s_request = SESH_REQ_RETURN;
+}
+
+bool Session_Saving(void)
+{
+    return (s_current == SESH_REQ_SAVE);
 }
 
 bool Session_ServiceRequests(struct future *result)
@@ -710,6 +839,7 @@ uint64_t Session_ChangeTick(void)
 bool Session_Init(void)
 {
     vec_stream_init(&s_subsession_stack);
+    vec_stream_init(&s_view_stack);
     if(!vec_stream_resize(&s_subsession_stack, 64))
         return false;
     return true;
@@ -722,5 +852,13 @@ void Session_Shutdown(void)
         SDL_RWclose(stream);
     }
     vec_stream_destroy(&s_subsession_stack);
+
+    while(vec_size(&s_view_stack) > 0) {
+        SDL_RWops *stream = vec_stream_pop(&s_view_stack);
+        SDL_RWclose(stream);
+    }
+    vec_stream_destroy(&s_view_stack);
+    if(s_view_return)
+        SDL_RWclose(s_view_return);
 }
 

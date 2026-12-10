@@ -110,6 +110,13 @@
 #define CAM_TILT_MAX_DEGREES     45
 #define CAM_TILT_DEFAULT_DEGREES 25
 #define CAM_SPEED           0.20f
+/* A viewed replay's own camera: the share of its height crossed in a second
+ * of panning, and its zoom
+ */
+#define VIEW_CAM_SPEED      (1.2f)
+#define VIEW_CAM_ZOOM_STEP  (15.0f)
+#define VIEW_CAM_MIN_HEIGHT (125.0f)
+#define VIEW_CAM_MAX_HEIGHT (350.0f)
 #define CAM_SENS            0.05f
 #define MAX_VIS_RANGE       150.0f
 #define UNIT_ICON_SIZE      21
@@ -170,6 +177,15 @@ static int              s_last_ndraw;
 /* Each culling candidate's result, decided in parallel */
 static struct cull_result *s_cull_results;
 static size_t              s_cull_cap;
+/* A viewed replay's picture: the camera it is drawn through when that is not
+ * the recorded one, and whether the fog is lifted from it
+ */
+static struct camera      *s_view_cam;
+static bool                s_view_reveal;
+static bool                s_view_swapped;
+static struct camera      *s_view_recorded_cam;
+static vec_entity_t        s_view_visible;
+static vec_obb_t           s_view_obbs;
 /* Per-frame stage times (us): fog, anim, cull, drawlist, map+ents, healthbars, minimap */
 static uint32_t         s_stage_us[7];
 /* Change counters of the flags, faction and selection radius tables */
@@ -2441,6 +2457,8 @@ bool G_Init(void)
     vec_entity_init(&s_gs.visible);
     vec_drawcand_init(&s_gs.draw_cands);
     vec_obb_init(&s_gs.visible_obbs);
+    vec_entity_init(&s_view_visible);
+    vec_obb_init(&s_view_obbs);
     vec_entity_init(&s_gs.cull_cands);
     vec_entity_init(&s_gs.removed);
     vec_entity_init(&s_gs.unfreed);
@@ -3017,6 +3035,9 @@ void G_Shutdown(void)
     vec_drawcand_destroy(&s_gs.draw_cands);
     vec_entity_destroy(&s_gs.visible);
     vec_obb_destroy(&s_gs.visible_obbs);
+    vec_entity_destroy(&s_view_visible);
+    vec_obb_destroy(&s_view_obbs);
+    G_View_SetFreeCamera(false);
     vec_entity_destroy(&s_gs.cull_cands);
     vec_entity_destroy(&s_gs.removed);
     vec_entity_destroy(&s_gs.unfreed);
@@ -3202,6 +3223,8 @@ struct cull_ctx{
     struct frustum      light;
     uint16_t            pm;
     float               alpha;
+    /* Every entity is drawn, whatever the players have seen of it */
+    bool                reveal;
 };
 
 /* The bounds of a unit where it is drawn part way along its step, never
@@ -3242,7 +3265,7 @@ static void g_cull_range(int begin, int end, void *arg)
 
         /* Note that there may be some false positives due to using the fast frustum cull. */
         if(C_FrustumOBBIntersectionFast(&cc->cam, &res->obb) != VOLUME_INTERSEC_OUTSIDE) {
-            vis = g_ent_visible_peek(cc->pm, curr, &res->obb, &res->mark_explored);
+            vis = cc->reveal || g_ent_visible_peek(cc->pm, curr, &res->obb, &res->mark_explored);
             vis_checked = true;
             if(vis) {
                 res->passes |= DRAW_PASS_CAM;
@@ -3251,7 +3274,7 @@ static void g_cull_range(int begin, int end, void *arg)
 
         if(C_FrustumOBBIntersectionFast(&cc->light, &res->obb) != VOLUME_INTERSEC_OUTSIDE) {
             if(!vis_checked) {
-                vis = g_ent_visible_peek(cc->pm, curr, &res->obb, &res->mark_explored);
+                vis = cc->reveal || g_ent_visible_peek(cc->pm, curr, &res->obb, &res->mark_explored);
             }
             uint32_t flags = G_FlagsGet(curr);
             if(vis || !(flags & ENTITY_FLAG_MOVABLE)) {
@@ -3261,23 +3284,15 @@ static void g_cull_range(int begin, int end, void *arg)
     }
 }
 
-void G_Update(void)
+/* Finds what the active camera and the light see. With 'for_picture', for
+ * a view that only draws: nothing the simulation or the scripts read is
+ * touched but the lists themselves.
+ */
+static void g_cull(bool for_picture)
 {
-    PERF_ENTER();
-    ASSERT_IN_MAIN_THREAD();
-
-    uint64_t st0 = SDL_GetPerformanceCounter();
-    if(s_gs.map) {
-        G_Fog_UpdateVisionState();
-    }
-    s_stage_us[0] = stage_us(st0);
-
     vec_entity_reset(&s_gs.visible);
     vec_drawcand_reset(&s_gs.draw_cands);
     vec_obb_reset(&s_gs.visible_obbs);
-
-    vec3_t pos = Camera_GetPos(s_gs.active_cam);
-    vec3_t dir = Camera_GetDir(s_gs.active_cam);
 
     struct frustum cam_frust;
     Camera_MakeFrustum(s_gs.active_cam, &cam_frust);
@@ -3287,8 +3302,6 @@ void G_Update(void)
 
     uint16_t pm = g_player_mask();
     uint32_t curr;
-
-    st0 = SDL_GetPerformanceCounter();
 
     PERF_PUSH("visibility culling");
     /* Narrow to entities positioned inside the camera or light footprint
@@ -3329,7 +3342,8 @@ void G_Update(void)
         .cam = cam_frust,
         .light = light_frust,
         .pm = pm,
-        .alpha = G_Move_RenderAlpha()
+        .alpha = G_Move_RenderAlpha(),
+        .reveal = for_picture && s_view_reveal
     };
     Sched_ParallelFor(g_cull_range, &cull, ncands, 32);
 
@@ -3337,10 +3351,11 @@ void G_Update(void)
 
         curr = s_gs.cull_cands.array[ci];
         const struct cull_result *res = &s_cull_results[ci];
-        if(res->fresh) {
+        /* What the picture alone asks for is kept from the memos the simulation reads */
+        if(res->fresh && !for_picture) {
             Entity_StoreOBB(curr, &res->obb, &res->model);
         }
-        if(res->mark_explored) {
+        if(res->mark_explored && !for_picture) {
             G_Fog_MarkExplored(curr);
         }
         if(res->passes & DRAW_PASS_CAM) {
@@ -3352,6 +3367,60 @@ void G_Update(void)
         }
     }
     PERF_POP();
+
+}
+
+/* A viewed replay drawn through another camera, or with the fog lifted: the
+ * lists the picture is made from are found again for it, and what the
+ * recorded camera saw is put aside
+ */
+static void g_view_picture_begin(void)
+{
+    s_view_swapped = (s_view_cam != NULL) || s_view_reveal;
+    if(!s_view_swapped)
+        return;
+
+    vec_entity_t visible = s_gs.visible;
+    s_gs.visible = s_view_visible;
+    s_view_visible = visible;
+    vec_obb_t obbs = s_gs.visible_obbs;
+    s_gs.visible_obbs = s_view_obbs;
+    s_view_obbs = obbs;
+
+    s_view_recorded_cam = s_gs.active_cam;
+    if(s_view_cam)
+        s_gs.active_cam = s_view_cam;
+    g_cull(true);
+}
+
+static void g_view_picture_end(void)
+{
+    if(!s_view_swapped)
+        return;
+    s_view_swapped = false;
+    s_gs.active_cam = s_view_recorded_cam;
+
+    vec_entity_t visible = s_gs.visible;
+    s_gs.visible = s_view_visible;
+    s_view_visible = visible;
+    vec_obb_t obbs = s_gs.visible_obbs;
+    s_gs.visible_obbs = s_view_obbs;
+    s_view_obbs = obbs;
+}
+
+void G_Update(void)
+{
+    PERF_ENTER();
+    ASSERT_IN_MAIN_THREAD();
+
+    uint64_t st0 = SDL_GetPerformanceCounter();
+    if(s_gs.map) {
+        G_Fog_UpdateVisionState();
+    }
+    s_stage_us[0] = stage_us(st0);
+
+    st0 = SDL_GetPerformanceCounter();
+    g_cull(false);
 
     s_last_ndraw = vec_size(&s_gs.draw_cands);
     s_stage_us[2] = stage_us(st0);
@@ -3432,12 +3501,103 @@ static void g_scene_markers(struct render_scene *scene)
     }
 }
 
+void G_RenderStill(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    if(s_gs.map) {
+        G_Fog_UpdateVisionState();
+    }
+    /* No tick sets the camera in a frame that stands still */
+    Camera_TickFinish(s_view_cam ? s_view_cam : s_gs.active_cam);
+    G_Render();
+}
+
+void G_View_SetFreeCamera(bool on)
+{
+    ASSERT_IN_MAIN_THREAD();
+    if(!on) {
+        if(s_view_cam)
+            Camera_Free(s_view_cam);
+        s_view_cam = NULL;
+        return;
+    }
+    if(s_view_cam || !(s_view_cam = Camera_New()))
+        return;
+    const struct camera *from = s_gs.active_cam;
+    Camera_SetProjection(s_view_cam, Camera_GetProjection(from));
+    Camera_SetPitchAndYaw(s_view_cam, Camera_GetPitch(from), Camera_GetYaw(from));
+    Camera_SetSpeed(s_view_cam, Camera_GetSpeed(from));
+    Camera_SetSens(s_view_cam, Camera_GetSens(from));
+    Camera_SetPos(s_view_cam, Camera_GetPos(from));
+}
+
+void G_View_SetReveal(bool on)
+{
+    ASSERT_IN_MAIN_THREAD();
+    s_view_reveal = on;
+    G_Fog_SetPictureReveal(on);
+}
+
+void G_View_MoveCamera(float right, float front, int zoom)
+{
+    ASSERT_IN_MAIN_THREAD();
+    struct camera *cam = s_view_cam;
+    if(!cam)
+        return;
+
+    vec3_t pos = Camera_GetPos(cam);
+    vec3_t dir = Camera_GetDir(cam);
+    float yaw = Camera_GetYaw(cam);
+    float speed = pos.y * VIEW_CAM_SPEED;
+    vec3_t up = (vec3_t){cos(DEG_TO_RAD(yaw)), 0.0f, -sin(DEG_TO_RAD(yaw))};
+    vec3_t left = (vec3_t){sin(DEG_TO_RAD(yaw)), 0.0f, cos(DEG_TO_RAD(yaw))};
+    pos.x += (up.x * front - left.x * right) * speed;
+    pos.z += (up.z * front - left.z * right) * speed;
+
+    if(zoom && dir.y < 0.0f) {
+        /* Along the view direction, so that the point looked at stays */
+        float target = pos.y - zoom * VIEW_CAM_ZOOM_STEP;
+        target = MAX(VIEW_CAM_MIN_HEIGHT, MIN(VIEW_CAM_MAX_HEIGHT, target));
+        float t = (target - pos.y) / dir.y;
+        pos.x += dir.x * t;
+        pos.y += dir.y * t;
+        pos.z += dir.z * t;
+    }
+
+    if(s_gs.map) {
+        /* The point looked at stays over the map */
+        struct map_resolution res;
+        M_GetResolution(s_gs.map, &res);
+        vec3_t map_pos = M_GetPos(s_gs.map);
+        float width = res.chunk_w * res.tile_w * X_COORDS_PER_TILE;
+        float height = res.chunk_h * res.tile_h * Z_COORDS_PER_TILE;
+        float reach = (dir.y < 0.0f) ? pos.y / -dir.y : 0.0f;
+        float gx = pos.x + dir.x * reach, gz = pos.z + dir.z * reach;
+        float cx = MAX(map_pos.x - width, MIN(map_pos.x, gx));
+        float cz = MAX(map_pos.z, MIN(map_pos.z + height, gz));
+        pos.x += cx - gx;
+        pos.z += cz - gz;
+    }
+    Camera_SetPos(cam, pos);
+}
+
+void G_View_Reset(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    G_View_SetFreeCamera(false);
+    G_View_SetReveal(false);
+}
+
 void G_Render(void)
 {
     PERF_ENTER();
     ASSERT_IN_MAIN_THREAD();
     ss_e status;
     (void)status;
+
+    g_view_picture_begin();
+    if(s_view_swapped && s_view_cam)
+        Camera_TickFinish(s_view_cam);
 
     /* The chunk bakes render to their own target, so they precede the frame */
     const int *terrain_layers = s_gs.map ? M_TerrainBake_Tick(s_gs.active_cam) : NULL;
@@ -3543,6 +3703,7 @@ void G_Render(void)
         .nargs = 1,
         .args = { R_PushArg(&scene, sizeof(scene)) },
     });
+    g_view_picture_end();
 
     PERF_RETURN_VOID();
 }

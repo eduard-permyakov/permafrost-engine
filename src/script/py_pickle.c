@@ -816,6 +816,11 @@ static const char *s_extra_indexed_mods[] = {
     "_weakref",
 };
 
+/* The indexed modules, held so that the addresses the index is keyed by
+ * stay theirs.
+ */
+static PyObject *s_extra_indexed_refs[ARR_SIZE(s_extra_indexed_mods)];
+
 /* Create a 'dummy' subclass of every user-subclassable builtin and maintain a 
  * mapping of builtin : subclass. The subclass can be used for creating instances 
  * of user-defined subclasses of builtins. This is the same as using the actual
@@ -1415,6 +1420,8 @@ static void post_build_index(void)
     for(int i = 0; i < ARR_SIZE(s_extra_indexed_mods); i++) {
     
         assert(PyDict_GetItemString(sysmods, s_extra_indexed_mods[i])->ob_refcnt == 1);
+        s_extra_indexed_refs[i] = PyDict_GetItemString(sysmods, s_extra_indexed_mods[i]);
+        Py_INCREF(s_extra_indexed_refs[i]);
         PyDict_DelItemString(sysmods, s_extra_indexed_mods[i]);
     }
 }
@@ -1535,8 +1542,11 @@ static PyObject *qualname_new_ref(const char *qualname)
     PyObject *mod = PyDict_GetItemString(modules_dict, modname);
     Py_XINCREF(mod);
 
-    if(!mod && strarr_contains(s_extra_indexed_mods, ARR_SIZE(s_extra_indexed_mods), modname)) {
-        mod = PyImport_ImportModule(modname);
+    for(int i = 0; !mod && i < ARR_SIZE(s_extra_indexed_mods); i++) {
+        if(0 == strcmp(s_extra_indexed_mods[i], modname)) {
+            mod = s_extra_indexed_refs[i];
+            Py_XINCREF(mod);
+        }
     }
 
     if(!mod) {
@@ -3974,15 +3984,17 @@ static int op_long(struct unpickle_ctx *ctx, SDL_RWops *rw)
     char buff[MAX_LINE_LEN];
     READ_LINE(rw, buff, fail);
 
-    errno = 0;
-    char *endptr;
-    long long l = strtoll(buff, &endptr, 0);
-    if (errno || !isspace(*endptr)) {
+    /* A long is of any size: a 64-bit hash need not fit a long long */
+    PyObject *num = PyLong_FromString(buff, NULL, 0);
+    if (!num) {
+        Py_XDECREF(num);
+        PyErr_Clear();
         SET_RUNTIME_EXC("Bad long in pickle stream [offset: %ld]", (long)rw->seek(rw, RW_SEEK_CUR, 0));
         goto fail;
     }
 
-    PyObject *val = PyObject_CallFunction(ctype, "L", l);
+    PyObject *val = PyObject_CallFunctionObjArgs(ctype, num, NULL);
+    Py_DECREF(num);
     CHK_TRUE(val, fail);
     vec_pobj_push(&ctx->stack, val);
     return 0;
@@ -7731,6 +7743,8 @@ void S_Pickle_Clear(void)
     }
     memset(s_subclassable_builtin_map, 0, sizeof(s_subclassable_builtin_map));
     Py_CLEAR(s_placeholder_type);
+    for(int i = 0; i < ARR_SIZE(s_extra_indexed_refs); i++)
+        Py_CLEAR(s_extra_indexed_refs[i]);
 }
 
 void S_Pickle_Shutdown(void)

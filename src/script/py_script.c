@@ -349,6 +349,10 @@ static PyObject *PyPf_exec_push(PyObject *self, PyObject *args);
 static PyObject *PyPf_exec_pop(PyObject *self, PyObject *args);
 static PyObject *PyPf_exec_pop_to_root(PyObject *self, PyObject *args);
 static PyObject *PyPf_session_stack_depth(PyObject *self, PyObject *args);
+static PyObject *PyPf_replay_recording(PyObject *self);
+static PyObject *PyPf_replay_save(PyObject *self, PyObject *args);
+static PyObject *PyPf_replay_check(PyObject *self, PyObject *args);
+static PyObject *PyPf_replay_start(PyObject *self, PyObject *args);
 
 static PyObject *PyPf_nearest_ent(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_ents_in_circle(PyObject *self, PyObject *args, PyObject *kwargs);
@@ -1408,6 +1412,31 @@ static PyMethodDef pf_module_methods[] = {
     {"session_stack_depth",
     (PyCFunction)PyPf_session_stack_depth, METH_VARARGS,
     "Returns the number of sessions currently on the sessin stack."},
+
+    {"replay_recording",
+    (PyCFunction)PyPf_replay_recording, METH_NOARGS,
+    "Returns True when a replay is being kept of the running session, which 'replay_save' can write out. "
+    "One is kept of every session started from a script or a saved session while the setting "
+    "'pf.game.replay_recording' is on."},
+
+    {"replay_save",
+    (PyCFunction)PyPf_replay_save, METH_VARARGS,
+    "Writes the replay kept of the running session, up to the last frame, to the path given. "
+    "Returns a tuple (ok, error): 'error' says why it could not be written."},
+
+    {"replay_check",
+    (PyCFunction)PyPf_replay_check, METH_VARARGS,
+    "Reads the replay at the path given through, without playing it. Returns a tuple "
+    "(ok, error, warnings, info). When it cannot be played here, 'ok' is False and 'error' says why. "
+    "'warnings' lists what may make it play differently from how it was recorded. 'info' is a dictionary "
+    "with the keys 'engine', 'script', 'from_save', 'frames', 'ticks', 'duration_ms' and 'resolution'."},
+
+    {"replay_start",
+    (PyCFunction)PyPf_replay_start, METH_VARARGS,
+    "Plays the replay at the path given for viewing: the session it starts with replaces the running "
+    "one, the player's input reaches the viewer's controls alone, and the running session comes back "
+    "when the viewing ends. Returns a tuple (ok, error). The change of session is performed "
+    "asynchronously: a failure past this call is notified via an EVENT_SESSION_FAIL_LOAD event."},
 
     {"nearest_ent",
     (PyCFunction)PyPf_nearest_ent, METH_VARARGS | METH_KEYWORDS,
@@ -5996,6 +6025,72 @@ static PyObject *PyPf_exec_pop_to_root(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+static PyObject *PyPf_replay_recording(PyObject *self)
+{
+    if(Input_Recording())
+        Py_RETURN_TRUE;
+    Py_RETURN_FALSE;
+}
+
+static PyObject *PyPf_replay_save(PyObject *self, PyObject *args)
+{
+    const char *path;
+    if(!PyArg_ParseTuple(args, "s", &path)) {
+        PyErr_SetString(PyExc_TypeError, "Expecting one argument: a path (string).");
+        return NULL;
+    }
+    char err[512] = {0};
+    bool ok = Input_SaveReplay(path, err, sizeof(err));
+    return Py_BuildValue("(Os)", ok ? Py_True : Py_False, err);
+}
+
+static PyObject *PyPf_replay_check(PyObject *self, PyObject *args)
+{
+    const char *path;
+    if(!PyArg_ParseTuple(args, "s", &path)) {
+        PyErr_SetString(PyExc_TypeError, "Expecting one argument: a path (string).");
+        return NULL;
+    }
+    char err[512] = {0}, warn[2048] = {0};
+    struct input_replay_info info;
+    memset(&info, 0, sizeof(info));
+    bool ok = Input_ReplayCheck(path, &info, err, sizeof(err), warn, sizeof(warn));
+
+    PyObject *warnings = PyList_New(0);
+    if(!warnings)
+        return NULL;
+    char *saveptr = NULL;
+    for(char *line = pf_strtok_r(warn, "\n", &saveptr); line; line = pf_strtok_r(NULL, "\n", &saveptr)) {
+        PyObject *str = PyString_FromString(line);
+        if(!str || 0 != PyList_Append(warnings, str)) {
+            Py_XDECREF(str);
+            Py_DECREF(warnings);
+            return NULL;
+        }
+        Py_DECREF(str);
+    }
+    return Py_BuildValue("(OsN{s:s,s:s,s:O,s:K,s:K,s:I,s:(ii)})", ok ? Py_True : Py_False, err, warnings,
+        "engine", info.engine,
+        "script", info.script,
+        "from_save", info.from_save ? Py_True : Py_False,
+        "frames", (unsigned long long)info.frames,
+        "ticks", (unsigned long long)info.ticks,
+        "duration_ms", (unsigned)info.duration_ms,
+        "resolution", info.width, info.height);
+}
+
+static PyObject *PyPf_replay_start(PyObject *self, PyObject *args)
+{
+    const char *path;
+    if(!PyArg_ParseTuple(args, "s", &path)) {
+        PyErr_SetString(PyExc_TypeError, "Expecting one argument: a path (string).");
+        return NULL;
+    }
+    char err[512] = {0};
+    bool ok = Input_ReplayStart(path, err, sizeof(err));
+    return Py_BuildValue("(Os)", ok ? Py_True : Py_False, err);
+}
+
 static PyObject *PyPf_session_stack_depth(PyObject *self, PyObject *args)
 {
     int depth = Session_StackDepth();
@@ -8280,13 +8375,13 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
     assert(module);
     /* Initialize the pickler after registering all the built-ins, so that they can
      * be indexed. */
+    PyObject *dispatch = PyCFunction_New(&s_dispatch_events_def, NULL);
+    if(dispatch)
+        PyModule_AddObject(module, "_dispatch_events", dispatch);
     if(!S_Pickle_Init(module))
         return false;
 
     s_create_settings();
-    PyObject *dispatch = PyCFunction_New(&s_dispatch_events_def, NULL);
-    if(dispatch)
-        PyModule_AddObject(module, "_dispatch_events", dispatch);
     S_View_Init(module);
     S_UI_StartFrameTask();
     s_start_dispatch_task();
@@ -8974,6 +9069,7 @@ void S_CollectGarbage(void)
         return;
     }
     PyGC_Collect();
+    PyGC_ResetSchedule();
 }
 
 struct fwd_S_ClearState{
@@ -8996,6 +9092,7 @@ void S_ClearState(void)
     S_Shutdown();
     S_Init(s_progname, g_basepath, UI_GetScriptContext());
     PyGC_Collect(); /* quick sanity check */
+    PyGC_ResetSchedule();
 }
 
 struct fwd_S_SaveState{
@@ -9208,6 +9305,7 @@ bool S_LoadState(SDL_RWops *stream)
      */
     S_Task_RunLoaded();
     PyGC_Collect();
+    PyGC_ResetSchedule();
 
     char tmp[1];
     SDL_RWread(stream, tmp, sizeof(tmp), 1); /* consume NULL byte */

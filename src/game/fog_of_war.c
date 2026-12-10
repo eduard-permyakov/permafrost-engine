@@ -113,6 +113,7 @@ static uint8_t          *s_vision_refcnts[MAX_FACTIONS];
 /* Cache all the entities that have been explored by the player, for faster queries */
 static khash_t(uid)     *s_explored_cache;
 static bool              s_enabled = true;
+static bool              s_picture_reveal;
 /* Change counter of the fog state and the enabled flag */
 static uint64_t          s_fog_gen;
 
@@ -1002,7 +1003,7 @@ void G_Fog_UpdateVisionState(void)
     size_t size = res.chunk_h * res.tile_h * res.chunk_w * res.tile_w;
     unsigned char *visbuff = stalloc(&G_GetSimWS()->args, size);
 
-    if(!s_enabled) {
+    if(!s_enabled || s_picture_reveal) {
         memset(visbuff, STATE_VISIBLE, size);
         goto submit;
     }
@@ -1331,6 +1332,11 @@ void G_Fog_Disable(void)
 {
     s_enabled = false;
     s_fog_gen++;
+}
+
+void G_Fog_SetPictureReveal(bool on)
+{
+    s_picture_reveal = on;
 }
 
 bool G_Fog_Enabled(void)
