@@ -1455,6 +1455,20 @@ PyGC_CollectDue(void)
     return n;
 }
 
+/* The collections of the middle generation between two scheduled full ones:
+ * doubled after each full one up to the most, so that full collections grow
+ * rare as the heap grows, by a count that no allocation moves
+ */
+#define SCHEDULED_FULL_LEAST 10
+#define SCHEDULED_FULL_MOST 640
+static int scheduled_full_interval = SCHEDULED_FULL_LEAST;
+
+void
+PyGC_ResetSchedule(void)
+{
+    scheduled_full_interval = SCHEDULED_FULL_LEAST;
+}
+
 /* A collection at a point the embedder chose, however few were allocated
  * since the last: the older generations come due by the collections alone
  */
@@ -1463,16 +1477,14 @@ PyGC_CollectScheduled(void)
 {
     Py_ssize_t n = 0;
     int generation = 0;
-    int i;
 
-    for (i = NUM_GENERATIONS-1; i > 0; i--) {
-        if (generations[i].count > generations[i].threshold) {
-            if (i == NUM_GENERATIONS - 1
-                && long_lived_pending < long_lived_total / 4)
-                continue;
-            generation = i;
-            break;
-        }
+    if (generations[NUM_GENERATIONS-1].count > scheduled_full_interval) {
+        generation = NUM_GENERATIONS - 1;
+        if (scheduled_full_interval < SCHEDULED_FULL_MOST)
+            scheduled_full_interval *= 2;
+    }
+    else if (generations[1].count > generations[1].threshold) {
+        generation = 1;
     }
     if (enabled && !collecting) {
         PyObject *exc, *value, *tb;

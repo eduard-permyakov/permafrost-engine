@@ -241,6 +241,7 @@ PyAPI_FUNC(Py_ssize_t) PyGC_Collect(void);
 PyAPI_FUNC(void) PyGC_SetDeferred(int on);
 PyAPI_FUNC(Py_ssize_t) PyGC_CollectDue(void);
 PyAPI_FUNC(Py_ssize_t) PyGC_CollectScheduled(void);
+PyAPI_FUNC(void) PyGC_ResetSchedule(void);
 
 /* Test if a type has a GC head */
 #define PyType_IS_GC(t) PyType_HasFeature((t), Py_TPFLAGS_HAVE_GC)
