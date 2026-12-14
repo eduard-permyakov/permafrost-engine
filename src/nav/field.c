@@ -650,7 +650,8 @@ static bool field_build_integration_region(
 
         float prio;
         struct tile_desc curr;
-        pq_td_top_prio(frontier, &prio);
+        if(!pq_td_top_prio(frontier, &prio))
+            break;
         pq_td_pop(frontier, &curr);
 
         int dr, dc;
@@ -2886,16 +2887,16 @@ enum flow_dir N_FlowFieldEscapeDir(struct coord start, const struct flow_field *
     };
 
     struct bfs_node{ struct coord tile; enum flow_dir first; int ring; };
-    bool visited[FIELD_RES_R][FIELD_RES_C] = {0};
+    bool visited[FIELD_RES_R * FIELD_RES_C] = {0};
     struct bfs_node queue[FIELD_RES_R * FIELD_RES_C];
     size_t head = 0, tail = 0;
 
-    visited[start.r][start.c] = true;
+    visited[start.r * FIELD_RES_C + start.c] = true;
     for(int i = 0; i < 8; i++) {
         int nr = start.r + neighb[i].r, nc = start.c + neighb[i].c;
         if(nr < 0 || nr >= FIELD_RES_R || nc < 0 || nc >= FIELD_RES_C)
             continue;
-        visited[nr][nc] = true;
+        visited[nr * FIELD_RES_C + nc] = true;
         queue[tail++] = (struct bfs_node){ (struct coord){nr, nc}, neighb_dir[i], 1 };
     }
 
@@ -2919,9 +2920,9 @@ enum flow_dir N_FlowFieldEscapeDir(struct coord start, const struct flow_field *
             int nr = node.tile.r + neighb[i].r, nc = node.tile.c + neighb[i].c;
             if(nr < 0 || nr >= FIELD_RES_R || nc < 0 || nc >= FIELD_RES_C)
                 continue;
-            if(visited[nr][nc])
+            if(visited[nr * FIELD_RES_C + nc])
                 continue;
-            visited[nr][nc] = true;
+            visited[nr * FIELD_RES_C + nc] = true;
             queue[tail++] = (struct bfs_node){ (struct coord){nr, nc}, node.first, node.ring + 1 };
         }
     }
