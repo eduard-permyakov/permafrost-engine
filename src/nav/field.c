@@ -1769,7 +1769,7 @@ static size_t visited_idx(struct map_resolution res, struct region region, struc
 {
     int dr, dc;
     M_Tile_Distance(res, &region.base, &curr, &dr, &dc);
-    return (dr * region.r + dc);
+    return (dr * region.c + dc);
 }
 
 /* Returns all pathable tiles surrounding an impassable island 
