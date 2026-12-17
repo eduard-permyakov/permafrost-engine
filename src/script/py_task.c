@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2020-2023 Eduard Permyakov 
+ *  Copyright (C) 2020-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -1690,6 +1690,9 @@ static PyObject *PyTask_get_ui(PyTaskObject *self, void *closure)
 
 static int PyTask_set_ui(PyTaskObject *self, PyObject *value, void *closure)
 {
+    /* A save sets each attribute to the value it has, to see which can be written */
+    if(value && !self->ui && !PyObject_IsTrue(value))
+        return 0;
     if(!value || !PyObject_IsTrue(value)) {
         PyErr_SetString(PyExc_ValueError, "A task only ever becomes the frame's: 'ui' may be set to True, never cleared.");
         return -1;
