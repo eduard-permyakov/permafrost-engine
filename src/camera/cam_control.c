@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2017-2023 Eduard Permyakov 
+ *  Copyright (C) 2017-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -197,9 +197,6 @@ static void fps_cam_on_keyup(void *unused, void *event_arg)
     SDL_Event *e = (SDL_Event*)event_arg;
     uint32_t curr_tick = g_frame_idx;
 
-    if(S_UI_TextEditHasFocus())
-        return;
-
     switch(e->key.keysym.scancode) {
     case SDL_SCANCODE_W: 
         ctx->front_released_tick = curr_tick;
@@ -367,9 +364,6 @@ static void rts_cam_on_keyup(void *unused, void *event_arg)
     SDL_Event *e = (SDL_Event*)event_arg;
     uint32_t curr_tick = g_frame_idx;
 
-    if(S_UI_TextEditHasFocus())
-        return;
-
     switch(e->key.keysym.scancode) {
     case SDL_SCANCODE_UP: 
         ctx->front_released_tick = curr_tick;
@@ -517,7 +511,8 @@ void CamControl_FPS_Install(struct camera *cam)
     CamControl_UninstallActive();
 
     E_Global_Register(SDL_KEYDOWN,      fps_cam_on_keydown,    NULL, G_RUNNING | G_PAUSED_UI_RUNNING);
-    E_Global_Register(SDL_KEYUP,        fps_cam_on_keyup,      NULL, G_RUNNING | G_PAUSED_UI_RUNNING);
+    /* A key let go of in a text field or a pause would otherwise stay held */
+    E_Global_Register(SDL_KEYUP,        fps_cam_on_keyup,      NULL, G_ALL);
     E_Global_Register(SDL_MOUSEMOTION,  fps_cam_on_mousemove,  NULL, G_RUNNING | G_PAUSED_UI_RUNNING);
     E_Global_Register(EVENT_UPDATE_END, fps_cam_on_update_end, NULL, 
         G_RUNNING | G_PAUSED_FULL | G_PAUSED_UI_RUNNING);
@@ -541,7 +536,8 @@ void CamControl_RTS_Install(struct camera *cam)
     CamControl_UninstallActive();
 
     E_Global_Register(SDL_KEYDOWN,         rts_cam_on_keydown,    NULL, G_RUNNING);
-    E_Global_Register(SDL_KEYUP,           rts_cam_on_keyup,      NULL, G_RUNNING);
+    /* A key let go of in a text field or a pause would otherwise stay held */
+    E_Global_Register(SDL_KEYUP,           rts_cam_on_keyup,      NULL, G_ALL);
     E_Global_Register(SDL_MOUSEMOTION,     rts_cam_on_mousemove,  NULL, G_RUNNING);
     E_Global_Register(SDL_MOUSEBUTTONDOWN, rts_cam_on_mousedown,  NULL, G_RUNNING);
     E_Global_Register(SDL_MOUSEBUTTONUP,   rts_cam_on_mouseup,    NULL, G_RUNNING);
