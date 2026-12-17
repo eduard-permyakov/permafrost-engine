@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2019-2023 Eduard Permyakov 
+ *  Copyright (C) 2019-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -105,7 +105,9 @@ static bool sett_parse_line(char *line, int *out_prio, struct named_val *out_val
     token = pf_strtok_r(NULL, " \t", &saveptr);
     if(!strcmp(token, "string")) {
 
+        /* An empty string leaves nothing for sscanf to store */
         out_val->val.type = ST_TYPE_STRING;
+        out_val->val.as_string[0] = '\0';
         token = pf_strtok_r(NULL, " \t", &saveptr);
         if(!sscanf(token, "%64s\n", out_val->val.as_string))
             goto fail;
@@ -250,7 +252,7 @@ ss_e Settings_Create(struct setting sett)
         sett.val = saved;
         kept = true;
 
-    }else {
+    }else if(k == kh_end(s_settings_table)) {
 
         const char *key = pf_strdup(sett.name);
 
