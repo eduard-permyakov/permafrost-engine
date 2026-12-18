@@ -3140,6 +3140,23 @@ static void hit_state_read(struct hit_state *out)
     }
 }
 
+/* Whether the window's class marks it as one of the HUD's: the attribute is
+ * read here, and only while a replay is viewed, so that marking a window takes
+ * nothing of the scripts' own work
+ */
+static bool window_in_hud(PyWindowObject *win)
+{
+    PyObject *attr = PyObject_GetAttrString((PyObject*)win, "hud");
+    if(!attr) {
+        PyErr_Clear();
+        return false;
+    }
+    bool ret = (PyObject_IsTrue(attr) == 1);
+    PyErr_Clear();
+    Py_DECREF(attr);
+    return ret;
+}
+
 static bool window_active(const PyWindowObject *win)
 {
     for(int i = 0; i < vec_size(&s_active_windows); i++) {
@@ -3205,9 +3222,10 @@ static void active_windows_update(void)
             continue;
         }
 
+        int hud = (Input_Viewing() && window_in_hud(win)) ? NK_WINDOW_HUD : 0;
         if(nk_begin_with_vres(s_nk_ctx, win->name, 
             nk_rect(adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h), 
-            win->flags, adj_vres)) {
+            win->flags | hud, adj_vres)) {
 
             PERF_PUSH(win->name);
             /* A window that raises would raise again on every frame after the

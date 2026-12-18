@@ -152,7 +152,7 @@ bool        Input_ViewAllowsRequest(bool save);
 bool        Input_ViewStill(void);
 /* The frame is run and not drawn, to catch up with the pace asked */
 bool        Input_ViewSkipsRender(void);
-/* The viewed session's own windows are left out of the picture */
+/* The viewed session's own windows are left out of the picture, but for its HUD */
 bool        Input_ViewHidesUI(void);
 /* The window was asked to close while viewing */
 bool        Input_ViewQuit(void);

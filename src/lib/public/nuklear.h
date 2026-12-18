@@ -5414,8 +5414,10 @@ enum nk_window_flags {
     /* Directly closes and frees the window at the end of the frame */
     NK_WINDOW_MINIMIZED     = NK_FLAG(15),
     /* marks the window as minimized */
-    NK_WINDOW_REMOVE_ROM    = NK_FLAG(16)
+    NK_WINDOW_REMOVE_ROM    = NK_FLAG(16),
     /* Removes read only mode at the end of the window */
+    NK_WINDOW_HUD           = NK_FLAG(17)
+    /* stays in the picture of a viewed replay that leaves the other windows out */
 };
 
 struct nk_popup_state {

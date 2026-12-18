@@ -118,6 +118,9 @@ VEC_IMPL(static inline, sdlev, SDL_Event)
 VEC_TYPE(run, struct anchor_run)
 VEC_IMPL(static inline, run, struct anchor_run)
 
+VEC_TYPE(win, struct nk_window*)
+VEC_IMPL(static inline, win, struct nk_window*)
+
 /* A frame of the scripts' windows as the script thread drew it: the draw
  * list it was converted into, and the style it was drawn in. The script
  * thread fills the one that is not shown and then shows it; the main thread
@@ -136,6 +139,14 @@ struct script_frame{
     bool                filled;
     /* In the order they were converted */
     vec_run_t           runs;
+    /* The HUD's windows alone, in what the whole frame left of its memory:
+     * only of a viewed replay
+     */
+    bool                has_hud;
+    struct nk_draw_list hud;
+    struct nk_buffer    hud_cmds;
+    struct nk_buffer    hud_verts;
+    struct nk_buffer    hud_elems;
 };
 
 struct clipboard_read{
@@ -919,6 +930,66 @@ static void script_frame_free_userdata(struct script_frame *sf)
     nk_draw_list_foreach(cmd, &sf->list, &sf->cmds) {
         free(cmd->userdata.ptr);
     }
+    if(!sf->has_hud)
+        return;
+    nk_draw_list_foreach(cmd, &sf->hud, &sf->hud_cmds) {
+        free(cmd->userdata.ptr);
+    }
+}
+
+static void script_frame_clear(struct script_frame *sf)
+{
+    if(!sf->filled)
+        return;
+    script_frame_free_userdata(sf);
+    nk_buffer_free(&sf->cmds);
+    if(sf->has_hud)
+        nk_buffer_free(&sf->hud_cmds);
+    sf->has_hud = false;
+    sf->filled = false;
+}
+
+/* Converts the HUD's windows of the frame just converted a second time, with
+ * the others hidden meanwhile
+ */
+static void script_frame_convert_hud(struct script_frame *sf)
+{
+    struct nk_context *ctx = &s_script_ctx;
+    const nk_size vused = (sf->verts.allocated + 15) & ~(nk_size)15;
+    const nk_size eused = (sf->elems.allocated + 15) & ~(nk_size)15;
+    if(vused >= MAX_VERTEX_MEMORY || eused >= MAX_ELEMENT_MEMORY)
+        return;
+
+    vec_win_t hidden;
+    vec_win_init(&hidden);
+    for(struct nk_window *win = ctx->begin; win; win = win->next) {
+        if(win->flags & (NK_WINDOW_HUD | NK_WINDOW_HIDDEN))
+            continue;
+        if(!vec_win_push(&hidden, win))
+            goto out;
+        win->flags |= NK_WINDOW_HIDDEN;
+    }
+
+    struct nk_convert_config config = ui_convert_config();
+    nk_buffer_init_fixed(&sf->hud_verts, (char*)sf->vmem + vused, MAX_VERTEX_MEMORY - vused);
+    nk_buffer_init_fixed(&sf->hud_elems, (char*)sf->emem + eused, MAX_ELEMENT_MEMORY - eused);
+    nk_buffer_init(&sf->hud_cmds, &s_nk_alloc, 4096);
+
+    /* The commands are linked again, past the hidden windows */
+    ctx->build = nk_false;
+    nk_convert(ctx, &sf->hud_cmds, &sf->hud_verts, &sf->hud_elems, &config);
+
+    sf->hud = ctx->draw_list;
+    sf->hud.buffer = &sf->hud_cmds;
+    sf->hud.vertices = &sf->hud_verts;
+    sf->hud.elements = &sf->hud_elems;
+    sf->has_hud = true;
+
+out:
+    for(int i = 0; i < vec_size(&hidden); i++) {
+        vec_AT(&hidden, i)->flags &= ~(nk_flags)NK_WINDOW_HIDDEN;
+    }
+    vec_win_destroy(&hidden);
 }
 
 /* Called as a frame of the scripts' windows is converted: notes where in its
@@ -1051,7 +1122,7 @@ static void anchor_runs_apply(struct nk_draw_list *dl, const vec_run_t *runs)
 /* The shown frame of the scripts' windows, copied for the render thread: it
  * may be shown for many frames, so its blocks are copied each time
  */
-static void *script_frame_push(void)
+static void *script_frame_push(bool hud_only)
 {
     void *ret = NULL;
     SDL_LockMutex(s_script_lock);
@@ -1059,10 +1130,12 @@ static void *script_frame_push(void)
      * not shown again
      */
     bool stale = (g_frame_idx - s_script_asked_frame > 1);
-    if(s_script_shown >= 0 && !stale && s_script_frames[s_script_shown].list.element_count > 0) {
-        struct script_frame *sf = &s_script_frames[s_script_shown];
-        struct nk_draw_list *dl = push_draw_list(&sf->list);
-        anchor_runs_apply(dl, &sf->runs);
+    struct script_frame *sf = (s_script_shown >= 0) ? &s_script_frames[s_script_shown] : NULL;
+    const struct nk_draw_list *list = !sf ? NULL : !hud_only ? &sf->list : sf->has_hud ? &sf->hud : NULL;
+    if(list && !stale && list->element_count > 0) {
+        struct nk_draw_list *dl = push_draw_list(list);
+        if(!hud_only)
+            anchor_runs_apply(dl, &sf->runs);
         const struct nk_draw_command *cmd;
         nk_draw_list_foreach(cmd, dl, dl->buffer) {
             if(!cmd->userdata.ptr)
@@ -1083,10 +1156,11 @@ static void ui_render(void *user, void *event)
     enum ui_render_mode mode = (enum ui_render_mode)((uintptr_t)user);
     void *engine = ui_convert(&s_ctx);
     /* Nothing draws the scripts' windows while a session loads */
-    void *script = (mode == UI_RENDER_MODE_NORMAL) ? script_frame_push() : NULL;
+    bool hud_only = Input_ViewHidesUI();
+    void *script = (mode == UI_RENDER_MODE_NORMAL) ? script_frame_push(hud_only) : NULL;
     void *view = Input_Viewing() ? ui_convert(&s_view_ctx) : NULL;
-    if(Input_ViewHidesUI())
-        engine = script = NULL;
+    if(hud_only)
+        engine = NULL;
 
     switch(mode) {
     case UI_RENDER_MODE_NORMAL: {
@@ -1220,10 +1294,7 @@ void UI_Shutdown(void)
     memset(&s_view_ctx, 0, sizeof(s_view_ctx));
     for(int i = 0; i < ARR_SIZE(s_script_frames); i++) {
         struct script_frame *sf = &s_script_frames[i];
-        if(sf->filled) {
-            script_frame_free_userdata(sf);
-            nk_buffer_free(&sf->cmds);
-        }
+        script_frame_clear(sf);
         PF_FREE(sf->vmem);
         PF_FREE(sf->emem);
         vec_run_destroy(&sf->runs);
@@ -1436,11 +1507,7 @@ void UI_ScriptFrameEnd(void)
     SDL_UnlockMutex(s_script_lock);
 
     struct script_frame *sf = &s_script_frames[back];
-    if(sf->filled) {
-        script_frame_free_userdata(sf);
-        nk_buffer_free(&sf->cmds);
-        sf->filled = false;
-    }
+    script_frame_clear(sf);
 
     struct nk_buffer cmds, vbuf, ebuf;
     struct nk_convert_config config = ui_convert_config();
@@ -1467,6 +1534,8 @@ void UI_ScriptFrameEnd(void)
     sf->style = s_script_ctx.style;
     sf->font = s_script_active_font;
     sf->filled = true;
+    if(Input_Viewing())
+        script_frame_convert_hud(sf);
     nk_clear(&s_script_ctx);
 
     SDL_LockMutex(s_script_lock);
