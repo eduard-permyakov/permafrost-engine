@@ -2421,6 +2421,21 @@ static bool can_run_as_loader(void *arg)
     return task->tid == s_loader_tid;
 }
 
+/* While the engine loads and the loading task can run, the script thread's
+ * other tasks wait: those of a session being restored are all run again at
+ * once, when the whole of it is in
+ */
+static bool loader_runnable(void)
+{
+    if(Engine_InRunningState() || s_loader_tid == NULL_TID)
+        return false;
+    struct task *loader = &s_tasks[s_loader_tid - 1];
+    if(LF_LOAD(&loader->inc, LF_RLX) != s_loader_inc)
+        return false;
+    int kind = task_kind(loader);
+    return (kind == TK_READY_MAIN || kind == TK_ACTIVE);
+}
+
 /* The simulation's script task the frame runs while it does not tick: while
  * the engine loads, the loading task, and the others only while it waits
  */
@@ -2447,6 +2462,16 @@ static struct task *script_home_pick_untimed(void)
         return ret;
     }
     return NULL;
+}
+
+/* A task of the frame's or of the views' */
+static struct task *frame_home_pick(struct home *home)
+{
+    if(loader_runnable()) {
+        drain_inbox(home);
+        return NULL;
+    }
+    return home_pick(home);
 }
 
 /* Puts a picked task back, unrun */
@@ -3204,7 +3229,8 @@ static void script_tick(void *arg)
     if(!ticking)
         flush_crossings();
     if(tick->realtime) {
-        sched_run_realtime(self, FRAME_HOME);
+        if(!loader_runnable())
+            sched_run_realtime(self, FRAME_HOME);
         if(!ticking && Engine_InRunningState())
             sched_run_realtime(self, SCRIPT_HOME);
     }
@@ -3217,9 +3243,9 @@ static void script_tick(void *arg)
     int nslices = 0;
     struct task *curr;
     while((counted ? nslices++ < JOURNAL_FRAME_SLICES : SDL_GetPerformanceCounter() < deadline)
-    && ((curr = home_pick(FRAME_HOME))
+    && ((curr = frame_home_pick(FRAME_HOME))
      || (!ticking && (curr = script_home_pick_untimed()))
-     || (!view && !ticking && (curr = home_pick(VIEW_HOME))))) {
+     || (!view && !ticking && (curr = frame_home_pick(VIEW_HOME))))) {
         /* A slice its task's last ones say would end past the deadline waits
          * for the next frame; the frame's first slice
          * runs whatever its length, so that every task gets on
