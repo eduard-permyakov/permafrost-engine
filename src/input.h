@@ -109,9 +109,15 @@ uint32_t    Input_UIRandMax(void);
 const char *Input_External(enum input_ext kind, const char *live);
 
 /* A replay is kept of every session started from a script or a save, when
- * pf.game.replay_recording is set: one file that a viewer can play on its own
+ * pf.game.replay_recording is set: one file that a viewer can play on its own.
+ * It goes on through the sessions of a game, which is the one pushed from the
+ * stack's root and those that replace it or are pushed and popped above it. A
+ * saved session carries the replay up to it, and the replay of the loaded one
+ * goes on from there.
  */
 bool        Input_Recording(void);
+/* Puts the replay kept so far at the end of the session being saved */
+bool        Input_AppendReplay(SDL_RWops *stream);
 /* Copies the replay kept so far, up to the last frame, to 'path' */
 bool        Input_SaveReplay(const char *path, char *err, size_t errlen);
 
@@ -161,10 +167,11 @@ struct input_replay_result{
 bool        Input_ReplayResult(struct input_replay_result *out);
 void        Input_ViewStartFailed(void);
 bool        Input_Viewing(void);
-/* False for a change of session the viewed scripts ask for, other than a
- * save: the viewing ends there with the world left standing
+/* False for a change of session the viewed scripts ask for that leaves the
+ * game recorded, 'depth' being that of the session stack after it: the
+ * viewing ends there with the world left standing
  */
-bool        Input_ViewAllowsRequest(bool save);
+bool        Input_ViewAllowsRequest(int depth);
 /* The frame takes nothing from the journal: only the picture is made again */
 bool        Input_ViewStill(void);
 /* The frame is run and not drawn, to catch up with the pace asked */

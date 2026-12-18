@@ -63,14 +63,15 @@ void     Session_RequestPopToRoot(int argc, char **argv);
 void     Session_RequestExec(const char *script, int argc, char **argv);
 /* Puts the running session and its stack aside and starts the one a replay
  * is viewed in: 'path' is its script, or with 'from_save' a saved session.
+ * A script is told the stack is as deep as it was when recorded, 'depth'.
  * Session_RequestReturn brings back what was put aside.
  */
-void     Session_RequestView(bool from_save, const char *path, int argc, char **argv);
+void     Session_RequestView(bool from_save, const char *path, int depth, int argc, char **argv);
+/* Loads a session within a viewing */
+void     Session_RequestViewLoad(const char *path);
 void     Session_RequestReturn(void);
 /* The session viewed stays the running one, and what was put aside is dropped */
 void     Session_KeepViewed(void);
-/* Whether the request being served, or the last one served, is a save */
-bool     Session_Saving(void);
 int      Session_StackDepth(void);
 uint64_t Session_ChangeTick(void);
 

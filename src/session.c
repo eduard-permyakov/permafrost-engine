@@ -109,6 +109,8 @@ static bool            s_pushing = false;
 static SDL_RWops      *s_view_return;
 static vec_stream_t    s_view_stack;
 static bool            s_view_from_save;
+/* The sessions below the viewed ones when they were recorded */
+static int             s_view_below;
 static uint64_t        s_change_tick = UINT64_MAX;
 
 static struct arg_desc s_saved_args;
@@ -613,6 +615,11 @@ static bool session_save(const char *file, char* errstr, size_t errlen)
     if(!subsession_save(stream))
         goto fail_save;
 
+    if(!Input_AppendReplay(stream)) {
+        pf_snprintf(errstr, errlen, "Could not write the replay to the session file: %s", file);
+        goto fail_save;
+    }
+
     SDL_RWclose(stream);
     return true;
 
@@ -726,15 +733,13 @@ static struct result session_task(void* arg)
 
 void Session_RequestSave(const char *path)
 {
-    if(!Input_ViewAllowsRequest(true))
-        return;
     s_request = SESH_REQ_SAVE;
     Input_SessionSavePath(path, s_req_path, sizeof(s_req_path));
 }
 
 void Session_RequestLoad(const char *path)
 {
-    if(!Input_ViewAllowsRequest(false))
+    if(!Input_ViewAllowsRequest(0))
         return;
     s_request = SESH_REQ_LOAD;
     pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
@@ -742,7 +747,7 @@ void Session_RequestLoad(const char *path)
 
 void Session_RequestPush(const char *script, int argc, char **argv)
 {
-    if(!Input_ViewAllowsRequest(false))
+    if(!Input_ViewAllowsRequest(Session_StackDepth() + 1))
         return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
@@ -754,7 +759,7 @@ void Session_RequestPush(const char *script, int argc, char **argv)
 
 void Session_RequestExec(const char *script, int argc, char **argv)
 {
-    if(!Input_ViewAllowsRequest(false))
+    if(!Input_ViewAllowsRequest(Session_StackDepth()))
         return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
@@ -766,7 +771,7 @@ void Session_RequestExec(const char *script, int argc, char **argv)
 
 void Session_RequestPop(int argc, char **argv)
 {
-    if(!Input_ViewAllowsRequest(false))
+    if(!Input_ViewAllowsRequest(Session_StackDepth() - 1))
         return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
@@ -777,7 +782,7 @@ void Session_RequestPop(int argc, char **argv)
 
 void Session_RequestPopToRoot(int argc, char **argv)
 {
-    if(!Input_ViewAllowsRequest(false))
+    if(!Input_ViewAllowsRequest(1))
         return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
@@ -786,14 +791,22 @@ void Session_RequestPopToRoot(int argc, char **argv)
     s_request = SESH_REQ_POP_TO_ROOT;
 }
 
-void Session_RequestView(bool from_save, const char *path, int argc, char **argv)
+void Session_RequestView(bool from_save, const char *path, int depth, int argc, char **argv)
 {
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
         pf_strlcpy(s_argv[i], argv[i], sizeof(s_argv[i]));
     }
     s_view_from_save = from_save;
+    s_view_below = from_save ? 0 : depth - 1;
     s_request = SESH_REQ_VIEW;
+    pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
+}
+
+void Session_RequestViewLoad(const char *path)
+{
+    s_argc = 0;
+    s_request = SESH_REQ_LOAD;
     pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
 }
 
@@ -812,11 +825,6 @@ void Session_KeepViewed(void)
     if(s_view_return)
         SDL_RWclose(s_view_return);
     s_view_return = NULL;
-}
-
-bool Session_Saving(void)
-{
-    return (s_current == SESH_REQ_SAVE);
 }
 
 bool Session_ServiceRequests(struct future *result)
@@ -839,7 +847,8 @@ bool Session_ServiceRequests(struct future *result)
 
 int Session_StackDepth(void)
 {
-    return vec_size(&s_subsession_stack) + 1 + !!s_pushing;
+    int below = s_view_return ? s_view_below : 0;
+    return below + vec_size(&s_subsession_stack) + 1 + !!s_pushing;
 }
 
 uint64_t Session_ChangeTick(void)

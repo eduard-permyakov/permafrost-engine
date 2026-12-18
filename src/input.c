@@ -78,11 +78,16 @@
 /* How far a viewer may fall behind the pace asked and still catch up, in ms of real time */
 #define VIEW_BEHIND_MAX_MS  (100)
 #define MAX_TREE_DEPTH      (8)
+/* What ends a saved session that carries its replay: the replay's size and this */
+#define SAVE_REPLAY_MAGIC   "PFRPSAV"
+/* The session at the stack's root is the menus', and a game is what it pushes */
+#define GAME_DEPTH          (2)
 #define MAX_DET_NAME        (32)
 #define NFRAME_HASHES       (5)
 #define BYTE_ORDER_MARK     (0x01020304u)
 
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
+#define MAX(a, b)           ((a) > (b) ? (a) : (b))
 
 /* The top-level records of a journal; the chunks of a frame record */
 enum{
@@ -104,6 +109,7 @@ enum{
     HDR_PLATFORM,
     HDR_CLOCK,
     HDR_START,
+    HDR_DEPTH,
 };
 
 enum{
@@ -159,6 +165,10 @@ struct scan{
     uint32_t                 save_len;
     uint64_t                 tree_hash;
     char                     engine[64];
+    /* Later parts are from another engine or other scripts than the first */
+    bool                     mixed;
+    /* The session stack's depth where the recording began */
+    int                      depth;
     int32_t                  window[5];
     /* Where the records that can be played end */
     size_t                   end;
@@ -268,6 +278,9 @@ static struct bytes        s_frame_buf;
 
 /* The automatic recording: its file stays open across a session's saves */
 static bool                s_auto;
+/* The session stack's depth at the recording's start, and in the last segment */
+static int                 s_base_depth;
+static int                 s_last_depth;
 static bool                s_auto_det;
 static struct sval         s_auto_det_hash, s_auto_det_period;
 
@@ -308,6 +321,12 @@ static struct{
     uint64_t            diverged_tick;
     uint32_t            duration_ms;
     uint32_t            first_ms;
+    /* The frame's time since the replay's start, the loading between its segments left out */
+    uint32_t            rel_ms;
+    bool                new_segment;
+    /* The session is being loaded where the recorded one was */
+    bool                loading;
+    int                 base_depth;
     bool                has_first;
     double              play_ms;
     uint32_t            last_live_ms;
@@ -595,6 +614,8 @@ static void write_header(void)
     put_tlv(&hdr, HDR_START, start.data, (uint32_t)start.size);
     bytes_free(&start);
 
+    int32_t depth = s_base_depth;
+    put_tlv(&hdr, HDR_DEPTH, &depth, sizeof(depth));
     uint64_t frame_idx = g_frame_idx;
     put_tlv(&hdr, HDR_FRAME_IDX, &frame_idx, sizeof(frame_idx));
     uint64_t tick = G_SimTick();
@@ -710,21 +731,6 @@ static bool sval_equal(const struct sval *a, const struct sval *b)
     }
 }
 
-static void apply_setting(const uint8_t *data, uint32_t len)
-{
-    const char *name = (const char*)data;
-    size_t namelen = strnlen(name, len);
-    if(namelen + 1 + sizeof(struct sval) != len)
-        return;
-    struct sval recorded, curr;
-    memcpy(&recorded, data + namelen + 1, sizeof(recorded));
-    recorded.as_string[sizeof(recorded.as_string) - 1] = '\0';
-    if(Settings_Get(name, &curr) != SS_OKAY || sval_equal(&curr, &recorded))
-        return;
-    printf("[input] replay takes the recorded value of %s\n", name);
-    Settings_SetNoPersist(name, &recorded);
-}
-
 /* Takes the header: false when the journal does not fit this run */
 static bool replay_header(const uint8_t *data, uint32_t len)
 {
@@ -806,6 +812,8 @@ static bool replay_header(const uint8_t *data, uint32_t len)
                 printf("[input] warning: recorded in a %dx%d window, replayed in a %dx%d one\n",
                     window[0], window[1], s_poll.draw_w, s_poll.draw_h);
             }
+            s_view.rec_w = window[0];
+            s_view.rec_h = window[1];
             s_desktop.w = window[2];
             s_desktop.h = window[3];
             s_desktop.refresh_rate = window[4];
@@ -815,9 +823,6 @@ static bool replay_header(const uint8_t *data, uint32_t len)
             if(clen != sizeof(s_rng))
                 return false;
             memcpy(&s_rng, val, sizeof(s_rng));
-            break;
-        case HDR_SETTING:
-            apply_setting(val, clen);
             break;
         default:
             break;
@@ -1095,48 +1100,6 @@ static void auto_end(int reason)
     auto_det_end();
 }
 
-/* The automatic recording of a session, from its start: one file that holds
- * all a viewer needs
- */
-static bool auto_begin(void)
-{
-    char dir[512], path[512];
-    pf_snprintf(dir, sizeof(dir), "%s/%s", g_basepath, REPLAY_DIR);
-    make_dir(dir);
-    replay_dir_path(AUTO_FILE, path, sizeof(path));
-
-    s_out = fopen(path, "wb");
-    if(!s_out) {
-        fprintf(stderr, "[input] could not open %s: no replay is kept of this session\n", path);
-        return false;
-    }
-    s_auto = true;
-    auto_det_begin();
-    pf_strlcpy(s_record_path, path, sizeof(s_record_path));
-    live_clock(&s_clock);
-    s_rng = (uint32_t)(SDL_GetPerformanceCounter() | 1);
-    write_magic();
-    write_header();
-    if(s_start.kind == INPUT_START_SAVE && !embed_save(s_loaded_path)) {
-        fprintf(stderr, "[input] could not keep the loaded save %s: no replay is kept of this session\n",
-            s_loaded_path);
-        auto_end(END_SESSION);
-        return false;
-    }
-    flush_out();
-    return (s_out != NULL);
-}
-
-/* The same session goes on after a save: a further header, in the same file */
-static bool auto_continue(void)
-{
-    live_clock(&s_clock);
-    s_rng = (uint32_t)(SDL_GetPerformanceCounter() | 1);
-    write_header();
-    flush_out();
-    return (s_out != NULL);
-}
-
 static bool parse_start(const uint8_t *val, uint32_t len, struct start *out)
 {
     uint8_t kind, automatic;
@@ -1168,12 +1131,31 @@ static bool parse_start(const uint8_t *val, uint32_t len, struct start *out)
     return true;
 }
 
+/* Whether a later segment is from another engine or other scripts than the first */
+static bool header_differs(const struct scan *scan, const uint8_t *hdr, uint32_t len)
+{
+    size_t pos = 0;
+    uint8_t tag;
+    uint32_t clen;
+    while(get_tlv(hdr, len, &pos, &tag, &clen)) {
+        const uint8_t *val = hdr + pos;
+        pos += clen;
+        if(tag == HDR_ENGINE && (clen != strlen(scan->engine) || 0 != memcmp(val, scan->engine, clen)))
+            return true;
+        if(tag == HDR_TREE_HASH
+        && (clen != sizeof(scan->tree_hash) || 0 != memcmp(val, &scan->tree_hash, sizeof(scan->tree_hash))))
+            return true;
+    }
+    return false;
+}
+
 /* Reads a journal through, from its first header to the last record that is
  * whole. False, with the reason, when it cannot be viewed.
  */
 static bool scan_journal(const struct bytes *in, struct scan *out, char *err, size_t errlen)
 {
     memset(out, 0, sizeof(*out));
+    out->depth = 1;
     size_t pos = sizeof(JOURNAL_MAGIC) + sizeof(uint16_t);
     if(in->size < pos || 0 != memcmp(in->data, JOURNAL_MAGIC, sizeof(JOURNAL_MAGIC))) {
         pf_snprintf(err, errlen, "The file is not a replay.");
@@ -1232,6 +1214,14 @@ static bool scan_journal(const struct bytes *in, struct scan *out, char *err, si
             if(hlen == sizeof(out->tree_hash))
                 memcpy(&out->tree_hash, val, sizeof(out->tree_hash));
             break;
+        case HDR_DEPTH: {
+            int32_t depth;
+            if(hlen == sizeof(depth)) {
+                memcpy(&depth, val, sizeof(depth));
+                out->depth = MAX(depth, 1);
+            }
+            break;
+        }
         case HDR_WINDOW:
             if(hlen == sizeof(out->window))
                 memcpy(out->window, val, sizeof(out->window));
@@ -1247,7 +1237,9 @@ static bool scan_journal(const struct bytes *in, struct scan *out, char *err, si
         return false;
     }
 
+    /* The time is the frames' own: each segment's clock starts anywhere */
     uint32_t first_ms = 0, last_ms = 0;
+    bool seg_begins = true;
     out->end = pos;
     while(get_tlv(in->data, in->size, &pos, &tag, &len)) {
         const uint8_t *data = in->data + pos;
@@ -1275,13 +1267,19 @@ static bool scan_journal(const struct bytes *in, struct scan *out, char *err, si
                 }else if(ctag == CH_CLOCK && clen == sizeof(struct frame_clock)) {
                     struct frame_clock clock;
                     memcpy(&clock, val, sizeof(clock));
-                    if(!out->info.frames)
+                    if(seg_begins) {
+                        out->info.duration_ms += last_ms - first_ms;
                         first_ms = clock.ticks_ms;
+                        seg_begins = false;
+                    }
                     last_ms = clock.ticks_ms;
                 }
             }
             out->info.frames++;
-        }else if(tag != REC_HEADER) {
+        }else if(tag == REC_HEADER) {
+            seg_begins = true;
+            out->mixed |= header_differs(out, data, len);
+        }else{
             break;
         }
         out->end = pos;
@@ -1299,7 +1297,7 @@ static bool scan_journal(const struct bytes *in, struct scan *out, char *err, si
     pf_strlcpy(out->info.engine, out->engine, sizeof(out->info.engine));
     pf_strlcpy(out->info.script, out->start.script, sizeof(out->info.script));
     out->info.from_save = (out->start.kind == INPUT_START_SAVE);
-    out->info.duration_ms = last_ms - first_ms;
+    out->info.duration_ms += last_ms - first_ms;
     out->info.width = out->window[0];
     out->info.height = out->window[1];
     return true;
@@ -1340,6 +1338,9 @@ static bool scan_fits(const struct scan *scan, char *script, size_t scriptlen,
     }
     if(scan->tree_hash != tree_hash())
         warn_put(warn, warnlen, "The game's scripts have changed since the replay was recorded.");
+    if(scan->mixed)
+        warn_put(warn, warnlen, "The game was saved and gone on with in another version of the engine or its "
+            "scripts.");
     if(scan->torn)
         warn_put(warn, warnlen, "The file breaks off or is damaged part way: the replay plays up to there.");
 
@@ -1350,6 +1351,121 @@ static bool scan_fits(const struct scan *scan, char *script, size_t scriptlen,
         warn_put(warn, warnlen, text);
     }
     return true;
+}
+
+/* Where the replay a saved session carries lies in its file: false when it has none */
+static bool save_replay_find(SDL_RWops *stream, Sint64 *out_start, uint64_t *out_size)
+{
+    char magic[sizeof(SAVE_REPLAY_MAGIC)];
+    uint64_t size;
+    const Sint64 foot = sizeof(size) + sizeof(magic);
+    const Sint64 total = SDL_RWsize(stream);
+    if(total < foot || SDL_RWseek(stream, total - foot, RW_SEEK_SET) < 0
+    || SDL_RWread(stream, &size, sizeof(size), 1) != 1
+    || SDL_RWread(stream, magic, sizeof(magic), 1) != 1
+    || 0 != memcmp(magic, SAVE_REPLAY_MAGIC, sizeof(magic))
+    || !size || size > (uint64_t)(total - foot))
+        return false;
+    *out_start = total - foot - (Sint64)size;
+    *out_size = size;
+    return true;
+}
+
+static bool save_replay_read(const char *path, struct bytes *out)
+{
+    SDL_RWops *stream = SDL_RWFromFile(path, "rb");
+    if(!stream)
+        return false;
+    Sint64 start;
+    uint64_t size;
+    bool ret = false;
+    if(save_replay_find(stream, &start, &size) && SDL_RWseek(stream, start, RW_SEEK_SET) >= 0) {
+        out->data = PF_MALLOC(size);
+        out->size = out->cap = out->data ? size : 0;
+        ret = out->data && (SDL_RWread(stream, out->data, size, 1) == 1);
+    }
+    SDL_RWclose(stream);
+    return ret;
+}
+
+/* The replay of the session loaded up to its save, for the recording to go on
+ * from: false when the save has none, or none this engine can go on with
+ */
+static bool auto_take_saved(void)
+{
+    struct bytes saved = {0};
+    struct scan scan;
+    char err[256];
+    bool ret = save_replay_read(s_loaded_path, &saved)
+            && scan_journal(&saved, &scan, err, sizeof(err)) && !scan.torn
+            && (fwrite(saved.data, saved.size, 1, s_out) == 1);
+    if(ret)
+        s_base_depth = (scan.start.kind == INPUT_START_SAVE) ? GAME_DEPTH : scan.depth;
+    bytes_free(&saved);
+    return ret;
+}
+
+/* The automatic recording of a session, from its start, or from that of the
+ * game a loaded one goes on with: one file that holds all a viewer needs
+ */
+static bool auto_begin(void)
+{
+    char dir[512], path[512];
+    pf_snprintf(dir, sizeof(dir), "%s/%s", g_basepath, REPLAY_DIR);
+    make_dir(dir);
+    replay_dir_path(AUTO_FILE, path, sizeof(path));
+
+    s_out = fopen(path, "wb");
+    if(!s_out) {
+        fprintf(stderr, "[input] could not open %s: no replay is kept of this session\n", path);
+        return false;
+    }
+    s_auto = true;
+    auto_det_begin();
+    pf_strlcpy(s_record_path, path, sizeof(s_record_path));
+    live_clock(&s_clock);
+    s_rng = (uint32_t)(SDL_GetPerformanceCounter() | 1);
+
+    bool from_save = (s_start.kind == INPUT_START_SAVE);
+    if(from_save && auto_take_saved()) {
+        write_header();
+        flush_out();
+        return (s_out != NULL);
+    }
+    s_base_depth = from_save ? GAME_DEPTH : Session_StackDepth();
+    rewind(s_out);
+    write_magic();
+    write_header();
+    if(from_save && !embed_save(s_loaded_path)) {
+        fprintf(stderr, "[input] could not keep the loaded save %s: no replay is kept of this session\n",
+            s_loaded_path);
+        auto_end(END_SESSION);
+        return false;
+    }
+    flush_out();
+    return (s_out != NULL);
+}
+
+/* The game goes on after a save or in another of its sessions: a further
+ * header, in the same file
+ */
+static bool auto_continue(void)
+{
+    live_clock(&s_clock);
+    s_rng = (uint32_t)(SDL_GetPerformanceCounter() | 1);
+    write_header();
+    flush_out();
+    return (s_out != NULL);
+}
+
+/* Whether the session now begun is of the game being recorded */
+static bool auto_goes_on(void)
+{
+    if(!s_auto || s_start.kind == INPUT_START_SAVE)
+        return false;
+    if(s_start.kind == INPUT_START_SAME)
+        return true;
+    return s_last_depth >= GAME_DEPTH && Session_StackDepth() >= MAX(s_base_depth, GAME_DEPTH);
 }
 
 static void view_restore_settings(void)
@@ -1379,9 +1495,12 @@ static void view_apply_settings(const uint8_t *hdr, uint32_t len)
         recorded.as_string[sizeof(recorded.as_string) - 1] = '\0';
         if(Settings_Get(name, &curr) != SS_OKAY || sval_equal(&curr, &recorded))
             continue;
-        if(s_view.nsaved == MAX_VIEW_SETTINGS)
+        bool saved = false;
+        for(int i = 0; i < s_view.nsaved && !saved; i++)
+            saved = (0 == strcmp(s_view.saved[i].name, name));
+        if(!saved && s_view.nsaved == MAX_VIEW_SETTINGS)
             continue;
-        if(Settings_SetNoPersist(name, &recorded) != SS_OKAY)
+        if(Settings_SetNoPersist(name, &recorded) != SS_OKAY || saved)
             continue;
         pf_strlcpy(s_view.saved[s_view.nsaved].name, name, SETT_NAME_LEN);
         s_view.saved[s_view.nsaved].val = curr;
@@ -1469,6 +1588,24 @@ static void view_take_over(void)
 }
 
 /* The next header of the journal being viewed, and the save it may carry */
+static bool view_peek_header(const uint8_t **out_hdr, uint32_t *out_len, struct start *out_start)
+{
+    size_t pos = s_in_pos;
+    uint8_t tag;
+    if(!get_tlv(s_in.data, s_in.size, &pos, &tag, out_len) || tag != REC_HEADER)
+        return false;
+    *out_hdr = s_in.data + pos;
+    memset(out_start, 0, sizeof(*out_start));
+    pos = 0;
+    uint32_t len;
+    while(get_tlv(*out_hdr, *out_len, &pos, &tag, &len)) {
+        if(tag == HDR_START)
+            return parse_start(*out_hdr + pos, len, out_start);
+        pos += len;
+    }
+    return false;
+}
+
 static bool view_take_header(void)
 {
     size_t pos = s_in_pos;
@@ -1478,8 +1615,10 @@ static bool view_take_header(void)
         return false;
     const uint8_t *hdr = s_in.data + pos;
     pos += len;
+    view_apply_settings(hdr, len);
     if(!replay_header(hdr, len))
         return false;
+    s_view.new_segment = true;
     size_t next = pos;
     if(get_tlv(s_in.data, s_in.size, &next, &tag, &len) && tag == REC_SAVE)
         pos = next + len;
@@ -1510,7 +1649,7 @@ static void view_act(const struct ui_view_actions *act)
     if(act->speed >= 0 && act->speed < VIEW_NSPEEDS) {
         /* What the last speed was behind by is not made up for at the new one */
         if(act->speed != s_view.speed && s_view.has_first)
-            s_view.play_ms = s_clock.ticks_ms - s_view.first_ms;
+            s_view.play_ms = s_view.rel_ms;
         s_view.speed = act->speed;
     }
     if(act->toggle_view) {
@@ -1647,7 +1786,7 @@ static void view_controls(void)
         .speed = s_view.speed,
         .tick = s_view.ticks,
         .total_ticks = s_view.total_ticks,
-        .ms = s_view.has_first ? s_clock.ticks_ms - s_view.first_ms : 0,
+        .ms = s_view.rel_ms,
         .total_ms = s_view.duration_ms,
         .diverged_tick = s_view.diverged_tick,
         .why = s_view.why,
@@ -1738,6 +1877,7 @@ static bool view_start(const char *path, int speed, enum input_view_end at_end, 
     s_view.total_frames = scan.info.frames;
     s_view.total_ticks = scan.info.ticks;
     s_view.duration_ms = scan.info.duration_ms;
+    s_view.base_depth = (scan.start.kind == INPUT_START_SAVE) ? GAME_DEPTH : scan.depth;
     s_view.rec_w = scan.window[0];
     s_view.rec_h = scan.window[1];
     /* What is past the last whole record is never read */
@@ -1749,7 +1889,7 @@ static bool view_start(const char *path, int speed, enum input_view_end at_end, 
     for(int i = 0; i < scan.start.argc; i++)
         argv[i] = scan.start.argv[i];
     bool from_save = (scan.start.kind == INPUT_START_SAVE);
-    Session_RequestView(from_save, from_save ? save : script, scan.start.argc, argv);
+    Session_RequestView(from_save, from_save ? save : script, scan.depth, scan.start.argc, argv);
     return true;
 }
 
@@ -1777,7 +1917,8 @@ static void view_frame_begin(void)
         uint32_t len;
         bool more = get_tlv(s_in.data, s_in.size, &pos, &tag, &len);
         if(more && tag == REC_HEADER) {
-            view_end("The replay no longer follows the recording: it saved here, and this run did not.");
+            view_end("The replay no longer follows the recording: it saved or changed session here, "
+                "and this run did not.");
             s_view.still = true;
         }else if(!replay_next_frame(&end)) {
             view_end(end == END_QUIT ? "The recording quit here."
@@ -1801,11 +1942,15 @@ static void view_frame_begin(void)
     if(!s_view.still) {
         if(!s_view.has_first) {
             s_view.has_first = true;
-            s_view.first_ms = s_clock.ticks_ms;
             s_view.play_ms = 0.0;
+        }
+        if(s_view.new_segment) {
+            s_view.new_segment = false;
+            s_view.first_ms = s_clock.ticks_ms - s_view.rel_ms;
         }
         float speed = s_view_speeds[s_view.speed];
         uint32_t rel = s_clock.ticks_ms - s_view.first_ms;
+        s_view.rel_ms = rel;
         uint32_t next_rel;
         bool has_next = view_peek_frame_ms(&next_rel);
         bool shown_lately = (now - s_view.last_shown_ms < VIEW_SKIP_MAX_MS);
@@ -1934,9 +2079,21 @@ void Input_SegmentBegin(void)
             auto_end(END_SESSION);
         char discard[512];
         replay_dir_path(VIEW_DISCARD_FILE, discard, sizeof(discard));
-        remove(discard);
         bool first = s_view.armed;
         s_view.armed = false;
+        const uint8_t *hdr;
+        uint32_t len;
+        struct start start;
+        bool more = view_peek_header(&hdr, &len, &start);
+        /* The game was loaded from this save when it went on: so is the viewing */
+        if(more && !first && !s_view.loading && start.kind == INPUT_START_SAVE) {
+            s_view.loading = true;
+            view_apply_settings(hdr, len);
+            Session_RequestViewLoad(discard);
+            return;
+        }
+        s_view.loading = false;
+        remove(discard);
         S_Thread_HoldViews(true);
         if(view_take_header()) {
             if(first) {
@@ -1968,17 +2125,17 @@ void Input_SegmentBegin(void)
             Session_RequestReturn();
         }else{
             set_mode(MODE_REPLAY);
-            view_end("The replay no longer follows the recording.");
+            view_end(more ? "The replay no longer follows the recording." : "The recorded session ended here.");
         }
         return;
     }
 
-    /* The recording goes on in its file when the session is the same one, and
-     * is made anew for a session started or loaded
-     */
-    if(s_auto && s_start.kind != INPUT_START_SAME)
+    /* The recording goes on in its file through the sessions of one game */
+    bool wanted = setting_bool("pf.game.replay_recording", true);
+    if(s_auto && (!wanted || !auto_goes_on()))
         auto_end(END_SESSION);
-    if(!setting_bool("pf.game.replay_recording", true))
+    s_last_depth = Session_StackDepth();
+    if(!wanted)
         return;
     if(!s_auto && s_start.kind != INPUT_START_SCRIPT && s_start.kind != INPUT_START_SAVE)
         return;
@@ -1999,8 +2156,8 @@ void Input_SegmentBegin(void)
 void Input_SegmentEnd(bool quit)
 {
     if(s_view.active) {
-        /* A save the recording made: the journal goes on after it */
-        if(!quit && Session_Saving() && mode() == MODE_REPLAY) {
+        /* A save or a change of session the recording made: the journal goes on after it */
+        if(!quit && !s_view.returning) {
             set_mode(MODE_LIVE);
             return;
         }
@@ -2315,6 +2472,26 @@ const char *Input_External(enum input_ext kind, const char *live)
     return live;
 }
 
+bool Input_AppendReplay(SDL_RWops *stream)
+{
+    if(!s_auto || !s_out)
+        return true;
+    SDL_RWops *in = SDL_RWFromFile(s_record_path, "rb");
+    if(!in)
+        return false;
+    uint64_t size = 0;
+    uint8_t buff[64 * 1024];
+    size_t nread;
+    bool ret = true;
+    while(ret && (nread = SDL_RWread(in, buff, 1, sizeof(buff))) > 0) {
+        ret = (SDL_RWwrite(stream, buff, 1, nread) == nread);
+        size += nread;
+    }
+    SDL_RWclose(in);
+    return ret && (SDL_RWwrite(stream, &size, sizeof(size), 1) == 1)
+        && (SDL_RWwrite(stream, SAVE_REPLAY_MAGIC, sizeof(SAVE_REPLAY_MAGIC), 1) == 1);
+}
+
 bool Input_Recording(void)
 {
     /* A replayed script is told what the recorded one was */
@@ -2400,9 +2577,11 @@ void Input_ViewStartFailed(void)
         auto_det_begin();
 }
 
-bool Input_ViewAllowsRequest(bool save)
+bool Input_ViewAllowsRequest(int depth)
 {
-    if(!s_view.active || save || s_view.returning)
+    if(!s_view.active || s_view.returning)
+        return true;
+    if(Session_StackDepth() >= GAME_DEPTH && depth >= MAX(s_view.base_depth, GAME_DEPTH))
         return true;
     /* The recorded session left here: the viewing stands still instead */
     LF_STORE(&s_view.end_asked, 1, LF_REL);
