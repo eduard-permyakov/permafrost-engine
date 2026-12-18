@@ -134,6 +134,10 @@ static void subsession_clear(void)
     Cursor_ClearState();
     N_ClearState();
     S_ClearState();
+    /* What is queued is run and not dropped: the models loaded since the last
+     * frame outlive the session, and their meshes are made by it
+     */
+    Engine_FlushRenderWorkQueue();
     G_ClearRenderWork();
     G_ClearState();
     A_ClearState();

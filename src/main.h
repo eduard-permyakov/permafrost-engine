@@ -80,8 +80,9 @@ void Engine_WinDrawableSize(int *out_w, int *out_h);
 void Engine_SetRenderThreadID(SDL_threadID id);
 
 /* Execute all the currently queued render commands on the render thread. 
- * Block until it completes. This is used during initialization only to 
- * execute rendering code serially.
+ * Block until it completes. This is used to execute rendering code serially
+ * during initialization, and by the tasks that load a session, which yield
+ * to the loading screen meanwhile.
  */
 void Engine_FlushRenderWorkQueue(void);
 /* Wait for the current batch of render command to finish */

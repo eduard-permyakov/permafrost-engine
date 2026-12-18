@@ -99,6 +99,12 @@ enum engine_state{
     ENGINE_STATE_RESUMING,
 };
 
+enum flush_state{
+    FLUSH_NONE,
+    FLUSH_ASKED,
+    FLUSH_RUNNING,
+};
+
 VEC_TYPE(event, SDL_Event)
 VEC_IMPL(static inline, event, SDL_Event)
 
@@ -144,6 +150,8 @@ static bool                      s_prev_drawn = true;
 static bool                      s_image_drawn = true;
 static bool                      s_quit = false; 
 static bool                      s_shutting_down = false;
+/* A loading task's queued render commands: to be handed to the render thread, then being run by it */
+static int                       s_flush = FLUSH_NONE;     /* atomic */
 static vec_event_t               s_prev_tick_events;
 
 static SDL_Thread               *s_render_thread;
@@ -315,21 +323,6 @@ enum render_status render_thread_wait_done(void)
     }
     ret = s_rstate.status;
     s_rstate.status = RSTAT_NONE;
-    SDL_UnlockMutex(s_rstate.done_lock);
-
-    PERF_RETURN(ret);
-}
-
-enum render_status render_thread_poll(void)
-{
-    PERF_ENTER();
-    enum render_status ret;
-
-    SDL_LockMutex(s_rstate.done_lock);
-    while(s_rstate.status == RSTAT_NONE) {
-        SDL_CondWait(s_rstate.done_cond, s_rstate.done_lock);
-    }
-    ret = s_rstate.status;
     SDL_UnlockMutex(s_rstate.done_lock);
 
     PERF_RETURN(ret);
@@ -860,24 +853,24 @@ void Engine_WinDrawableSize(int *out_w, int *out_h)
 void Engine_FlushRenderWorkQueue(void)
 {
     ASSERT_IN_MAIN_THREAD();
-    enum render_status status = RSTAT_NONE;
 
     if(Sched_ActiveTID() == NULL_TID) {
 
         G_SwapBuffers();
         render_thread_start_work();
-        status = render_thread_wait_done();
+        enum render_status status = render_thread_wait_done();
+        (void)status;
         assert(status == RSTAT_DONE);
 
     }else{
-        assert(Sched_ActiveTID() != NULL_TID);
-        /* When called from task context, assume 
-         * that the render thread is started. 
+        /* The main loop drives the render thread while the task waits: it
+         * hands it the commands between two of its loading screen's frames
          */
+        assert(s_state == ENGINE_STATE_WAITING);
+        LF_STORE(&s_flush, FLUSH_ASKED, LF_REL);
         do{
-            Sched_TryYield();
-            status = render_thread_poll();
-        }while(status != RSTAT_DONE);
+            Sched_Request((struct request) { .type = SCHED_REQ_YIELD });
+        }while(LF_LOAD(&s_flush, LF_ACQ) != FLUSH_NONE);
     }
 }
 
@@ -1089,6 +1082,15 @@ int main(int argc, char **argv)
                 /* Kick off the rendering work */
                 G_SwapBuffers();
                 s_state = ENGINE_STATE_RESUMING;
+            }else if(render_status == RSTAT_DONE) {
+                /* One that yielded to show the loading screen has commands left */
+                int flush = LF_LOAD(&s_flush, LF_ACQ);
+                if(flush == FLUSH_ASKED) {
+                    G_SwapRenderWork();
+                    LF_STORE(&s_flush, FLUSH_RUNNING, LF_REL);
+                }else if(flush == FLUSH_RUNNING) {
+                    LF_STORE(&s_flush, FLUSH_NONE, LF_REL);
+                }
             }
             break;
 

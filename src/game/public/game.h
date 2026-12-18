@@ -163,6 +163,10 @@ void            G_View_SetReveal(bool on);
 void            G_View_MoveCamera(float right, float front, int zoom);
 void            G_View_Reset(void);
 void            G_SwapBuffers(void);
+/* Hands the render commands queued so far to the render thread, and nothing more
+ * of what the end of a frame does
+ */
+void            G_SwapRenderWork(void);
 
 bool            G_GetMinimapPos(float *out_x, float *out_y);
 bool            G_SetMinimapPos(float x, float y);

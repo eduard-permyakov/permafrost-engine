@@ -4757,21 +4757,26 @@ struct render_workspace *G_GetRenderWS(void)
     return &s_gs.ws[(s_gs.curr_ws_idx + 1) % 2];
 }
 
-void G_SwapBuffers(void)
+void G_SwapRenderWork(void)
 {
     ASSERT_IN_MAIN_THREAD();
 
-    int sim_idx = s_gs.curr_ws_idx;
-    int render_idx = (sim_idx + 1) % 2;
+    int render_idx = (s_gs.curr_ws_idx + 1) % 2;
 
     if(s_gs.map) {
         M_AL_ShallowCopyDirty((struct map*)s_gs.prev_tick_map, s_gs.map);
     }
 
-    g_remove_queued();
     R_ClearWS(&s_gs.ws[render_idx]);
     s_gs.curr_ws_idx = render_idx;
+}
 
+void G_SwapBuffers(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    g_remove_queued();
+    G_SwapRenderWork();
     g_change_simstate();
 }
 
