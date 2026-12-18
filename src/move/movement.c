@@ -1404,6 +1404,14 @@ static void entity_unblock(uint32_t uid)
     E_Global_Notify(EVENT_MOVABLE_ENTITY_UNBLOCK, desc, ES_ENGINE);
 }
 
+/* A garrisoned unit stands without blocking: it is held inside its building */
+static void entity_unblock_still(uint32_t uid, const struct movestate *ms)
+{
+    assert(ent_still(ms));
+    if(ms->blocking)
+        entity_unblock(uid);
+}
+
 static void entity_soft_block(uint32_t uid)
 {
     struct movestate_aux *aux = movestate_aux_get(uid);
@@ -1696,7 +1704,7 @@ static bool make_flock(const vec_entity_t *units, vec2_t target_xz,
 
         entity_reset_seek_counters(curr_ent);
         if(ent_still(ms)) {
-            entity_unblock(curr_ent); 
+            entity_unblock_still(curr_ent, ms);
             move_notify_motion_start(curr_ent, ms);
         }
 
@@ -4803,7 +4811,7 @@ static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack)
         struct movestate *ms = movestate_get(uid);
         assert(ms);
         if(ent_still(ms)) {
-            entity_unblock(uid);
+            entity_unblock_still(uid, ms);
             move_notify_motion_start(uid, ms);
         }
         ms->state = STATE_MOVING;
@@ -4822,7 +4830,7 @@ static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack)
         struct movestate *ms = movestate_get(uid);
         assert(ms);
         if(ent_still(ms)) {
-            entity_unblock(uid);
+            entity_unblock_still(uid, ms);
             move_notify_motion_start(uid, ms);
         }
         ms->state = STATE_MOVING;
@@ -4857,7 +4865,7 @@ static void do_set_change_direction(uint32_t uid, quat_t target)
     entity_reset_seek_counters(uid);
 
     if(ent_still(ms)) {
-        entity_unblock(uid);
+        entity_unblock_still(uid, ms);
         move_notify_motion_start(uid, ms);
     }
 
@@ -5003,7 +5011,7 @@ static void do_set_seek_enemies(uint32_t uid)
      * it can go back to them once the fight is over (Move_ResumeOrder).
      */
     if(ent_still(ms)) {
-        entity_unblock(uid);
+        entity_unblock_still(uid, ms);
         move_notify_motion_start(uid, ms);
     }
 
@@ -5047,7 +5055,7 @@ static void do_resume_order(uint32_t uid)
     entity_reset_seek_counters(uid);
     clear_seek_pin(uid);
     if(ent_still(ms)) {
-        entity_unblock(uid);
+        entity_unblock_still(uid, ms);
         move_notify_motion_start(uid, ms);
     }
     settle_reset(movestate_aux_get(uid));
@@ -5110,7 +5118,7 @@ static void do_set_flee(uint32_t uid, vec2_t threat_xz)
     aux->flee_prev = ent_still(ms) ? STATE_MOVING : ms->state;
 
     if(ent_still(ms)) {
-        entity_unblock(uid);
+        entity_unblock_still(uid, ms);
         move_notify_motion_start(uid, ms);
     }
 
@@ -7472,6 +7480,7 @@ static void resume_waiting_units(void)
             aux->surround_requery_tick = 0;
             if(++aux->surround_resumes >= SURROUND_MAX_RESUMES) {
                 aux->surround_resumes = 0;
+                ms->state = aux->wait_prev;
                 entity_finish_moving(uid, STATE_ARRIVED, true);
                 continue;
             }
