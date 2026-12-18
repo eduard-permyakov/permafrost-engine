@@ -283,9 +283,12 @@ static bool pos_set(uint32_t uid, vec3_t pos)
             s_flow_disp += sqrt(fdx * fdx + fdz * fdz);
         }
 
-        G_Combat_MoveRef(faction_id, old_xz, (vec2_t){pos.x, pos.z});
-        G_Region_MoveRef(uid, old_xz, (vec2_t){pos.x, pos.z});
-        G_Fog_UpdateVision(old_xz, (vec2_t){pos.x, pos.z}, faction_id, vrange);
+        /* A garrisoned unit gave up its references when it went in */
+        if(!(flags & ENTITY_FLAG_GARRISONED)) {
+            G_Combat_MoveRef(faction_id, old_xz, (vec2_t){pos.x, pos.z});
+            G_Region_MoveRef(uid, old_xz, (vec2_t){pos.x, pos.z});
+            G_Fog_UpdateVision(old_xz, (vec2_t){pos.x, pos.z}, faction_id, vrange);
+        }
     }else{
         if(!bg_ent_insert(&s_postree, pos.x, pos.z, uid))
             return false;

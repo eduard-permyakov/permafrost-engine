@@ -367,7 +367,8 @@ static void update_walking(uint32_t unit, struct holder *h)
         release(unit, "unreachable", false);
         return;
     }
-    if(!Move_Still(unit))
+    /* One garrisoned on the way stands still inside another building */
+    if(!Move_Still(unit) || (G_FlagsGet(unit) & ENTITY_FLAG_GARRISONED))
         return;
     if(at_door(unit, h->workshop)) {
         go_in(unit, h);

@@ -4208,10 +4208,12 @@ void G_SetFactionID(uint32_t uid, int faction_id)
     vec2_t xz_pos = G_Pos_GetXZ(uid);
     float vrange = G_GetVisionRange(uid);
 
-    G_Fog_RemoveVision(xz_pos, old, vrange);
-    G_Fog_AddVision(xz_pos, faction_id, vrange);
-
-    G_Combat_UpdateRef(old, faction_id, xz_pos);
+    /* A garrisoned unit gave up its vision and its reference when it went in */
+    if(!(G_FlagsGet(uid) & ENTITY_FLAG_GARRISONED)) {
+        G_Fog_RemoveVision(xz_pos, old, vrange);
+        G_Fog_AddVision(xz_pos, faction_id, vrange);
+        G_Combat_UpdateRef(old, faction_id, xz_pos);
+    }
     Move_UpdateFactionID(uid, old, faction_id);
     G_StorageSite_UpdateFaction(uid, old, faction_id);
     G_Resource_UpdateFactionID(uid, old, faction_id);

@@ -591,7 +591,9 @@ static void on_20hz_tick(void *user, void *event)
             break;
         case STATE_MOVING_TO_GARRISONABLE: {
             if(Move_Still(uid)) {
-                if(!G_EntityExists(gu_state->target) || G_EntityIsZombie(gu_state->target)) {
+                /* One gone into a workshop at its post is not at the door */
+                if(!G_EntityExists(gu_state->target) || G_EntityIsZombie(gu_state->target)
+                || (G_FlagsGet(uid) & ENTITY_FLAG_GARRISONED)) {
                     gu_state->target_rendevouz_issued = false;
                     gu_state->state = STATE_NOT_GARRISONED;
                     break;
