@@ -1137,11 +1137,13 @@ static bool under_construction(uint32_t site)
 }
 
 /* Whether the worker gathering for a site still has one to bring the load to:
- * a builder's while it is not supplied, a store while it asks for the good */
+ * a builder's while it is not supplied, a store while it asks for the good.
+ * The automation's workers ask it too, while the world stands still for them.
+ */
 static bool gathering_for_site(const struct hstate *hs)
 {
     uint32_t site = hs->gather_for;
-    if(site == NULL_UID || !G_EntityExists(site) || G_EntityIsZombie(site))
+    if(site == NULL_UID || !G_EntityExists(site) || (G_FlagsGet(site) & ENTITY_FLAG_ZOMBIE))
         return false;
     if(under_construction(site))
         return !G_Building_IsSupplied(site);
