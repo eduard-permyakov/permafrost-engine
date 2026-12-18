@@ -737,7 +737,7 @@ void Session_RequestLoad(const char *path)
     if(!Input_ViewAllowsRequest(false))
         return;
     s_request = SESH_REQ_LOAD;
-    Input_SessionLoadPath(path, s_req_path, sizeof(s_req_path));
+    pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
 }
 
 void Session_RequestPush(const char *script, int argc, char **argv)
@@ -801,6 +801,17 @@ void Session_RequestReturn(void)
 {
     s_argc = 0;
     s_request = SESH_REQ_RETURN;
+}
+
+void Session_KeepViewed(void)
+{
+    while(vec_size(&s_view_stack) > 0) {
+        SDL_RWops *stream = vec_stream_pop(&s_view_stack);
+        SDL_RWclose(stream);
+    }
+    if(s_view_return)
+        SDL_RWclose(s_view_return);
+    s_view_return = NULL;
 }
 
 bool Session_Saving(void)

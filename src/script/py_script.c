@@ -352,7 +352,8 @@ static PyObject *PyPf_session_stack_depth(PyObject *self, PyObject *args);
 static PyObject *PyPf_replay_recording(PyObject *self);
 static PyObject *PyPf_replay_save(PyObject *self, PyObject *args);
 static PyObject *PyPf_replay_check(PyObject *self, PyObject *args);
-static PyObject *PyPf_replay_start(PyObject *self, PyObject *args);
+static PyObject *PyPf_replay_start(PyObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *PyPf_replay_result(PyObject *self);
 
 static PyObject *PyPf_nearest_ent(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_ents_in_circle(PyObject *self, PyObject *args, PyObject *kwargs);
@@ -1432,11 +1433,22 @@ static PyMethodDef pf_module_methods[] = {
     "with the keys 'engine', 'script', 'from_save', 'frames', 'ticks', 'duration_ms' and 'resolution'."},
 
     {"replay_start",
-    (PyCFunction)PyPf_replay_start, METH_VARARGS,
+    (PyCFunction)PyPf_replay_start, METH_VARARGS | METH_KEYWORDS,
     "Plays the replay at the path given for viewing: the session it starts with replaces the running "
-    "one, the player's input reaches the viewer's controls alone, and the running session comes back "
-    "when the viewing ends. Returns a tuple (ok, error). The change of session is performed "
-    "asynchronously: a failure past this call is notified via an EVENT_SESSION_FAIL_LOAD event."},
+    "one, and the player's input reaches the viewer's controls alone. The optional 'speed' is 1, 2 or 4, "
+    "or 0 for as fast as it can. The optional 'at_end' says what follows the last frame: 'stay' (the "
+    "default) leaves the world standing until the viewer exits, 'return' brings the running session back "
+    "at once, and 'continue' goes on playing the replayed session with live input, dropping the running "
+    "one. An EVENT_INPUT_REPLAY_ENDED event is raised in the session that goes on. Returns a tuple "
+    "(ok, error). The change of session is performed asynchronously: a failure past this call is notified "
+    "via an EVENT_SESSION_FAIL_LOAD event."},
+
+    {"replay_result",
+    (PyCFunction)PyPf_replay_result, METH_NOARGS,
+    "Returns how the last replay played went, as a dictionary with the keys 'path', 'finished', 'why', "
+    "'frames', 'total_frames', 'ticks', 'total_ticks', 'checkpoints', 'checkpoints_diverged', "
+    "'diverged_tick' (None when no checkpoint diverged), 'frame_hashes' and 'frame_hashes_diverged'. "
+    "Returns None when there was none, and in a session of which a replay is being kept."},
 
     {"nearest_ent",
     (PyCFunction)PyPf_nearest_ent, METH_VARARGS | METH_KEYWORDS,
@@ -6079,16 +6091,58 @@ static PyObject *PyPf_replay_check(PyObject *self, PyObject *args)
         "resolution", info.width, info.height);
 }
 
-static PyObject *PyPf_replay_start(PyObject *self, PyObject *args)
+static PyObject *PyPf_replay_start(PyObject *self, PyObject *args, PyObject *kwargs)
 {
-    const char *path;
-    if(!PyArg_ParseTuple(args, "s", &path)) {
-        PyErr_SetString(PyExc_TypeError, "Expecting one argument: a path (string).");
+    static char *kwlist[] = {"path", "speed", "at_end", NULL};
+    const char *path, *at_end = "stay";
+    float speed = 1.0f;
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "s|fs", kwlist, &path, &speed, &at_end)) {
+        PyErr_SetString(PyExc_TypeError, "Expecting a path (string), and optionally 'speed' (float) and "
+            "'at_end' (string).");
+        return NULL;
+    }
+    enum input_view_end end;
+    if(0 == strcmp(at_end, "stay")) {
+        end = INPUT_VIEW_END_STAY;
+    }else if(0 == strcmp(at_end, "return")) {
+        end = INPUT_VIEW_END_RETURN;
+    }else if(0 == strcmp(at_end, "continue")) {
+        end = INPUT_VIEW_END_CONTINUE;
+    }else{
+        PyErr_SetString(PyExc_ValueError, "'at_end' must be 'stay', 'return' or 'continue'.");
         return NULL;
     }
     char err[512] = {0};
-    bool ok = Input_ReplayStart(path, err, sizeof(err));
+    bool ok = Input_ReplayStart(path, speed, end, err, sizeof(err));
     return Py_BuildValue("(Os)", ok ? Py_True : Py_False, err);
+}
+
+static PyObject *PyPf_replay_result(PyObject *self)
+{
+    struct input_replay_result res;
+    if(!Input_ReplayResult(&res))
+        Py_RETURN_NONE;
+    PyObject *tick = Py_None;
+    Py_INCREF(tick);
+    if(res.checkpoints_diverged) {
+        Py_DECREF(tick);
+        tick = PyLong_FromUnsignedLongLong(res.diverged_tick);
+        if(!tick)
+            return NULL;
+    }
+    return Py_BuildValue("{s:s,s:O,s:s,s:K,s:K,s:K,s:K,s:K,s:K,s:N,s:K,s:K}",
+        "path", res.path,
+        "finished", res.finished ? Py_True : Py_False,
+        "why", res.why,
+        "frames", (unsigned long long)res.frames,
+        "total_frames", (unsigned long long)res.total_frames,
+        "ticks", (unsigned long long)res.ticks,
+        "total_ticks", (unsigned long long)res.total_ticks,
+        "checkpoints", (unsigned long long)res.checkpoints,
+        "checkpoints_diverged", (unsigned long long)res.checkpoints_diverged,
+        "diverged_tick", tick,
+        "frame_hashes", (unsigned long long)res.frame_hashes,
+        "frame_hashes_diverged", (unsigned long long)res.frame_hashes_diverged);
 }
 
 static PyObject *PyPf_session_stack_depth(PyObject *self, PyObject *args)

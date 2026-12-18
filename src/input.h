@@ -60,9 +60,6 @@ enum input_ext{
 
 bool        Input_Init(SDL_Window *window, const char *script);
 void        Input_Shutdown(void);
-/* A replay's recorded settings, taken before the script and its map read them */
-void        Input_ApplyRecordedSettings(void);
-
 /* A journal covers the frames from the engine's entry into the running state
  * to its next session change or the end of the run
  */
@@ -79,10 +76,7 @@ enum input_start{
     INPUT_START_OTHER,
 };
 void        Input_NoteSessionStart(enum input_start kind, const char *path, int argc, char **argv);
-/* Where a session is loaded from and saved to: a replay loads the copies the
- * recording kept, and saves beside its journal
- */
-void        Input_SessionLoadPath(const char *path, char *out, size_t maxout);
+/* Where a session is saved to: a viewed replay's saves are thrown away */
 void        Input_SessionSavePath(const char *path, char *out, size_t maxout);
 
 void        Input_FrameBegin(void);
@@ -94,7 +88,6 @@ bool        Input_PollEvent(SDL_Event *out);
 int         Input_FrameSchedule(int nticks, float *inout_fraction);
 
 bool        Input_Journalling(void);
-bool        Input_Replaying(void);
 /* The frame index a replayed segment runs from, for the frame counter */
 bool        Input_ReplayFrameIdx(unsigned long *out);
 
@@ -139,9 +132,33 @@ bool        Input_ReplayCheck(const char *path, struct input_replay_info *out, c
                               char *warn, size_t warnlen);
 /* Asks for the session the replay starts with and plays it there for viewing:
  * the window's input reaches the viewer's controls alone. The session it was
- * asked from comes back when the viewing ends, or when it cannot start.
+ * asked from comes back when the viewing is left, or when it cannot start.
+ * 'speed' is 1, 2 or 4, or 0 for as fast as it can.
  */
-bool        Input_ReplayStart(const char *path, char *err, size_t errlen);
+enum input_view_end{
+    /* The world stands still until the viewer leaves */
+    INPUT_VIEW_END_STAY,
+    /* The session the viewing was asked from comes back by itself */
+    INPUT_VIEW_END_RETURN,
+    /* The session viewed goes on with live input, in place of the one that asked */
+    INPUT_VIEW_END_CONTINUE,
+};
+bool        Input_ReplayStart(const char *path, float speed, enum input_view_end at_end,
+                              char *err, size_t errlen);
+/* How the last viewing went. False when there was none, and in a session that
+ * is itself recorded or replayed.
+ */
+struct input_replay_result{
+    char     path[512];
+    char     why[128];
+    bool     finished;
+    uint64_t frames, total_frames;
+    uint64_t ticks, total_ticks;
+    uint64_t checkpoints, checkpoints_diverged;
+    uint64_t diverged_tick;
+    uint64_t frame_hashes, frame_hashes_diverged;
+};
+bool        Input_ReplayResult(struct input_replay_result *out);
 void        Input_ViewStartFailed(void);
 bool        Input_Viewing(void);
 /* False for a change of session the viewed scripts ask for, other than a

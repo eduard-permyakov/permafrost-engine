@@ -151,7 +151,7 @@ enum eventtype{
      * thread for the task that runs them
      */
     EVENT_SCRIPT_DISPATCH,
-    /* A replayed journal ran out: the window's input and the clock are live again */
+    /* A replay's viewing is over: raised in the session that goes on after it */
     EVENT_INPUT_REPLAY_ENDED,
 
     EVENT_ENGINE_LAST = 0x1ffff,

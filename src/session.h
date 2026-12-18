@@ -67,6 +67,8 @@ void     Session_RequestExec(const char *script, int argc, char **argv);
  */
 void     Session_RequestView(bool from_save, const char *path, int argc, char **argv);
 void     Session_RequestReturn(void);
+/* The session viewed stays the running one, and what was put aside is dropped */
+void     Session_KeepViewed(void);
 /* Whether the request being served, or the last one served, is a save */
 bool     Session_Saving(void);
 int      Session_StackDepth(void);
