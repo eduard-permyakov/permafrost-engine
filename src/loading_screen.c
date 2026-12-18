@@ -190,7 +190,10 @@ static const char *next_loading_screen(void)
     return ret;
 }
 
-static void draw_status_text_bounds(struct rect bounds)
+/* The text is drawn in the box's own window: a label has another, which the box
+ * covers when the frame before the loading drew no labels
+ */
+static void draw_status_text(const char *text, struct rect bounds)
 {
     const vec2_t vres = (vec2_t){1920, 1080};
     const vec2_t adj_vres = UI_ArAdjustedVRes(vres);
@@ -211,6 +214,11 @@ static void draw_status_text_bounds(struct rect bounds)
     if(nk_begin_with_vres(ctx, "__loading_screen__", 
         (struct nk_rect){adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h}, 
         flags, (struct nk_vec2i){adj_vres.x, adj_vres.y})) {
+
+        struct nk_command_buffer *canvas = nk_window_get_canvas(ctx);
+        nk_push_scissor(canvas, nk_rect(adj_bounds.x, adj_bounds.y, adj_bounds.w, adj_bounds.h));
+        nk_draw_text(canvas, nk_rect(bounds.x, bounds.y, bounds.w, bounds.h), text, strlen(text),
+            ctx->style.font, nk_rgba(0, 0, 0, 255), nk_rgba(255, 0, 0, 255));
     }
     nk_end(ctx);
     nk_style_pop_style_item(ctx);
@@ -452,9 +460,8 @@ void LoadingScreen_Tick(void)
         .h = 36
     };
 
-    draw_status_text_bounds(bounds);
+    draw_status_text(buff, bounds);
     draw_loading_animation();
-    UI_DrawText(buff, bounds, (struct rgba){255, 0, 0, 255});
     UI_LoadingScreenTick();
     UI_SetActiveFont(old_font);
 
