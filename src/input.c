@@ -75,6 +75,8 @@
 #define VIEW_NSPEEDS        (4)
 /* The longest a viewer goes without showing a frame while it catches up, in ms */
 #define VIEW_SKIP_MAX_MS    (50)
+/* How far a viewer may fall behind the pace asked and still catch up, in ms of real time */
+#define VIEW_BEHIND_MAX_MS  (100)
 #define MAX_TREE_DEPTH      (8)
 #define MAX_DET_NAME        (32)
 #define NFRAME_HASHES       (5)
@@ -1505,8 +1507,12 @@ static void view_act(const struct ui_view_actions *act)
 {
     if(act->toggle_pause && !s_view.ended)
         s_view.paused = !s_view.paused;
-    if(act->speed >= 0 && act->speed < VIEW_NSPEEDS)
+    if(act->speed >= 0 && act->speed < VIEW_NSPEEDS) {
+        /* What the last speed was behind by is not made up for at the new one */
+        if(act->speed != s_view.speed && s_view.has_first)
+            s_view.play_ms = s_clock.ticks_ms - s_view.first_ms;
         s_view.speed = act->speed;
+    }
     if(act->toggle_view) {
         s_view.free_cam = !s_view.free_cam;
         G_View_SetFreeCamera(s_view.free_cam);
@@ -1809,6 +1815,10 @@ static void view_frame_begin(void)
             s_view.skip_render = has_next && shown_lately;
         }else{
             s_view.play_ms += live_dt * speed;
+            /* A stretch too heavy for the pace plays as fast as it can, and
+             * leaves nothing to rush through after it
+             */
+            s_view.play_ms = MIN(s_view.play_ms, rel + VIEW_BEHIND_MAX_MS * speed);
             if(rel > s_view.play_ms) {
                 uint32_t wait = (uint32_t)((rel - s_view.play_ms) / speed);
                 if(wait > 0)
