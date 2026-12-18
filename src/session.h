@@ -57,10 +57,14 @@ bool     Session_ServiceRequests(struct future *result);
 void     Session_RequestSave(const char *path);
 void     Session_RequestLoad(const char *path);
 
-void     Session_RequestPush(const char *script, int argc, char **argv);
+/* A pushed or executed script is a part of the game that is being played, as a
+ * scene of a mission is, unless it starts a 'new_game': the replay kept begins
+ * anew with it, and ends when the session stack is popped below it.
+ */
+void     Session_RequestPush(const char *script, int argc, char **argv, bool new_game);
 void     Session_RequestPop(int argc, char **argv);
 void     Session_RequestPopToRoot(int argc, char **argv);
-void     Session_RequestExec(const char *script, int argc, char **argv);
+void     Session_RequestExec(const char *script, int argc, char **argv, bool new_game);
 /* Puts the running session and its stack aside and starts the one a replay
  * is viewed in: 'path' is its script, or with 'from_save' a saved session.
  * A script is told the stack is as deep as it was when recorded, 'depth'.

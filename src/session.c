@@ -105,6 +105,8 @@ static char            s_argv[MAX_ARGC][128];
 static char            s_req_path[512];
 static char            s_errbuff[512] = {0};
 static bool            s_pushing = false;
+/* The script pushed or executed starts a new game */
+static bool            s_new_game = false;
 /* What a viewing was asked from, to come back to: the session and its stack */
 static SDL_RWops      *s_view_return;
 static vec_stream_t    s_view_stack;
@@ -680,15 +682,15 @@ static struct result session_task(void* arg)
     for(int i = 0; i < s_argc; i++)
         argv[i] = s_argv[i];
     if(!result || s_current == SESH_REQ_SAVE) {
-        Input_NoteSessionStart(INPUT_START_SAME, NULL, 0, NULL);
+        Input_NoteSessionStart(INPUT_START_SAME, NULL, 0, NULL, false);
         if(s_current == SESH_REQ_VIEW)
             Input_ViewStartFailed();
     }else if(s_current == SESH_REQ_LOAD || (s_current == SESH_REQ_VIEW && s_view_from_save)) {
-        Input_NoteSessionStart(INPUT_START_SAVE, s_req_path, 0, NULL);
+        Input_NoteSessionStart(INPUT_START_SAVE, s_req_path, 0, NULL, false);
     }else if(s_current == SESH_REQ_PUSH || s_current == SESH_REQ_EXEC || s_current == SESH_REQ_VIEW) {
-        Input_NoteSessionStart(INPUT_START_SCRIPT, s_req_path, s_argc, argv);
+        Input_NoteSessionStart(INPUT_START_SCRIPT, s_req_path, s_argc, argv, s_new_game);
     }else{
-        Input_NoteSessionStart(INPUT_START_OTHER, NULL, 0, NULL);
+        Input_NoteSessionStart(INPUT_START_OTHER, NULL, 0, NULL, false);
     }
 
     int success_event = (s_current == SESH_REQ_SAVE) ? EVENT_SESSION_SAVED     
@@ -743,39 +745,41 @@ void Session_RequestSave(const char *path)
 
 void Session_RequestLoad(const char *path)
 {
-    if(!Input_ViewAllowsRequest(0))
+    if(!Input_ViewAllowsRequest(0, false))
         return;
     s_request = SESH_REQ_LOAD;
     pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
 }
 
-void Session_RequestPush(const char *script, int argc, char **argv)
+void Session_RequestPush(const char *script, int argc, char **argv, bool new_game)
 {
-    if(!Input_ViewAllowsRequest(Session_StackDepth() + 1))
+    if(!Input_ViewAllowsRequest(Session_StackDepth() + 1, new_game))
         return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
         pf_strlcpy(s_argv[i], argv[i], sizeof(s_argv[i]));
     }
+    s_new_game = new_game;
     s_request = SESH_REQ_PUSH;
     pf_snprintf(s_req_path, sizeof(s_req_path), "%s", script);
 }
 
-void Session_RequestExec(const char *script, int argc, char **argv)
+void Session_RequestExec(const char *script, int argc, char **argv, bool new_game)
 {
-    if(!Input_ViewAllowsRequest(Session_StackDepth()))
+    if(!Input_ViewAllowsRequest(Session_StackDepth(), new_game))
         return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
         pf_strlcpy(s_argv[i], argv[i], sizeof(s_argv[i]));
     }
+    s_new_game = new_game;
     s_request = SESH_REQ_EXEC;
     pf_snprintf(s_req_path, sizeof(s_req_path), "%s", script);
 }
 
 void Session_RequestPop(int argc, char **argv)
 {
-    if(!Input_ViewAllowsRequest(Session_StackDepth() - 1))
+    if(!Input_ViewAllowsRequest(Session_StackDepth() - 1, false))
         return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
@@ -786,7 +790,7 @@ void Session_RequestPop(int argc, char **argv)
 
 void Session_RequestPopToRoot(int argc, char **argv)
 {
-    if(!Input_ViewAllowsRequest(1))
+    if(!Input_ViewAllowsRequest(1, false))
         return;
     s_argc = MIN(argc, MAX_ARGC);
     for(int i = 0; i < s_argc; i++) {
@@ -803,6 +807,7 @@ void Session_RequestView(bool from_save, const char *path, int depth, int argc, 
     }
     s_view_from_save = from_save;
     s_view_below = from_save ? 0 : depth - 1;
+    s_new_game = false;
     s_request = SESH_REQ_VIEW;
     pf_snprintf(s_req_path, sizeof(s_req_path), "%s", path);
 }

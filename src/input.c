@@ -80,8 +80,6 @@
 #define MAX_TREE_DEPTH      (8)
 /* What ends a saved session that carries its replay: the replay's size and this */
 #define SAVE_REPLAY_MAGIC   "PFRPSAV"
-/* The session at the stack's root is the menus', and a game is what it pushes */
-#define GAME_DEPTH          (2)
 #define MAX_DET_NAME        (32)
 #define NFRAME_HASHES       (5)
 #define BYTE_ORDER_MARK     (0x01020304u)
@@ -278,9 +276,10 @@ static struct bytes        s_frame_buf;
 
 /* The automatic recording: its file stays open across a session's saves */
 static bool                s_auto;
-/* The session stack's depth at the recording's start, and in the last segment */
+/* The session stack's depth where the game recorded begins: below it, the game was left */
 static int                 s_base_depth;
-static int                 s_last_depth;
+/* The session was started as a new game, and not as a part of the one recorded */
+static bool                s_new_game;
 static bool                s_auto_det;
 static struct sval         s_auto_det_hash, s_auto_det_period;
 
@@ -1400,7 +1399,7 @@ static bool auto_take_saved(void)
             && scan_journal(&saved, &scan, err, sizeof(err)) && !scan.torn
             && (fwrite(saved.data, saved.size, 1, s_out) == 1);
     if(ret)
-        s_base_depth = (scan.start.kind == INPUT_START_SAVE) ? GAME_DEPTH : scan.depth;
+        s_base_depth = scan.depth;
     bytes_free(&saved);
     return ret;
 }
@@ -1432,7 +1431,7 @@ static bool auto_begin(void)
         flush_out();
         return (s_out != NULL);
     }
-    s_base_depth = from_save ? GAME_DEPTH : Session_StackDepth();
+    s_base_depth = Session_StackDepth();
     rewind(s_out);
     write_magic();
     write_header();
@@ -1465,7 +1464,7 @@ static bool auto_goes_on(void)
         return false;
     if(s_start.kind == INPUT_START_SAME)
         return true;
-    return s_last_depth >= GAME_DEPTH && Session_StackDepth() >= MAX(s_base_depth, GAME_DEPTH);
+    return !s_new_game && Session_StackDepth() >= s_base_depth;
 }
 
 static void view_restore_settings(void)
@@ -1877,7 +1876,7 @@ static bool view_start(const char *path, int speed, enum input_view_end at_end, 
     s_view.total_frames = scan.info.frames;
     s_view.total_ticks = scan.info.ticks;
     s_view.duration_ms = scan.info.duration_ms;
-    s_view.base_depth = (scan.start.kind == INPUT_START_SAVE) ? GAME_DEPTH : scan.depth;
+    s_view.base_depth = scan.depth;
     s_view.rec_w = scan.window[0];
     s_view.rec_h = scan.window[1];
     /* What is past the last whole record is never read */
@@ -2134,7 +2133,6 @@ void Input_SegmentBegin(void)
     bool wanted = setting_bool("pf.game.replay_recording", true);
     if(s_auto && (!wanted || !auto_goes_on()))
         auto_end(END_SESSION);
-    s_last_depth = Session_StackDepth();
     if(!wanted)
         return;
     if(!s_auto && s_start.kind != INPUT_START_SCRIPT && s_start.kind != INPUT_START_SAVE)
@@ -2176,8 +2174,9 @@ void Input_SegmentEnd(bool quit)
     s_loaded_path[0] = '\0';
 }
 
-void Input_NoteSessionStart(enum input_start kind, const char *path, int argc, char **argv)
+void Input_NoteSessionStart(enum input_start kind, const char *path, int argc, char **argv, bool new_game)
 {
+    s_new_game = new_game;
     if(kind == INPUT_START_SAME) {
         s_start.kind = kind;
         return;
@@ -2577,11 +2576,11 @@ void Input_ViewStartFailed(void)
         auto_det_begin();
 }
 
-bool Input_ViewAllowsRequest(int depth)
+bool Input_ViewAllowsRequest(int depth, bool new_game)
 {
     if(!s_view.active || s_view.returning)
         return true;
-    if(Session_StackDepth() >= GAME_DEPTH && depth >= MAX(s_view.base_depth, GAME_DEPTH))
+    if(!new_game && depth >= s_view.base_depth)
         return true;
     /* The recorded session left here: the viewing stands still instead */
     LF_STORE(&s_view.end_asked, 1, LF_REL);

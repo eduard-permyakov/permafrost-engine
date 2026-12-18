@@ -67,7 +67,8 @@ void        Input_SegmentBegin(void);
 void        Input_SegmentEnd(bool quit);
 /* From the session's task: how the session the next segment covers came to
  * be. A script run fresh, a save loaded, the same session going on (after a
- * save, or a change that failed), or anything else.
+ * save, or a change that failed), or anything else. With 'new_game' it is no
+ * part of the game being recorded, and a recording of its own begins with it.
  */
 enum input_start{
     INPUT_START_SCRIPT = 1,
@@ -75,7 +76,7 @@ enum input_start{
     INPUT_START_SAME,
     INPUT_START_OTHER,
 };
-void        Input_NoteSessionStart(enum input_start kind, const char *path, int argc, char **argv);
+void        Input_NoteSessionStart(enum input_start kind, const char *path, int argc, char **argv, bool new_game);
 /* Where a session is saved to: a viewed replay's saves are thrown away */
 void        Input_SessionSavePath(const char *path, char *out, size_t maxout);
 
@@ -171,7 +172,7 @@ bool        Input_Viewing(void);
  * game recorded, 'depth' being that of the session stack after it: the
  * viewing ends there with the world left standing
  */
-bool        Input_ViewAllowsRequest(int depth);
+bool        Input_ViewAllowsRequest(int depth, bool new_game);
 /* The frame takes nothing from the journal: only the picture is made again */
 bool        Input_ViewStill(void);
 /* The frame is run and not drawn, to catch up with the pace asked */

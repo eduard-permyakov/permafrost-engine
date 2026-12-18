@@ -344,8 +344,8 @@ static PyObject *PyPf_unpickle_object(PyObject *self, PyObject *args);
 static PyObject *PyPf_save_session(PyObject *self, PyObject *args);
 static PyObject *PyPf_load_session(PyObject *self, PyObject *args);
 
-static PyObject *PyPf_exec(PyObject *self, PyObject *args);
-static PyObject *PyPf_exec_push(PyObject *self, PyObject *args);
+static PyObject *PyPf_exec(PyObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *PyPf_exec_push(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_exec_pop(PyObject *self, PyObject *args);
 static PyObject *PyPf_exec_pop_to_root(PyObject *self, PyObject *args);
 static PyObject *PyPf_session_stack_depth(PyObject *self, PyObject *args);
@@ -1391,13 +1391,17 @@ static PyMethodDef pf_module_methods[] = {
     "Load a session previously saved with the 'save_session' call."},
 
     {"exec_",
-    (PyCFunction)PyPf_exec, METH_VARARGS,
+    (PyCFunction)PyPf_exec, METH_VARARGS | METH_KEYWORDS,
     "Replace the current subsession with one set up by the provided script. "
+    "With 'new_game' the script is a mission of its own and not a further scene of the one being played: the replay "
+    "kept begins anew with it. "
     "This is performed asynchronously. Failure is notified via an EVENT_SESSION_FAIL_LOAD event."},
 
     {"exec_push",
-    (PyCFunction)PyPf_exec_push, METH_VARARGS,
+    (PyCFunction)PyPf_exec_push, METH_VARARGS | METH_KEYWORDS,
     "Replace the current subsession with one set up by the provided script, saving the current subsession onto a stack. "
+    "With 'new_game' the script is a mission of its own and not a further scene of the one being played: the replay "
+    "kept begins anew with it. "
     "This is performed asynchronously. Failure is notified via an EVENT_SESSION_FAIL_LOAD event."},
 
     {"exec_pop",
@@ -5911,14 +5915,17 @@ fail:
     return NULL;
 }
 
-static PyObject *PyPf_exec(PyObject *self, PyObject *args)
+static PyObject *PyPf_exec(PyObject *self, PyObject *args, PyObject *kwargs)
 {
     const char *scriptname;
     PyObject *sargs;
+    int new_game = false;
+    static char *kwlist[] = {"script", "args", "new_game", NULL};
 
-    if(!PyArg_ParseTuple(args, "sO", &scriptname, &sargs)
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "sO|i", kwlist, &scriptname, &sargs, &new_game)
     || !PyTuple_Check(sargs)) {
-        PyErr_SetString(PyExc_TypeError, "Arguments must be a string and a tuple or arguments.");
+        PyErr_SetString(PyExc_TypeError, "Arguments must be a string and a tuple of arguments (and optionally "
+            "new_game, a boolean).");
         return NULL;
     }
 
@@ -5939,18 +5946,21 @@ static PyObject *PyPf_exec(PyObject *self, PyObject *args)
         argv[i] = PyString_AS_STRING(arg);
     }
 
-    Session_RequestExec(scriptname, argc, argv);
+    Session_RequestExec(scriptname, argc, argv, new_game);
     Py_RETURN_NONE;
 }
 
-static PyObject *PyPf_exec_push(PyObject *self, PyObject *args)
+static PyObject *PyPf_exec_push(PyObject *self, PyObject *args, PyObject *kwargs)
 {
     const char *scriptname;
     PyObject *sargs = NULL;
+    int new_game = false;
+    static char *kwlist[] = {"script", "args", "new_game", NULL};
 
-    if(!PyArg_ParseTuple(args, "s|O", &scriptname, &sargs)
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "s|Oi", kwlist, &scriptname, &sargs, &new_game)
     || (sargs && !PyTuple_Check(sargs))) {
-        PyErr_SetString(PyExc_TypeError, "Argument must be a string (and optionally a tuple of arguments).");
+        PyErr_SetString(PyExc_TypeError, "Argument must be a string (and optionally a tuple of arguments, and "
+            "new_game, a boolean).");
         return NULL;
     }
 
@@ -5971,7 +5981,7 @@ static PyObject *PyPf_exec_push(PyObject *self, PyObject *args)
         argv[i] = PyString_AS_STRING(arg);
     }
 
-    Session_RequestPush(scriptname, argc, argv);
+    Session_RequestPush(scriptname, argc, argv, new_game);
     Py_RETURN_NONE;
 }
 
