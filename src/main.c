@@ -140,6 +140,8 @@ static unsigned long             s_resume_tick;
  * Cleared at after performing the step. 
  */
 static bool                      s_step_frame = false;
+static bool                      s_prev_drawn = true;
+static bool                      s_image_drawn = true;
 static bool                      s_quit = false; 
 static bool                      s_shutting_down = false;
 static vec_event_t               s_prev_tick_events;
@@ -185,7 +187,10 @@ static void process_sdl_events(void)
 
         case SDL_KEYDOWN:
             if(event.key.keysym.sym == SDLK_q && (event.key.keysym.mod & KMOD_LALT)) {
-                s_quit = true; 
+                if(Input_Viewing())
+                    Input_ViewEnd("The recording quit here.");
+                else
+                    s_quit = true; 
             }
             break;
 
@@ -224,6 +229,11 @@ static void clear_sdl_events(void)
 
 static void on_user_quit(void *user, void *event)
 {
+    /* A viewed replay's own quit ends the viewing, not the engine */
+    if(Input_Viewing()) {
+        Input_ViewEnd("The recording quit here.");
+        return;
+    }
     s_quit = true;
 }
 
@@ -991,9 +1001,18 @@ int main(int argc, char **argv)
         }
 
         bool frame_prof = frame_prof_enabled();
+        bool still = false;
         frame_stamp(FT_BEGIN);
 
         render_maybe_enable();
+        /* The image presented is the one finished before that of the last frame's
+         * commands: it is shown unless the frame that queued it was skipped
+         */
+        if(!s_image_drawn) {
+            s_rstate.swap_buffers = false;
+        }
+        s_image_drawn = s_prev_drawn;
+        s_prev_drawn = true;
         s_rstate.timing = frame_prof;
         render_thread_start_work();
         Sched_StartBackgroundTasks();
@@ -1010,6 +1029,23 @@ int main(int argc, char **argv)
         {
             frame_stamp(FT_EVENTS);
             Input_FrameBegin();
+            if(Input_ViewQuit())
+                s_quit = true;
+            /* A viewed replay that stands still: the world is drawn again as
+             * it is, and nothing of it runs
+             */
+            if(Input_ViewStill()) {
+                still = true;
+                E_SetEngineOnly(true);
+                G_RenderStill();
+                E_SetEngineOnly(false);
+                render_status = render_thread_wait_done();
+                Sched_QuiesceWorkers();
+                G_SwapBuffers();
+                break;
+            }
+            /* A viewed replay behind its pace draws the frame and does not wait to show it */
+            s_prev_drawn = !Input_ViewSkipsRender();
             process_sdl_events();
             E_ServiceQueue(frame_ticks());
             /* The script thread's turn at the frame's events and at its view
@@ -1081,7 +1117,8 @@ int main(int argc, char **argv)
             G_SetSimState(curr_ss);
             s_step_frame = false;
         }
-        ++g_frame_idx;
+        if(!still)
+            ++g_frame_idx;
     }
 
     ss_e status;
