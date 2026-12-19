@@ -911,6 +911,7 @@ void   M_SetMinimapSize(struct map *map, int side_len);
  * Controls the minimap bounds as the screen resizes. See ui.h
  * ------------------------------------------------------------------------
  */
+int    M_GetMinimapResizeMask(const struct map *map);
 void   M_SetMinimapResizeMask(struct map *map, int resize_mask);
 
 /* ------------------------------------------------------------------------

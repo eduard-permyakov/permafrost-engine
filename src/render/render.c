@@ -1172,7 +1172,7 @@ void R_Yield(void)
 {
     ASSERT_IN_RENDER_THREAD();
 
-    if(Engine_InRunningState())
+    if(Engine_InRunningState() || s_rstate->no_yield)
         return;
 
     struct render_workspace *ws = G_GetRenderWS();

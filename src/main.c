@@ -158,6 +158,8 @@ static int                       s_flush = FLUSH_NONE;     /* atomic */
 static vec_event_t               s_prev_tick_events;
 
 static SDL_Thread               *s_render_thread;
+/* The render thread was handed work that is not yet waited for */
+static bool                      s_render_started = false;
 static struct render_sync_state  s_rstate;
 
 static Uint64                    s_frame_stamps[NFRAME_STAMPS];
@@ -273,6 +275,7 @@ static bool rstate_init(struct render_sync_state *rstate)
         goto fail_done_cond;
 
     rstate->swap_buffers = false;
+    rstate->no_yield = false;
     return true;
 
 fail_done_cond:
@@ -307,6 +310,8 @@ static int render_thread_quit(void)
 
 static void render_thread_start_work(void)
 {
+    s_render_started = true;
+
     SDL_LockMutex(s_rstate.done_lock);
     s_rstate.status = RSTAT_NONE;
     SDL_UnlockMutex(s_rstate.done_lock);
@@ -329,6 +334,7 @@ enum render_status render_thread_wait_done(void)
     ret = s_rstate.status;
     s_rstate.status = RSTAT_NONE;
     SDL_UnlockMutex(s_rstate.done_lock);
+    s_render_started = false;
 
     PERF_RETURN(ret);
 }
@@ -945,6 +951,39 @@ void Engine_WaitRenderWorkDone(void)
     }
     SDL_UnlockMutex(s_rstate.done_lock);
 
+    PERF_RETURN_VOID();
+}
+
+void Engine_FinishRenderWork(void)
+{
+    PERF_ENTER();
+    ASSERT_IN_MAIN_THREAD();
+
+    const bool in_frame = s_render_started;
+    const bool swap_buffers = s_rstate.swap_buffers;
+
+    /* One that yielded to show the loading screen has commands left */
+    if(in_frame && render_thread_wait_done() == RSTAT_YIELD) {
+        s_rstate.no_yield = true;
+        render_thread_start_work();
+        render_thread_wait_done();
+    }
+
+    G_SwapRenderWork();
+    s_rstate.no_yield = true;
+    s_rstate.swap_buffers = false;
+    render_thread_start_work();
+    render_thread_wait_done();
+    s_rstate.swap_buffers = swap_buffers;
+    s_rstate.no_yield = false;
+
+    /* The frame it is called in still waits for its own */
+    if(in_frame) {
+        SDL_LockMutex(s_rstate.done_lock);
+        s_rstate.status = RSTAT_DONE;
+        SDL_UnlockMutex(s_rstate.done_lock);
+        s_render_started = true;
+    }
     PERF_RETURN_VOID();
 }
 

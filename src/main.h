@@ -87,6 +87,10 @@ void Engine_SetRenderThreadID(SDL_threadID id);
 void Engine_FlushRenderWorkQueue(void);
 /* Wait for the current batch of render command to finish */
 void Engine_WaitRenderWorkDone(void);
+/* Run all that is queued for the render thread, at any point of a frame and
+ * without giving way to other tasks: what the commands point to can then be freed.
+ */
+void Engine_FinishRenderWork(void);
 void Engine_ClearPendingEvents(void);
 bool Engine_GetArg(const char *name, size_t maxout, char out[]);
 bool Engine_InRunningState(void);

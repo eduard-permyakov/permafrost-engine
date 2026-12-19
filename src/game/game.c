@@ -2569,29 +2569,107 @@ fail_active:
     return false;
 }
 
+/* What stood on the last map leaves the game with it, though scripts may still
+ * hold it: until they let go, it can be asked after like anything destroyed.
+ * Returns the number of entities, which the caller frees.
+ */
+static size_t g_retire_entities(uint32_t **out_uids, vec3_t **out_pos)
+{
+    const size_t max = kh_size(s_gs.active);
+    uint32_t *uids = PF_MALLOC(max * sizeof(uint32_t) + 1);
+    vec3_t *pos = PF_MALLOC(max * sizeof(vec3_t) + 1);
+    if(!uids || !pos) {
+        PF_FREE(uids);
+        PF_FREE(pos);
+        return SIZE_MAX;
+    }
+
+    size_t ret = 0;
+    uint32_t curr;
+    kh_foreach_key(s_gs.active, curr, {
+        /* The move markers are removed in G_Move_Shutdown */
+        if(!(G_FlagsGet(curr) & ENTITY_FLAG_MARKER))
+            uids[ret++] = curr;
+    });
+    /* In uid order, as the removals raise events */
+    qsort(uids, ret, sizeof(uint32_t), compare_uids);
+    for(size_t i = 0; i < ret; i++) {
+        if(G_EntityExists(uids[i]))
+            G_Zombiefy(uids[i], true);
+    }
+    /* Some took others with them, as a site does its markers */
+    size_t left = 0;
+    for(size_t i = 0; i < ret; i++) {
+        if(!G_EntityExists(uids[i]))
+            continue;
+        uids[left] = uids[i];
+        pos[left++] = G_Pos_Get(uids[i]);
+    }
+    ret = left;
+    *out_uids = uids;
+    *out_pos = pos;
+    return ret;
+}
+
 bool G_LoadMap(SDL_RWops *stream, bool update_navgrid)
 {
     PERF_ENTER();
     ASSERT_IN_MAIN_THREAD();
 
+    size_t nretired = 0;
+    uint32_t *retired = NULL;
+    vec3_t *retired_pos = NULL;
+
+    /* Where the minimap is belongs to the UI, which outlives the map */
+    const bool had_map = (s_gs.map != NULL);
+    vec2_t mm_pos = {0};
+    int mm_size = 0, mm_mask = 0;
+
+    if(had_map) {
+        M_GetMinimapPos(s_gs.map, &mm_pos);
+        mm_size = M_GetMinimapSize(s_gs.map);
+        mm_mask = M_GetMinimapResizeMask(s_gs.map);
+
+        nretired = g_retire_entities(&retired, &retired_pos);
+        if(nretired == SIZE_MAX)
+            PERF_RETURN(false);
+        /* What is queued points into the last map */
+        Engine_FinishRenderWork();
+    }
     g_clear_map_state();
 
     size_t copysize = AL_MapShallowCopySize(stream);
     s_gs.prev_tick_map = PF_MALLOC(copysize);
     if(!s_gs.prev_tick_map)
-        PERF_RETURN(false);
+        goto fail;
 
     s_gs.map = AL_MapFromPFMapStream(stream, update_navgrid);
     if(!s_gs.map)
-        PERF_RETURN(false);
+        goto fail;
 
     g_init_map();
+    if(had_map) {
+        M_SetMinimapPos(s_gs.map, mm_pos);
+        M_SetMinimapSize(s_gs.map, mm_size);
+        M_SetMinimapResizeMask(s_gs.map, mm_mask);
+    }
+    for(size_t i = 0; i < nretired; i++) {
+        G_Pos_Set(retired[i], retired_pos[i]);
+    }
+    PF_FREE(retired);
+    PF_FREE(retired_pos);
+
     M_AL_ShallowCopy((struct map*)s_gs.prev_tick_map, s_gs.map);
     R_Billboard_MapLoaded();
 
     E_Global_Notify(EVENT_NEW_GAME, s_gs.map, ES_ENGINE);
 
     PERF_RETURN(true);
+
+fail:
+    PF_FREE(retired);
+    PF_FREE(retired_pos);
+    PERF_RETURN(false);
 }
 
 void G_ClearState(void)

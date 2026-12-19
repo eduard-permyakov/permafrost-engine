@@ -362,6 +362,11 @@ void M_SetMinimapVres(struct map *map, vec2_t vres)
     map->minimap_vres = vres;
 }
 
+int M_GetMinimapResizeMask(const struct map *map)
+{
+    return map->minimap_resize_mask;
+}
+
 void M_SetMinimapResizeMask(struct map *map, int resize_mask)
 {
     map->minimap_resize_mask = resize_mask;

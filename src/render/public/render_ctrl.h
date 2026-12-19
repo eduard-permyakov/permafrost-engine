@@ -97,6 +97,10 @@ struct render_sync_state{
     /* Flag to specify if the framebuffer should be presented on
      * the screen after all commands are executed */
     bool       swap_buffers;
+    /* Set by the main thread to have all the commands run in one go, where
+     * the render thread would otherwise yield to the loading screen: with
+     * nobody drawing that one, the yields would show old images */
+    bool       no_yield;
     /* Set by the main thread to have the render thread time its frames;
      * the render thread fills the rest before signalling 'done'. The GPU
      * time is that of the frame FRAME_GPU_QUERY_LAG frames ago, or zero.
