@@ -95,13 +95,14 @@
 #define FOCUS_FILL_ALPHA    (0.15f)
 #define FOCUS_LIFT          (0.1f)
 /* The district's tint at its edge, and over how many tiles it fades out inwards */
+#define LENS_FILL_ALPHA     (0.25f)
 #define BORDER_FADE_ALPHA   (0.4f)
 #define BORDER_FADE_TILES   (3.0f)
 /* On open level ground, how many times the edge's corners are drawn towards
  * their neighbours along it, and how far from its own place one may end up */
 /* The reach of a hub whose building set none */
 #define DEFAULT_REACH       (480.0f)
-#define FOCUS_BORDER_RGB    ((vec3_t){0.78f, 0.15f, 0.18f})
+#define FOCUS_BORDER_RGB    {0.78f, 0.15f, 0.18f}
 #define HUB_TYPE            "hub"
 #define ARR_SIZE(a)         (sizeof(a)/sizeof((a)[0]))
 #define MAX(a, b)           ((a) > (b) ? (a) : (b))
@@ -135,12 +136,22 @@ struct border_tile{
     bool             valid;
 };
 
-/* How a mesh of the districts' edges is drawn: every district in its own
- * colour with its tint fading inwards, or one alone under an even tint */
+/* How a mesh of the districts' edges is drawn: each in its own colour, or all
+ * in the 'line' and 'tint' ones where given, with the tint fading inwards, or
+ * an even one where 'fill' is not below zero. With 'only', one alone.
+ */
 struct border_style{
-    int   only;
-    float fill;
-    float lift;
+    int           only;
+    float         fill;
+    float         lift;
+    const vec3_t *line;
+    const vec3_t *tint;
+};
+
+/* A part of the map's tiles, up to but not with the ends */
+struct tile_rect{
+    int r0, r1;
+    int c0, c1;
 };
 
 struct district{
@@ -172,6 +183,8 @@ static int               s_rows, s_cols;
 static struct district_ground s_ground[NUM_LAYERS];
 static bool              s_ground_dirty;
 static uint64_t          s_ground_gen;
+/* The map's tiles row by row, read when a mesh first needs them */
+static struct border_tile *s_border_tiles;
 static bool             *s_road;
 static struct field      s_fields[MAX_FACTIONS][NUM_LAYERS];
 /* Per faction, the land its hubs and the hubs it is building hold, which no
@@ -284,6 +297,8 @@ static bool update_ground(void)
     if(!s_ground_dirty)
         return true;
     fields_free();
+    PF_FREE(s_border_tiles);
+    s_border_tiles = NULL;
     for(int layer = 0; layer < NUM_LAYERS; layer++) {
         DistrictGround_Free(&s_ground[layer]);
     }
@@ -967,58 +982,6 @@ static void emit_cell_surface(vec_overlay_t *tris, int r, int c, vec4_t color)
     }
 }
 
-/* A side of a cell, in segments each at the height of the ground just
- * inside the cell, so that it follows the ground over steps and ramps */
-static void emit_cell_edge(vec_overlay_t *lines, vec2_t from, vec2_t to, vec2_t inward,
-                           int nsegs, bool dotted, vec4_t color)
-{
-    vec2_t along;
-    PFM_Vec2_Sub(&to, &from, &along);
-    PFM_Vec2_Normal(&along, &along);
-
-    for(int k = 0; k < nsegs; k++) {
-        if(dotted && (k % 2))
-            continue;
-        float t0 = (float)k / nsegs, t1 = (float)(k + 1) / nsegs;
-        vec2_t a = (vec2_t){from.x + (to.x - from.x) * t0, from.z + (to.z - from.z) * t0};
-        vec2_t b = (vec2_t){from.x + (to.x - from.x) * t1, from.z + (to.z - from.z) * t1};
-        vec2_t sa = (vec2_t){a.x + (along.x + inward.x) * 0.5f, a.z + (along.z + inward.z) * 0.5f};
-        vec2_t sb = (vec2_t){b.x + (inward.x - along.x) * 0.5f, b.z + (inward.z - along.z) * 0.5f};
-        push_vert(lines, a.x, lifted(M_HeightAtPoint(s_map, sa)), a.z, color);
-        push_vert(lines, b.x, lifted(M_HeightAtPoint(s_map, sb)), b.z, color);
-    }
-}
-
-static void emit_cell(vec_overlay_t *tris, vec_overlay_t *lines, int r, int c, vec3_t rgb)
-{
-    emit_cell_surface(tris, r, c, overlay_color(rgb, 0.25f));
-
-    struct tile_desc descs[TILES_PER_CELL * TILES_PER_CELL];
-    struct tile *tiles[TILES_PER_CELL * TILES_PER_CELL];
-    bool have[TILES_PER_CELL * TILES_PER_CELL];
-    cell_tiles(r, c, descs, tiles, have);
-    int height;
-    int nsegs = cell_level(tiles, have, &height) ? 1 : TILES_PER_CELL;
-
-    vec2_t center = cell_center(r, c);
-    const float half = CELL_SIZE * 0.5f;
-    vec2_t corners[4] = {
-        {center.x + half, center.z - half},
-        {center.x + half, center.z + half},
-        {center.x - half, center.z + half},
-        {center.x - half, center.z - half},
-    };
-    vec4_t color = overlay_color(rgb, 0.75f);
-    for(int i = 0; i < 4; i++) {
-        vec2_t from = corners[i], to = corners[(i + 1) % 4];
-        vec2_t mid = (vec2_t){(from.x + to.x) * 0.5f, (from.z + to.z) * 0.5f};
-        vec2_t inward;
-        PFM_Vec2_Sub(&center, &mid, &inward);
-        PFM_Vec2_Normal(&inward, &inward);
-        emit_cell_edge(lines, from, to, inward, nsegs, false, color);
-    }
-}
-
 static vec2_t tile_center(int tr, int tc)
 {
     return (vec2_t){
@@ -1027,44 +990,71 @@ static vec2_t tile_center(int tr, int tc)
     };
 }
 
-static void border_tiles_read(struct border_tile *tiles, int trows, int tcols)
+static bool border_tiles_read(void)
 {
+    if(s_border_tiles)
+        return true;
+    const int trows = s_rows * TILES_PER_CELL, tcols = s_cols * TILES_PER_CELL;
+    s_border_tiles = PF_MALLOC((size_t)trows * tcols * sizeof(struct border_tile));
+    if(!s_border_tiles)
+        return false;
     for(int tr = 0; tr < trows; tr++) {
     for(int tc = 0; tc < tcols; tc++) {
-        struct border_tile *bt = &tiles[tr * tcols + tc];
+        struct border_tile *bt = &s_border_tiles[tr * tcols + tc];
         bt->valid = M_Tile_DescForPoint2D(s_res, s_map_pos, tile_center(tr, tc), &bt->desc)
                  && M_TileForDesc(s_map, bt->desc, &bt->tile)
                  && !DistrictGround_Steep(bt->tile)
                  && (bt->tile->base_height >= 0
                     || M_NavPositionPathable(s_map, NAV_LAYER_GROUND_1X1, tile_center(tr, tc)));
     }}
+    return true;
+}
+
+/* The tiles of the cells that the regions with an owner are in */
+static struct tile_rect owned_rect(const int *owners)
+{
+    const struct district_ground *ground = &s_ground[LAYER_GROUND];
+    struct tile_rect ret = (struct tile_rect){s_rows, 0, s_cols, 0};
+    for(int i = 0; i < ground->nregions; i++) {
+        if(!owners[i])
+            continue;
+        int r = ground->cell[i] / s_cols, c = ground->cell[i] % s_cols;
+        ret.r0 = MIN(ret.r0, r);
+        ret.r1 = MAX(ret.r1, r + 1);
+        ret.c0 = MIN(ret.c0, c);
+        ret.c1 = MAX(ret.c1, c + 1);
+    }
+    return (struct tile_rect){
+        ret.r0 * TILES_PER_CELL, ret.r1 * TILES_PER_CELL,
+        ret.c0 * TILES_PER_CELL, ret.c1 * TILES_PER_CELL
+    };
 }
 
 /* Which district each tile is drawn as part of: the one that has the region its
  * ground is of. A district's edge thus runs along its cells', and inside them
  * along the shore or the cliff where one cuts ground off.
  */
-static void border_tiles_owner(const struct field *f, const struct border_tile *tiles, int trows, int tcols,
-                               int *owner)
+static void border_tiles_owner(const int *owners, const struct border_tile *tiles, int trows, int tcols,
+                               struct tile_rect rect, int *owner)
 {
-    for(int tr = 0; tr < trows; tr++) {
-    for(int tc = 0; tc < tcols; tc++) {
+    memset(owner, 0, (size_t)trows * tcols * sizeof(int));
+    for(int tr = rect.r0; tr < rect.r1; tr++) {
+    for(int tc = rect.c0; tc < rect.c1; tc++) {
         const int t = tr * tcols + tc;
         const vec2_t center = tile_center(tr, tc);
-        owner[t] = 0;
         /* The navigation parts a tile in four */
         for(int i = 0; i < 4 && tiles[t].valid && !owner[t]; i++) {
             int region = DistrictGround_Exact(&s_ground[LAYER_GROUND], (vec2_t){
                 center.x + ((i % 2) ? -0.25f : 0.25f) * X_COORDS_PER_TILE,
                 center.z + ((i / 2) ? 0.25f : -0.25f) * Z_COORDS_PER_TILE
             });
-            owner[t] = (region >= 0) ? f->owner[region] : 0;
+            owner[t] = (region >= 0) ? owners[region] : 0;
         }
     }}
 
     /* A lone tile shut in by one district, a rock or a pond, is drawn as its */
-    for(int tr = 1; tr < trows - 1; tr++) {
-    for(int tc = 1; tc < tcols - 1; tc++) {
+    for(int tr = MAX(rect.r0, 1); tr < MIN(rect.r1, trows - 1); tr++) {
+    for(int tc = MAX(rect.c0, 1); tc < MIN(rect.c1, tcols - 1); tc++) {
         int t = tr * tcols + tc;
         int around = owner[t - 1];
         if(!owner[t] && around && owner[t + 1] == around && owner[t - tcols] == around && owner[t + tcols] == around) {
@@ -1169,7 +1159,7 @@ static void emit_border_tile(vec_overlay_t *tris, const struct border_tile *tile
                              const struct border_style *style)
 {
     int cluster = owner[tr * tcols + tc];
-    vec3_t rgb = cluster_color(cluster, true);
+    vec3_t rgb = style->tint ? *style->tint : cluster_color(cluster, true);
     const struct border_tile *bt = &tiles[tr * tcols + tc];
     const int ccols = tcols + 1;
 
@@ -1177,11 +1167,13 @@ static void emit_border_tile(vec_overlay_t *tris, const struct border_tile *tile
     float z_lo = s_map_pos.z + tr * Z_COORDS_PER_TILE, z_hi = z_lo + Z_COORDS_PER_TILE;
     float f00 = fade[tr * ccols + tc], f01 = fade[tr * ccols + tc + 1];
     float f10 = fade[(tr + 1) * ccols + tc], f11 = fade[(tr + 1) * ccols + tc + 1];
+    /* An even tint over level ground is laid by the row */
+    const bool laid = (style->fill >= 0.0f && bt->valid && bt->tile->type == TILETYPE_FLAT);
     if(style->fill >= 0.0f) {
         f00 = f01 = f10 = f11 = style->fill;
     }
 
-    if(bt->valid && MAX(MAX(f00, f01), MAX(f10, f11)) > 0.004f) {
+    if(bt->valid && !laid && MAX(MAX(f00, f01), MAX(f10, f11)) > 0.004f) {
         if(bt->tile->type == TILETYPE_FLAT) {
             float y = lifted(bt->tile->base_height * Y_COORDS_PER_TILE) + style->lift;
             vec3_t quad[4] = {{x_hi, y, z_lo}, {x_lo, y, z_lo}, {x_lo, y, z_hi}, {x_hi, y, z_hi}};
@@ -1211,7 +1203,7 @@ static void emit_border_tile(vec_overlay_t *tris, const struct border_tile *tile
     };
     static const vec2_t inward[4] = {{0.0f, 1.0f}, {0.0f, -1.0f}, {-1.0f, 0.0f}, {1.0f, 0.0f}};
     const float line_lift = style->lift + BORDER_LINE_LIFT;
-    vec4_t color = overlay_color(style->only ? FOCUS_BORDER_RGB : rgb, BORDER_LINE_ALPHA);
+    vec4_t color = overlay_color(style->line ? *style->line : rgb, BORDER_LINE_ALPHA);
 
     for(int k = 0; k < 4; k++) {
         if(border_owner_at(owner, trows, tcols, tr + steps[k][0], tc + steps[k][1]) == cluster)
@@ -1262,37 +1254,92 @@ static void emit_border_tile(vec_overlay_t *tris, const struct border_tile *tile
     }}
 }
 
-static void emit_borders(vec_overlay_t *tris, const struct field *f, const struct border_tile *tiles,
-                         int trows, int tcols, const struct border_style *style)
+/* An even tint over the level ground of a row, a rectangle for each run of
+ * tiles at one height and of one district
+ */
+static void emit_fill_row(vec_overlay_t *tris, const struct border_tile *tiles, const int *owner, int tcols,
+                          int tr, struct tile_rect rect, const struct border_style *style)
 {
+    const float z_lo = s_map_pos.z + tr * Z_COORDS_PER_TILE;
+    for(int tc = rect.c0; tc < rect.c1;) {
+        const struct border_tile *bt = &tiles[tr * tcols + tc];
+        const int cluster = owner[tr * tcols + tc];
+        int end = tc + 1;
+        if(!cluster || (style->only && cluster != style->only) || !bt->valid || bt->tile->type != TILETYPE_FLAT) {
+            tc = end;
+            continue;
+        }
+        while(end < rect.c1 && owner[tr * tcols + end] == cluster) {
+            const struct border_tile *next = &tiles[tr * tcols + end];
+            if(!next->valid || next->tile->type != TILETYPE_FLAT || next->tile->base_height != bt->tile->base_height)
+                break;
+            end++;
+        }
+        vec3_t rgb = style->tint ? *style->tint : cluster_color(cluster, true);
+        push_flat_rect(tris, (vec2_t){s_map_pos.x - end * X_COORDS_PER_TILE, z_lo},
+            (vec2_t){s_map_pos.x - tc * X_COORDS_PER_TILE, z_lo + Z_COORDS_PER_TILE},
+            lifted(bt->tile->base_height * Y_COORDS_PER_TILE) + style->lift, overlay_color(rgb, style->fill));
+        tc = end;
+    }
+}
+
+static void emit_borders(vec_overlay_t *tris, const int *owners, const struct border_style *style)
+{
+    if(!border_tiles_read())
+        return;
+    const struct border_tile *tiles = s_border_tiles;
+    const int trows = s_rows * TILES_PER_CELL, tcols = s_cols * TILES_PER_CELL;
     const size_t ntiles = (size_t)trows * tcols, ncorners = (size_t)(trows + 1) * (tcols + 1);
+    const struct tile_rect rect = owned_rect(owners);
     int *owner = PF_MALLOC(ntiles * sizeof(int));
     bool *edge = PF_MALLOC(ncorners * sizeof(bool));
-    float *fade = PF_MALLOC(ncorners * sizeof(float));
+    float *fade = PF_CALLOC(ncorners, sizeof(float));
 
     if(owner && edge && fade) {
-        border_tiles_owner(f, tiles, trows, tcols, owner);
-        border_fade(owner, trows, tcols, edge, fade);
-        for(int tr = 0; tr < trows; tr++) {
-        for(int tc = 0; tc < tcols; tc++) {
-            int cluster = owner[tr * tcols + tc];
-            if(cluster && (!style->only || cluster == style->only)) {
-                emit_border_tile(tris, tiles, owner, fade, trows, tcols, tr, tc, style);
+        border_tiles_owner(owners, tiles, trows, tcols, rect, owner);
+        if(style->fill < 0.0f) {
+            border_fade(owner, trows, tcols, edge, fade);
+        }
+        for(int tr = rect.r0; tr < rect.r1; tr++) {
+            if(style->fill >= 0.0f) {
+                emit_fill_row(tris, tiles, owner, tcols, tr, rect, style);
             }
-        }}
+            for(int tc = rect.c0; tc < rect.c1; tc++) {
+                int cluster = owner[tr * tcols + tc];
+                if(cluster && (!style->only || cluster == style->only)) {
+                    emit_border_tile(tris, tiles, owner, fade, trows, tcols, tr, tc, style);
+                }
+            }
+        }
     }
     PF_FREE(owner);
     PF_FREE(edge);
     PF_FREE(fade);
 }
 
-/* Lays the districts, or the cells a hub would take, over the ground once,
+/* The land a hub being placed would take, all in white */
+static void emit_preview(vec_overlay_t *tris)
+{
+    const size_t nregions = s_ground[LAYER_GROUND].nregions;
+    static const vec3_t white = {1.0f, 1.0f, 1.0f};
+    int *owners = PF_MALLOC((nregions + 1) * sizeof(int));
+    if(!owners || !s_preview_taken) {
+        PF_FREE(owners);
+        return;
+    }
+    for(int i = 0; i < nregions; i++) {
+        owners[i] = s_preview_taken[i];
+    }
+    emit_borders(tris, owners, &(struct border_style){.fill = LENS_FILL_ALPHA, .line = &white, .tint = &white});
+    PF_FREE(owners);
+}
+
+/* Lays the districts, or the land a hub would take, over the ground once,
  * for the render thread to keep drawing until they change */
 static void build_mesh(int slot, uint16_t factions)
 {
-    vec_overlay_t tris, lines;
+    vec_overlay_t tris;
     vec_overlay_init(&tris);
-    vec_overlay_init(&lines);
 
     if(slot == MESH_LENS) {
         for(int r = 0; s_lens && r < s_rows; r++) {
@@ -1305,61 +1352,42 @@ static void build_mesh(int slot, uint16_t factions)
         }}
     }
 
-    struct border_tile *border_tiles = NULL;
-    if(slot == MESH_BORDERS || slot == MESH_FOCUS) {
-        const int trows = s_rows * TILES_PER_CELL, tcols = s_cols * TILES_PER_CELL;
-        border_tiles = PF_MALLOC((size_t)trows * tcols * sizeof(struct border_tile));
-        if(border_tiles) {
-            border_tiles_read(border_tiles, trows, tcols);
-        }
-    }
-
+    static const vec3_t focus_rgb = FOCUS_BORDER_RGB;
     for(int fac = 0; slot != MESH_LENS && !s_ground_dirty && fac < MAX_FACTIONS; fac++) {
 
         if(!(factions & (0x1 << fac)))
             continue;
-        if(slot == MESH_PREVIEW && fac != s_preview_faction)
-            continue;
-        const struct field *f = &s_fields[fac][LAYER_GROUND];
-        if((slot == MESH_DISTRICTS || slot == MESH_FOCUS || slot == MESH_BORDERS) && !f->owner)
-            continue;
-
-        for(int r = 0; r < s_rows; r++) {
-        for(int c = 0; c < s_cols; c++) {
-            int region = s_ground[LAYER_GROUND].main[r * s_cols + c];
-            if(region < 0)
-                continue;
-            if(slot == MESH_PREVIEW && s_preview_taken[region]) {
-                emit_cell(&tris, &lines, r, c, (vec3_t){1.0f, 1.0f, 1.0f});
-            }else if(slot == MESH_DISTRICTS && f->owner[region]) {
-                emit_cell(&tris, &lines, r, c, cluster_color(f->owner[region], true));
+        if(slot == MESH_PREVIEW) {
+            if(fac == s_preview_faction) {
+                emit_preview(&tris);
             }
-        }}
-        if(slot == MESH_BORDERS && border_tiles) {
-            emit_borders(&tris, f, border_tiles, s_rows * TILES_PER_CELL, s_cols * TILES_PER_CELL,
-                &(struct border_style){.only = 0, .fill = -1.0f, .lift = 0.0f});
-        }else if(slot == MESH_FOCUS && border_tiles) {
-            emit_borders(&tris, f, border_tiles, s_rows * TILES_PER_CELL, s_cols * TILES_PER_CELL,
-                &(struct border_style){.only = s_focus, .fill = FOCUS_FILL_ALPHA, .lift = FOCUS_LIFT});
+            continue;
+        }
+        const int *owners = s_fields[fac][LAYER_GROUND].owner;
+        if(!owners)
+            continue;
+        if(slot == MESH_DISTRICTS) {
+            emit_borders(&tris, owners, &(struct border_style){.fill = LENS_FILL_ALPHA});
+        }else if(slot == MESH_BORDERS) {
+            emit_borders(&tris, owners, &(struct border_style){.fill = -1.0f});
+        }else if(slot == MESH_FOCUS) {
+            emit_borders(&tris, owners, &(struct border_style){
+                .only = s_focus, .fill = FOCUS_FILL_ALPHA, .lift = FOCUS_LIFT, .line = &focus_rgb});
         }
     }
-    PF_FREE(border_tiles);
 
-    size_t ntri_verts = vec_size(&tris), nline_verts = vec_size(&lines);
-    vec_overlay_concat(&tris, &lines);
-    size_t total = vec_size(&tris);
+    size_t ntri_verts = vec_size(&tris), nline_verts = 0;
     R_PushCmd((struct rcmd){
         .func = R_GL_MapOverlayMeshSet,
         .nargs = 4,
         .args = {
             R_PushArg(&slot, sizeof(slot)),
-            total ? R_PushArg(tris.array, total * sizeof(struct overlay_vert)) : NULL,
+            ntri_verts ? R_PushArg(tris.array, ntri_verts * sizeof(struct overlay_vert)) : NULL,
             R_PushArg(&ntri_verts, sizeof(ntri_verts)),
             R_PushArg(&nline_verts, sizeof(nline_verts)),
         },
     });
     vec_overlay_destroy(&tris);
-    vec_overlay_destroy(&lines);
 
     s_mesh_dirty[slot] = false;
     s_mesh_factions[slot] = factions;
@@ -1474,6 +1502,8 @@ void G_District_Shutdown(void)
     E_Global_Unregister(EVENT_RENDER_3D_POST, on_render_3d);
 
     fields_free();
+    PF_FREE(s_border_tiles);
+    s_border_tiles = NULL;
     for(int layer = 0; layer < NUM_LAYERS; layer++) {
         DistrictGround_Free(&s_ground[layer]);
     }
