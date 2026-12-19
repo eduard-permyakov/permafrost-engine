@@ -42,6 +42,7 @@
 #include "public/script.h"
 #include "../camera/public/camera.h"
 #include "../camera/public/cam_pan.h"
+#include "../config.h"
 #include "../entity.h"
 #include "../lib/public/pf_math.h"
 #include "../map/public/map.h"
@@ -102,6 +103,8 @@ static PyObject *PyCamera_get_sensitivity(PyCameraObject *self, void *closure);
 static int       PyCamera_set_sensitivity(PyCameraObject *self, PyObject *value, void *closure);
 static PyObject *PyCamera_get_projection_mode(PyCameraObject *self, void *closure);
 static int       PyCamera_set_projection_mode(PyCameraObject *self, PyObject *value, void *closure);
+static PyObject *PyCamera_get_draw_distance(PyCameraObject *self, void *closure);
+static int       PyCamera_set_draw_distance(PyCameraObject *self, PyObject *value, void *closure);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -187,6 +190,11 @@ static PyGetSetDef PyCamera_getset[] = {
     (getter)PyCamera_get_projection_mode, (setter)PyCamera_set_projection_mode,
     "The camera's projection mode. Can be one of pf.CAM_PROJ_PERSPECTIVE or "
     "pf.CAM_PROJ_ORTHOGRAPHIC.",
+    NULL},
+    {"draw_distance",
+    (getter)PyCamera_get_draw_distance, (setter)PyCamera_set_draw_distance,
+    "How far from the camera the world is drawn, in OpenGL units: 1000 unless set, and 2000 at the most. "
+    "The distances of the haze scale with it.",
     NULL},
     {NULL}  /* Sentinel */
 };
@@ -633,7 +641,7 @@ static PyObject *PyCamera_pickle(PyCameraObject *self, PyObject *args, PyObject 
     Py_DECREF(sens);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *projection = PyInt_FromLong(Camera_GetProjection(self->cam));
+    PyObject *projection = Py_BuildValue("(if)", Camera_GetProjection(self->cam), Camera_GetDrawDistance(self->cam));
     CHK_TRUE(projection, fail_pickle);
     status = S_PickleObjgraph(projection, stream);
     Py_DECREF(projection);
@@ -707,6 +715,17 @@ static PyObject *PyCamera_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
         goto fail_unpickle;
     }
 
+    /* A save from before cameras had a draw distance holds the projection alone */
+    float draw_distance = CONFIG_DRAWDIST;
+    int projection_mode;
+    if(PyTuple_Check(projection)) {
+        if(!PyArg_ParseTuple(projection, "if", &projection_mode, &draw_distance))
+            goto fail_unpickle;
+        Py_DECREF(projection);
+        if(!(projection = PyInt_FromLong(projection_mode)))
+            goto fail_unpickle;
+    }
+
     if(PyInt_AS_LONG(active)) {
         cam_obj = s_active_cam;
         Py_INCREF(cam_obj);
@@ -745,6 +764,7 @@ static PyObject *PyCamera_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
 
     if(!cam_obj)
         goto fail_unpickle;
+    Camera_SetDrawDistance(((PyCameraObject*)cam_obj)->cam, draw_distance);
 
     Py_ssize_t nread = SDL_RWseek(stream, 0, RW_SEEK_CUR);
     ret = Py_BuildValue("(Oi)", cam_obj, (int)nread);
@@ -937,6 +957,25 @@ static int PyCamera_set_projection_mode(PyCameraObject *self, PyObject *value, v
     }
 
     Camera_SetProjection(self->cam, mode);
+    return 0;
+}
+
+static PyObject *PyCamera_get_draw_distance(PyCameraObject *self, void *closure)
+{
+    return PyFloat_FromDouble(Camera_GetDrawDistance(self->cam));
+}
+
+static int PyCamera_set_draw_distance(PyCameraObject *self, PyObject *value, void *closure)
+{
+    double distance = value ? PyFloat_AsDouble(value) : -1.0;
+    if(PyErr_Occurred())
+        return -1;
+    if(!(distance >= CAM_DRAWDIST_MIN && distance <= CAM_DRAWDIST_MAX)) {
+        PyErr_Format(PyExc_ValueError, "The draw distance must be from %d to %d.",
+            (int)CAM_DRAWDIST_MIN, (int)CAM_DRAWDIST_MAX);
+        return -1;
+    }
+    Camera_SetDrawDistance(self->cam, distance);
     return 0;
 }
 

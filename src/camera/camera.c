@@ -79,6 +79,7 @@ struct camera {
     struct bound_box bounds;
 
     enum cam_projection projection;
+    float               draw_distance;
 };
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -127,7 +128,7 @@ static void camera_ortho_extents(const struct camera *cam, float aspect,
      * the ground plane, so that toggling the projection keeps the view scale.
      */
     float focal = (cam->front.y < -EPSILON) ? (cam->pos.y / -cam->front.y)
-                                            : (CONFIG_DRAWDIST / 2.0f);
+                                            : (cam->draw_distance / 2.0f);
     float half_h = focal * tan(CAM_FOV_RAD / 2.0f);
     float half_w = half_h * aspect;
 
@@ -175,6 +176,7 @@ struct camera *Camera_New(void)
     if(!ret)
         return NULL;
 
+    ret->draw_distance = CONFIG_DRAWDIST;
     return ret;
 }
 
@@ -424,7 +426,7 @@ void Camera_TickFinishPerspective(struct camera *cam)
     /* Set the projection matrix for the vertex shader */
     int w, h;
     Engine_WinDrawableSize(&w, &h);
-    PFM_Mat4x4_MakePerspective(DEG_TO_RAD(45.0f), ((GLfloat)w)/h, CAM_Z_NEAR_DIST, CONFIG_DRAWDIST, &proj);
+    PFM_Mat4x4_MakePerspective(DEG_TO_RAD(45.0f), ((GLfloat)w)/h, CAM_Z_NEAR_DIST, cam->draw_distance, &proj);
 
     R_PushCmd((struct rcmd){
         .func = R_GL_SetProj,
@@ -457,7 +459,7 @@ void Camera_TickFinishPerspectiveUpsideDown(struct camera *cam)
     /* Set the projection matrix for the vertex shader */
     int w, h;
     Engine_WinDrawableSize(&w, &h);
-    PFM_Mat4x4_MakePerspective(DEG_TO_RAD(45.0f), ((GLfloat)w)/h, CAM_Z_NEAR_DIST, CONFIG_DRAWDIST, &proj);
+    PFM_Mat4x4_MakePerspective(DEG_TO_RAD(45.0f), ((GLfloat)w)/h, CAM_Z_NEAR_DIST, cam->draw_distance, &proj);
 
     vec3_t scale = (vec3_t){1.0f, -1.0f, 1.0f};
     mat4x4_t scale_mat;
@@ -496,7 +498,7 @@ void Camera_TickFinishOrthographic(struct camera *cam, vec2_t bot_left, vec2_t t
     });
     
     /* Set the projection matrix for the vertex shader */
-    PFM_Mat4x4_MakeOrthographic(bot_left.raw[0], top_right.raw[0], bot_left.raw[1], top_right.raw[1], CAM_Z_NEAR_DIST, CONFIG_DRAWDIST, &proj);
+    PFM_Mat4x4_MakeOrthographic(bot_left.raw[0], top_right.raw[0], bot_left.raw[1], top_right.raw[1], CAM_Z_NEAR_DIST, cam->draw_distance, &proj);
     R_PushCmd((struct rcmd){
         .func = R_GL_SetProj,
         .nargs = 1,
@@ -515,6 +517,16 @@ enum cam_projection Camera_GetProjection(const struct camera *cam)
 void Camera_SetProjection(struct camera *cam, enum cam_projection proj)
 {
     cam->projection = proj;
+}
+
+float Camera_GetDrawDistance(const struct camera *cam)
+{
+    return cam->draw_distance;
+}
+
+void Camera_SetDrawDistance(struct camera *cam, float distance)
+{
+    cam->draw_distance = distance;
 }
 
 void Camera_GetOrthoExtents(const struct camera *cam, vec2_t *out_bot_left, vec2_t *out_top_right)
@@ -587,9 +599,9 @@ void Camera_MakeProjMat(const struct camera *cam, mat4x4_t *out)
         vec2_t bot_left, top_right;
         camera_ortho_extents(cam, aspect, &bot_left, &top_right);
         PFM_Mat4x4_MakeOrthographic(bot_left.raw[0], top_right.raw[0],
-            bot_left.raw[1], top_right.raw[1], 0.1f, CONFIG_DRAWDIST, out);
+            bot_left.raw[1], top_right.raw[1], 0.1f, cam->draw_distance, out);
     }else{
-        PFM_Mat4x4_MakePerspective(CAM_FOV_RAD, aspect, 0.1f, CONFIG_DRAWDIST, out);
+        PFM_Mat4x4_MakePerspective(CAM_FOV_RAD, aspect, 0.1f, cam->draw_distance, out);
     }
 }
 
@@ -603,10 +615,10 @@ void Camera_MakeFrustum(const struct camera *cam, struct frustum *out)
         vec2_t bot_left, top_right;
         camera_ortho_extents(cam, aspect_ratio, &bot_left, &top_right);
         C_MakeFrustumOrthographic(cam->pos, cam->up, cam->front,
-            top_right.raw[0], top_right.raw[1], CAM_Z_NEAR_DIST, CONFIG_DRAWDIST, out);
+            top_right.raw[0], top_right.raw[1], CAM_Z_NEAR_DIST, cam->draw_distance, out);
     }else{
         C_MakeFrustum(cam->pos, cam->up, cam->front, aspect_ratio, CAM_FOV_RAD,
-            CAM_Z_NEAR_DIST, CONFIG_DRAWDIST, out);
+            CAM_Z_NEAR_DIST, cam->draw_distance, out);
     }
 }
 

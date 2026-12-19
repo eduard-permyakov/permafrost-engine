@@ -150,7 +150,10 @@ void R_GL_Haze_Begin(const struct camera *cam, const struct scene_haze *haze)
 {
     ASSERT_IN_RENDER_THREAD();
 
+    const float scale = Camera_GetDrawDistance(cam) / CONFIG_DRAWDIST;
     s_ctx.haze = *haze;
+    s_ctx.haze.start *= scale;
+    s_ctx.haze.end *= scale;
     s_ctx.orthographic = (Camera_GetProjection(cam) == CAM_PROJ_ORTHOGRAPHIC);
     if(!R_GL_SkyboxHasHorizon()) {
         s_ctx.haze.strength = 0.0f;
@@ -162,7 +165,7 @@ void R_GL_Haze_Begin(const struct camera *cam, const struct scene_haze *haze)
     mat4x4_t view, proj, both;
     Camera_MakeViewMat(cam, &view);
     /* What the world is drawn with, where Camera_MakeProjMat has a nearer plane */
-    PFM_Mat4x4_MakePerspective(CAM_FOV_RAD, ((GLfloat)w)/h, CAM_Z_NEAR_DIST, CONFIG_DRAWDIST, &proj);
+    PFM_Mat4x4_MakePerspective(CAM_FOV_RAD, ((GLfloat)w)/h, CAM_Z_NEAR_DIST, Camera_GetDrawDistance(cam), &proj);
     view.cols[3][0] = 0.0f;
     view.cols[3][1] = 0.0f;
     view.cols[3][2] = 0.0f;

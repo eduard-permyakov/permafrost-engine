@@ -3535,6 +3535,7 @@ void G_View_SetFreeCamera(bool on)
         return;
     const struct camera *from = s_gs.active_cam;
     Camera_SetProjection(s_view_cam, Camera_GetProjection(from));
+    Camera_SetDrawDistance(s_view_cam, Camera_GetDrawDistance(from));
     Camera_SetPitchAndYaw(s_view_cam, Camera_GetPitch(from), Camera_GetYaw(from));
     Camera_SetSpeed(s_view_cam, Camera_GetSpeed(from));
     Camera_SetSens(s_view_cam, Camera_GetSens(from));

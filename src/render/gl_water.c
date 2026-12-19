@@ -407,6 +407,7 @@ static void render_reflection_tex(bool on, struct render_input in,
     cam_dir.y *= -1.0f;
     Camera_SetPos(cam, cam_pos);
     Camera_SetDir(cam, cam_dir);
+    Camera_SetDrawDistance(cam, Camera_GetDrawDistance(in.cam));
 
     /* The reflection must use the same projection as the main camera so that it
      * lines up when sampled via projective texturing. */
@@ -555,7 +556,7 @@ static void setup_cam_uniforms(GLuint shader_prog, const struct camera *cam)
 
     R_GL_StateSet(GL_U_CAM_FAR, (struct uval){
         .type = UTYPE_FLOAT,
-        .val.as_float = CONFIG_DRAWDIST
+        .val.as_float = Camera_GetDrawDistance(cam)
     });
     R_GL_StateInstall(GL_U_CAM_FAR, shader_prog);
 

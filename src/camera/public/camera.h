@@ -50,6 +50,8 @@ struct bound_box{
 };
 
 #define CAM_Z_NEAR_DIST     (5.0f)
+#define CAM_DRAWDIST_MIN    (100.0f)
+#define CAM_DRAWDIST_MAX    (2000.0f)
 #define CAM_FOV_RAD         (M_PI/4.0f)
 
 enum cam_projection{
@@ -106,6 +108,11 @@ void           Camera_TickFinish(struct camera *cam);
 
 enum cam_projection Camera_GetProjection(const struct camera *cam);
 void                Camera_SetProjection(struct camera *cam, enum cam_projection proj);
+
+/* How far the world is drawn, CONFIG_DRAWDIST unless set. The haze's distances
+ * are for that one, and scale with it. */
+float          Camera_GetDrawDistance(const struct camera *cam);
+void           Camera_SetDrawDistance(struct camera *cam, float distance);
 
 /* The orthographic view-volume extents this camera would use, matching its
  * orthographic projection matrix. */
