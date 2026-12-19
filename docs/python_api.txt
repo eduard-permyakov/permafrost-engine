@@ -10,6 +10,14 @@ Use this script as the engine argument to generate up-to-date API documentation.
 BUILT-IN FUNCTIONS
 ********************************************************************************
 
+    [_dispatch_events]
+    ----------------------------------------------------------------------------
+    Hands the waiting events to their handlers. For the engine's own event task.
+
+    [_ui_frame]
+    ----------------------------------------------------------------------------
+    Draws a frame of the windows. For the engine's own frame task.
+
     [activate_named_cursor]
     ----------------------------------------------------------------------------
     Make a cursor (specified by name) the currently displayed cursor.
@@ -19,24 +27,142 @@ BUILT-IN FUNCTIONS
     Make a cursor (specified by CURSOR enum type) the currently displayed
     cursor.
 
+    [add_decal]
+    ----------------------------------------------------------------------------
+    Place an image (specified as a path relative to the base directory) on the
+    map surface. Takes the image path, the XZ position of its centre and its XZ
+    dimensions, followed by an optional 'rotation' (degrees), 'alpha' and
+    'hide_foliage' (no foliage where the decal is mostly opaque). Returns the
+    new decal's integer ID.
+
     [add_faction]
     ----------------------------------------------------------------------------
     Add a new faction with the specified name and color. By default, this
     faction is mutually at peace with every other existing faction. By default,
     new factions are player-controllable.
 
+    [add_road]
+    ----------------------------------------------------------------------------
+    Place a road on the specified (row, column) road tile, linked to nothing.
+    Returns False when the tile is off the map.
+
     [attack_in_formation]
     ----------------------------------------------------------------------------
     Order the specified units to arrange themselves at the target location and
     orientation, attacking any enemies along the way.
 
+    [awaits_builders]
+    ----------------------------------------------------------------------------
+    Takes a site. Returns a tuple of whether it waits for builders because its
+    faction's crew is all busy, how many of the crew are, and the crew's size.
+
+    [carry_lanes]
+    ----------------------------------------------------------------------------
+    Takes a faction ID. Returns what is wanted carried between its districts as
+    of the last planning pass: [(from district, to district, good, planned for
+    the carts, seconds to the carts' last delivery, sent with workers, wanted
+    with nobody to bring it), ...].
+
+    [carry_out_mode]
+    ----------------------------------------------------------------------------
+    Takes a district ID. Returns whether its workers carry its goods to other
+    districts: pf.CARRY_OUT_AUTO (for loads they would deliver before the carts
+    could), pf.CARRY_OUT_ON or pf.CARRY_OUT_OFF.
+
+    [chain_offer]
+    ----------------------------------------------------------------------------
+    Takes an entity UID, a process name and a number of posts: the entity runs
+    the process, a cycle at a time at each post. Returns whether the process is
+    known.
+
+    [chain_set_process]
+    ----------------------------------------------------------------------------
+    Takes a name, a dictionary of the goods a cycle uses and their amounts, one
+    of those it makes, and a cycle's seconds. Describes a step of the supply
+    chain to the engine, replacing one of the name. Returns whether it was
+    taken.
+
+    [chain_set_sink]
+    ----------------------------------------------------------------------------
+    Takes a faction ID, a name of the caller's, a good and a rate a minute at
+    which the good leaves the supply chain, replacing the faction's sink of
+    that name; a rate of 0 removes it.
+
+    [chain_walk]
+    ----------------------------------------------------------------------------
+    Takes a faction ID. Walks its supply chain from its sinks back to the goods
+    gathered and returns a tuple of two lists of dictionaries: the goods (name,
+    demand, final, depth, makers, gathered, capacity, pace, places,
+    places_held, hands, stock_target) and the processes (process, cycle_s,
+    cycles, capacity, workshops, posts, manned, hands, crowding). A capacity or
+    places under 0 has no bound.
+
+    [chain_withdraw]
+    ----------------------------------------------------------------------------
+    Takes an entity UID. It runs no process any more.
+
+    [clear_decals]
+    ----------------------------------------------------------------------------
+    Remove all decals from the map.
+
     [clear_group_highlight]
     ----------------------------------------------------------------------------
     Stop outlining a group's members.
 
+    [clear_roads]
+    ----------------------------------------------------------------------------
+    Remove all roads from the map.
+
     [clear_unit_selection]
     ----------------------------------------------------------------------------
     Clear the current unit seleciton.
+
+    [closest_adjacent_pos]
+    ----------------------------------------------------------------------------
+    Takes a unit and a building. Returns the (X, Z) spot the unit makes for to
+    stand beside the building, as the navigation picks it, or None when there
+    is none.
+
+    [cluster_anchor]
+    ----------------------------------------------------------------------------
+    Returns the building that anchors the cluster with the specified ID, or
+    None.
+
+    [cluster_colour]
+    ----------------------------------------------------------------------------
+    Returns the (R, G, B) colour the cluster with the specified ID is told
+    apart by, or None.
+
+    [cluster_members]
+    ----------------------------------------------------------------------------
+    Returns a list of the buildings in the cluster with the specified ID,
+    oldest first.
+
+    [cluster_preview_join]
+    ----------------------------------------------------------------------------
+    Takes a cluster type, a faction ID, an (X, Z) position and a link radius.
+    Returns the ID of the cluster a building placed there would join, or 0 if
+    it would start one.
+
+    [clusters]
+    ----------------------------------------------------------------------------
+    Returns a sorted list of the IDs of every cluster, or of those of the
+    'type' and the 'faction' given as keywords.
+
+    [crew_busy]
+    ----------------------------------------------------------------------------
+    Takes a faction ID. Returns how many of its workers of no district are
+    building or bound for a site.
+
+    [crew_follows_sites]
+    ----------------------------------------------------------------------------
+    Takes a faction ID. Returns whether the size of its crew is left to the
+    automation.
+
+    [crew_size]
+    ----------------------------------------------------------------------------
+    Takes a faction ID. Returns how many of its workers of no district build at
+    once.
 
     [ctrl_pressed]
     ----------------------------------------------------------------------------
@@ -45,6 +171,26 @@ BUILT-IN FUNCTIONS
     [curr_music]
     ----------------------------------------------------------------------------
     Return the name of the currently playing music track, or None.
+
+    [debug_desc]
+    ----------------------------------------------------------------------------
+    Takes 'move', 'build', 'harvest' or 'garrison' and an entity. Returns a
+    line on the entity's state in that part of the engine, for probes.
+
+    [decal_image_size]
+    ----------------------------------------------------------------------------
+    Returns the (width, height) in pixels of the image at the specified path
+    (relative to the base directory).
+
+    [decals_at]
+    ----------------------------------------------------------------------------
+    Returns a list of the IDs of the decals covering the specified XZ position,
+    top-most first.
+
+    [decals_in_screen_rect]
+    ----------------------------------------------------------------------------
+    Returns a list of the IDs of the decals whose centres lie within the screen
+    rectangle spanned by two (x, y) corners, as seen by the active camera.
 
     [delete_user_file]
     ----------------------------------------------------------------------------
@@ -62,11 +208,67 @@ BUILT-IN FUNCTIONS
     Make it impossible to select units with the mouse. Disable drawing of a
     selection box when dragging the mouse.
 
+    [district_at]
+    ----------------------------------------------------------------------------
+    Takes an (X, Z) position and a faction ID, and an optional 'water' flag.
+    Returns a tuple of the ID of the hub cluster whose district the position is
+    in (0 for none), the path cost to its hub, and whether the position is in a
+    district at all.
+
+    [district_claim_at]
+    ----------------------------------------------------------------------------
+    Takes an (X, Z) position and a faction ID. Returns the ID of the district
+    holding it, counting those of hubs still being built, or 0.
+
+    [district_gathered]
+    ----------------------------------------------------------------------------
+    Returns a dictionary of how much of each good was gathered in the district
+    with the specified ID since the session began.
+
+    [district_rules]
+    ----------------------------------------------------------------------------
+    Whether the placement rules of the districts are on.
+
+    [district_shown]
+    ----------------------------------------------------------------------------
+    Returns the ID of the district shown alone, or 0.
+
+    [district_trade]
+    ----------------------------------------------------------------------------
+    Takes a district ID. Returns a dict of the goods carried into it from other
+    districts and out of it to them since the session began: {name: (in, out)}.
+
+    [district_weight]
+    ----------------------------------------------------------------------------
+    Takes a district ID and a resource name. Returns the district's own weight
+    for gathering it, or None when the district follows its faction's.
+
+    [districts_of]
+    ----------------------------------------------------------------------------
+    Takes a sequence of entities and an optional 'homes' flag. Returns a list
+    of the district each is kept to, its home district, else the one it stands
+    in for its faction (0 for none, and for a zombie); with 'homes' False, the
+    one it stands in.
+
+    [districts_shown]
+    ----------------------------------------------------------------------------
+    Returns whether the district lens is on.
+
     [draw_text]
     ----------------------------------------------------------------------------
     Draw a text label with the specified bounds (X, Y, W, H) )and with the
     specified color (R, G, B, A). The label lasts for one frame, meaning this
-    should be called every tick to keep the label fixed.
+    should be called every tick to keep the label fixed. An 'anchor' keyword of
+    an entity or an (X, Y, Z) point and the (X, Y) position on the screen it
+    was seen at keeps the label to the point while the camera moves, as
+    'Window.anchor_begin' does.
+
+    [draw_text_outlined]
+    ----------------------------------------------------------------------------
+    Draw a text label with the specified bounds (X, Y, W, H) and color (R, G,
+    B, A), outlined in the specified color (R, G, B, A), and centred across the
+    bounds if the last argument is true. The label lasts for one frame. It
+    takes an 'anchor' keyword as 'draw_text' does.
 
     [dump_framebuffer]
     ----------------------------------------------------------------------------
@@ -81,6 +283,11 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Make it possible to select units with the mouse. Enable drawing of a
     selection box when dragging the mouse.
+
+    [end_duty]
+    ----------------------------------------------------------------------------
+    Takes a unit and ends the duty it is at, leaving it to find or be given new
+    work.
 
     [ensure_directory]
     ----------------------------------------------------------------------------
@@ -103,10 +310,17 @@ BUILT-IN FUNCTIONS
     Z) points - the 'minimum' and 'maximum' corners. Takes an optional
     'predicate' callable argument to filter the results.
 
+    [evict_post]
+    ----------------------------------------------------------------------------
+    Takes a building with posts and lets one of its holders go, keeping the
+    post it leaves empty. Returns the worker let go, or None.
+
     [exec_]
     ----------------------------------------------------------------------------
-    Replace the current subsession with one set up by the provided script. This
-    is performed asynchronously. Failure is notified via an
+    Replace the current subsession with one set up by the provided script. With
+    'new_game' the script is a mission of its own and not a further scene of
+    the one being played: the replay kept begins anew with it. This is
+    performed asynchronously. Failure is notified via an
     EVENT_SESSION_FAIL_LOAD event.
 
     [exec_pop]
@@ -124,8 +338,10 @@ BUILT-IN FUNCTIONS
     [exec_push]
     ----------------------------------------------------------------------------
     Replace the current subsession with one set up by the provided script,
-    saving the current subsession onto a stack. This is performed
-    asynchronously. Failure is notified via an EVENT_SESSION_FAIL_LOAD event.
+    saving the current subsession onto a stack. With 'new_game' the script is a
+    mission of its own and not a further scene of the one being played: the
+    replay kept begins anew with it. This is performed asynchronously. Failure
+    is notified via an EVENT_SESSION_FAIL_LOAD event.
 
     [explore_map]
     ----------------------------------------------------------------------------
@@ -149,6 +365,23 @@ BUILT-IN FUNCTIONS
     Set a flag controlling whether or not the UI labels are rendered over the
     garrisonable entities.
 
+    [gather_blocked]
+    ----------------------------------------------------------------------------
+    Returns True if a right click now would be on a node the selected workers
+    could gather, were it not out of season.
+
+    [gather_rate]
+    ----------------------------------------------------------------------------
+    Takes a resource name and a faction ID. Returns how much of it a minute the
+    faction's gatherers are to bring in beyond filling its stock: 0.0 for
+    nothing.
+
+    [gatherer_rate]
+    ----------------------------------------------------------------------------
+    Takes a resource name and a faction ID. Returns how much of it one of the
+    faction's gatherers brings in a minute, as measured over the last few
+    minutes.
+
     [get_active_camera]
     ----------------------------------------------------------------------------
     Get a pf.Camera object describing the active camera from whose point of
@@ -162,14 +395,28 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Get the currently active (having focus) window, or None.
 
+    [get_all_decals]
+    ----------------------------------------------------------------------------
+    Returns a list of the IDs of all decals, in the order that they are drawn.
+
     [get_all_music]
     ----------------------------------------------------------------------------
     Get a list of all the currently loaded music track names.
+
+    [get_all_roads]
+    ----------------------------------------------------------------------------
+    Returns a list of (row, column, links) tuples, one for every road tile with
+    a road.
 
     [get_allied_population]
     ----------------------------------------------------------------------------
     Returns the total population of factions at peace with the specified
     faction ID, excluding the faction itself.
+
+    [get_automation_option]
+    ----------------------------------------------------------------------------
+    Takes a faction ID and the name of a setting of its automation. Returns its
+    value.
 
     [get_basedir]
     ----------------------------------------------------------------------------
@@ -184,6 +431,10 @@ BUILT-IN FUNCTIONS
     Returns the current damage type vs. armour type interaction table as a
     tuple of pf.DAMAGE_TYPE_MAX tuples of pf.ARMOUR_TYPE_MAX floats, regardless
     of the size of the table that was set.
+
+    [get_decal]
+    ----------------------------------------------------------------------------
+    Returns a dictionary of the attributes of the decal with the specified ID.
 
     [get_diplomacy_state]
     ----------------------------------------------------------------------------
@@ -286,6 +537,11 @@ BUILT-IN FUNCTIONS
     Returns the total capacity for storing a particular resource between all
     player-controlled storage sites.
 
+    [get_resource_consumed]
+    ----------------------------------------------------------------------------
+    Returns the total amount of a particular resource the player-controlled
+    factions have used up since the session began.
+
     [get_resource_icon]
     ----------------------------------------------------------------------------
     Returns an image path (stirng) that is currently set to be used as the icon
@@ -296,15 +552,36 @@ BUILT-IN FUNCTIONS
     Returns a list of the names of all the resources that are present (or have
     ever been present) in the current session.
 
+    [get_resource_produced]
+    ----------------------------------------------------------------------------
+    Returns the total amount of a particular resource the player-controlled
+    factions have gathered or made since the session began.
+
     [get_resource_stored]
     ----------------------------------------------------------------------------
     Returns the total amount of a particular resource between all
-    player-controlled storage sites.
+    player-controlled storage sites, or between the storage sites of the
+    faction with the optional ID.
 
     [get_right_click_attack]
     ----------------------------------------------------------------------------
     Returns whether every right click issues an attack-move order rather than a
     move order.
+
+    [get_road]
+    ----------------------------------------------------------------------------
+    Returns the mask of ROAD_LINK_* flags of the road on the specified (row,
+    column) road tile, or None when there is no road there.
+
+    [get_road_kind]
+    ----------------------------------------------------------------------------
+    Returns the ROAD_KIND_* kind of the road on the specified (row, column)
+    road tile, or None when there is no road there.
+
+    [get_road_tileset]
+    ----------------------------------------------------------------------------
+    Returns the road tileset as a list of 16 lists of image paths, or None when
+    there is none.
 
     [get_rts_camera_zoom_enabled]
     ----------------------------------------------------------------------------
@@ -313,6 +590,10 @@ BUILT-IN FUNCTIONS
     [get_simstate]
     ----------------------------------------------------------------------------
     Returns the current simulation state.
+
+    [get_text_outline]
+    ----------------------------------------------------------------------------
+    Get the outline drawn around label text, as an ((R, G, B, A), width) tuple.
 
     [get_ticks]
     ----------------------------------------------------------------------------
@@ -335,10 +616,27 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Returns the version of Permafrost Engine.
 
+    [get_window_size]
+    ----------------------------------------------------------------------------
+    Returns the size in pixels of what the game draws into: the window's, which
+    differs from the set resolution when the window was resized. Screen
+    positions such as 'top_screen_pos' are in it.
+
+    [give_way]
+    ----------------------------------------------------------------------------
+    Called from a script task's long loop with a bound of work: ends the task's
+    slice where it stands once the slice has run that many bytecode
+    instructions (see slice_work). Returns True if it did.
+
     [global_event]
     ----------------------------------------------------------------------------
     Broadcast a global event so all handlers can get invoked. Any weakref
     argument is automatically unpacked before being sent to the handler.
+
+    [good_weight]
+    ----------------------------------------------------------------------------
+    Takes a resource name and a faction ID. Returns how much the faction's
+    automated workers favour gathering it: 1.0 by default, 0.0 for not at all.
 
     [group_bonuses]
     ----------------------------------------------------------------------------
@@ -382,9 +680,47 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Hide region outlines and names.
 
+    [hide_roads]
+    ----------------------------------------------------------------------------
+    Stop drawing the overlay of the road tiles and their links.
+
     [hide_unit_icons]
     ----------------------------------------------------------------------------
     Disable rendering of icons on top of entities.
+
+    [is_frame_event]
+    ----------------------------------------------------------------------------
+    Returns True if the event is one of the frames' (input, the frame's updates
+    and rendering), which only the frame's script tasks (pf.Task ui=True)
+    should await.
+
+    [leave_post]
+    ----------------------------------------------------------------------------
+    Takes a unit and lets it go from its post, leaving the post open. Returns
+    whether it held one.
+
+    [lens_cell_center]
+    ----------------------------------------------------------------------------
+    Takes a (row, column) cell of the lens. Returns the (X, Z) of its centre.
+
+    [lens_grid]
+    ----------------------------------------------------------------------------
+    Returns the (rows, columns) of the cells the lens shades, or None without a
+    map.
+
+    [lens_ready]
+    ----------------------------------------------------------------------------
+    Returns whether the cells' shades have been set since this map was loaded;
+    saves do not keep them.
+
+    [lens_shown]
+    ----------------------------------------------------------------------------
+    Returns whether the lens of the cells' shades is on.
+
+    [link_roads]
+    ----------------------------------------------------------------------------
+    Link two orthogonally adjacent (row, column) road tiles which both have a
+    road. Returns False when they cannot be linked.
 
     [load_map]
     ----------------------------------------------------------------------------
@@ -404,10 +740,23 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Load a session previously saved with the 'save_session' call.
 
+    [man_post]
+    ----------------------------------------------------------------------------
+    Takes a building with posts and optionally a worker, and sends the worker
+    to a post of it as the player's order, opening one kept empty if need be.
+    With no worker, the one the automation would pick for its district is sent.
+    Returns the worker sent, or None.
+
     [map_add_splat]
     ----------------------------------------------------------------------------
     Set a secondary texture for a particular texture. Takes 2 integers, the
     base material index and the accent material index.
+
+    [map_ground_open]
+    ----------------------------------------------------------------------------
+    Returns true if the ground within 'radius' of the XZ position is pathable
+    and no unit or building stands on it, on the layer a unit of 'unit_radius'
+    walks. With 'off_road' set, it must also be clear of roads.
 
     [map_height_at_point]
     ----------------------------------------------------------------------------
@@ -453,10 +802,22 @@ BUILT-IN FUNCTIONS
     Returns the XYZ coordinate of the point of the map underneath the cursor.
     Returns 'None' if the cursor is not over the map.
 
+    [map_reachable_now]
+    ----------------------------------------------------------------------------
+    Returns whether a unit of the optional 'radius' at the XZ position can get
+    beside the entity as the ground is now, past the buildings and standing
+    units in the way.
+
     [map_remove_splat]
     ----------------------------------------------------------------------------
     Remove a secondary texture for a particular texture. Takes 2 integers, the
     base material index and the accent material index.
+
+    [map_tile_info]
+    ----------------------------------------------------------------------------
+    Takes an (X, Z) position and an optional unit radius. Returns a (pathable,
+    blockers, static blockers, in a slit, local island, global island) tuple
+    for the tile under it on that unit's layer, or None off the map.
 
     [mem_audit]
     ----------------------------------------------------------------------------
@@ -489,9 +850,28 @@ BUILT-IN FUNCTIONS
     None. Takes an optional 'predicate' callable argument to filter the results
     and an optional 'max_range' (Float) argument.
 
+    [not_idle]
+    ----------------------------------------------------------------------------
+    Of an iterable of unit UIDs, returns a list of those that are not among the
+    idle units pf.get_idle_units returns, in the order given.
+
+    [obj_adjacent]
+    ----------------------------------------------------------------------------
+    Returns whether the first entity stands beside the second, as the engine
+    judges an arrival.
+
+    [open_requests]
+    ----------------------------------------------------------------------------
+    Takes a faction ID. Returns how many requests of its stores wait for a
+    load, and how many carriers it has.
+
     [open_url]
     ----------------------------------------------------------------------------
     Open the specified URL in the system's browser.
+
+    [perf_us]
+    ----------------------------------------------------------------------------
+    The wall clock in microseconds, as a float, for timing code in probes.
 
     [pickle_object]
     ----------------------------------------------------------------------------
@@ -517,6 +897,11 @@ BUILT-IN FUNCTIONS
     be a name of a WAV file in the 'assets/music' folder, without the file
     extension.
 
+    [post_workshop]
+    ----------------------------------------------------------------------------
+    Takes a unit. Returns the building whose post it holds or is on its way to,
+    or None.
+
     [preload_pfobj]
     ----------------------------------------------------------------------------
     Load and cache the model and animation data from the specified PFOBJ file.
@@ -529,7 +914,10 @@ BUILT-IN FUNCTIONS
     [prev_frame_billboard_stats]
     ----------------------------------------------------------------------------
     Get a dictionary with the number of camera-visible entities rendered as
-    billboards and the total number drawn for the previous frame.
+    billboards, the total number drawn, the number drawn as meshes while their
+    atlas re-bakes for the camera's elevation, and the number drawn as meshes
+    because a perspective camera sees them from too far off that elevation, and
+    the number of animated entities drawn, for the previous frame.
 
     [prev_frame_gpu_mem_accounting]
     ----------------------------------------------------------------------------
@@ -567,6 +955,17 @@ BUILT-IN FUNCTIONS
     Get a dictionary of the GPU video memory statistics (in KB) for the
     previous frame.
 
+    [provision_counts]
+    ----------------------------------------------------------------------------
+    Takes a faction ID and returns a tuple of how many of its units are fed,
+    hungry and starving.
+
+    [provision_demand]
+    ----------------------------------------------------------------------------
+    Takes a faction ID and returns a dictionary of the rations per minute its
+    units eat, keyed by the ID of the district they are in, 0 for those out of
+    every district.
+
     [rand]
     ----------------------------------------------------------------------------
     Return a pseudo-random number in the range of 0 to the integer argument.
@@ -583,11 +982,104 @@ BUILT-IN FUNCTIONS
     simulation state is pf.G_PAUSED_UI_RUNNING. This is for UI callbacks that
     should still be invoked even when the game is in a 'paused' state.
 
+    [remove_decal]
+    ----------------------------------------------------------------------------
+    Remove the decal with the specified ID.
+
     [remove_faction]
     ----------------------------------------------------------------------------
     Remove the faction with the specified faction_id. This will remove all
     entities belonging to that faction. This may change the values of some
     other entities' faction_ids.
+
+    [remove_road]
+    ----------------------------------------------------------------------------
+    Remove the road from the specified (row, column) road tile, along with its
+    links. Returns False when there is no road there.
+
+    [replay_check]
+    ----------------------------------------------------------------------------
+    Reads the replay at the path given through, without playing it. Returns a
+    tuple (ok, error, warnings, info). When it cannot be played here, 'ok' is
+    False and 'error' says why. 'warnings' lists what may make it play
+    differently from how it was recorded. 'info' is a dictionary with the keys
+    'engine', 'script', 'from_save', 'frames', 'ticks', 'duration_ms' and
+    'resolution'.
+
+    [replay_recording]
+    ----------------------------------------------------------------------------
+    Returns True when a replay is being kept of the running session, which
+    'replay_save' can write out. One is kept of every session started from a
+    script or a saved session while the setting 'pf.game.replay_recording' is
+    on.
+
+    [replay_result]
+    ----------------------------------------------------------------------------
+    Returns how the last replay played went, as a dictionary with the keys
+    'path', 'finished', 'why', 'frames', 'total_frames', 'ticks',
+    'total_ticks', 'checkpoints', 'checkpoints_diverged', 'diverged_tick' (None
+    when no checkpoint diverged), 'frame_hashes' and 'frame_hashes_diverged'.
+    Returns None when there was none, and in a session of which a replay is
+    being kept.
+
+    [replay_save]
+    ----------------------------------------------------------------------------
+    Writes the replay kept of the running session, up to the last frame, to the
+    path given. Returns a tuple (ok, error): 'error' says why it could not be
+    written.
+
+    [replay_start]
+    ----------------------------------------------------------------------------
+    Plays the replay at the path given for viewing: the session it starts with
+    replaces the running one, and the player's input reaches the viewer's
+    controls alone. The optional 'speed' is 1, 2 or 4, or 0 for as fast as it
+    can. The optional 'at_end' says what follows the last frame: 'stay' (the
+    default) leaves the world standing until the viewer exits, 'return' brings
+    the running session back at once, and 'continue' goes on playing the
+    replayed session with live input, dropping the running one. An
+    EVENT_INPUT_REPLAY_ENDED event is raised in the session that goes on.
+    Returns a tuple (ok, error). The change of session is performed
+    asynchronously: a failure past this call is notified via an
+    EVENT_SESSION_FAIL_LOAD event.
+
+    [resource_balance]
+    ----------------------------------------------------------------------------
+    Takes a resource name and a faction ID. Returns a tuple of how much of the
+    resource the faction's storage sites can give away, and how much they ask
+    for and are not yet getting.
+
+    [road_at]
+    ----------------------------------------------------------------------------
+    Returns the (row, column) of the road tile covering the specified XZ
+    position, or None when the position is off the map. Road tiles exist
+    whether or not a road is placed on them.
+
+    [road_bounds]
+    ----------------------------------------------------------------------------
+    Returns the ((min_x, min_z), (max_x, max_z)) world bounds of the specified
+    road tile.
+
+    [road_buildable]
+    ----------------------------------------------------------------------------
+    Returns True if a road site of the specified faction may stand on the
+    specified (row, column) road tile: its ground is passable and explored,
+    with no building on it. Units on it do not matter.
+
+    [road_for_tile]
+    ----------------------------------------------------------------------------
+    Returns the (row, column) of the road tile covering the specified map tile,
+    given as ((chunk_r, chunk_c), (tile_r, tile_c)).
+
+    [road_speed_factor]
+    ----------------------------------------------------------------------------
+    Returns how much faster a unit going its way along the roads moves at the
+    specified XZ position: 1.0 off the roads.
+
+    [road_tiles_under]
+    ----------------------------------------------------------------------------
+    Returns the list of (row, column) road tiles, built on or not, that the
+    footprint of the building with the specified UID overlaps, which a building
+    units walk over leaves alone.
 
     [save_session]
     ----------------------------------------------------------------------------
@@ -617,14 +1109,44 @@ BUILT-IN FUNCTIONS
     Set the cursor to target mode. The next left click will issue an attack
     command to the location under the cursor.
 
+    [set_automation_option]
+    ----------------------------------------------------------------------------
+    Takes a faction ID, the name of a setting of how its automation goes about
+    the work (carry_share, build_share, reach, breadth, man_workshops,
+    pull_to_build, roam_far, rebalance_s, tenure_s, stock_band, cart_grace_s,
+    cart_local_leash, site_far_after_s, spare_stock) and its value, kept within
+    bounds.
+
     [set_build_on_left_click]
     ----------------------------------------------------------------------------
     Set the cursor to target mode. The next left click will issue a build
     command to the building under the cursor.
 
+    [set_carry_out_mode]
+    ----------------------------------------------------------------------------
+    Takes a district ID and one of pf.CARRY_OUT_AUTO, pf.CARRY_OUT_ON and
+    pf.CARRY_OUT_OFF: whether its workers carry its goods to other districts.
+    Carts always do.
+
     [set_click_move_enabled]
     ----------------------------------------------------------------------------
     Enable or disable issuing move orders by right-clicking.
+
+    [set_cluster_icon]
+    ----------------------------------------------------------------------------
+    Sets the image shown over the buildings of a cluster that has more than one.
+
+    [set_cluster_preview]
+    ----------------------------------------------------------------------------
+    Takes a building being placed, or None, and a cluster ID. Shows the
+    cluster's chain and colour over the building, large, while it would link up
+    with that cluster.
+
+    [set_crew_size]
+    ----------------------------------------------------------------------------
+    Takes a faction ID and how many of its workers of no district build at
+    once. A size of -1, which a faction starts with, leaves it to the
+    automation: the crew follows the sites that can be worked on.
 
     [set_cursor_rts_mode]
     ----------------------------------------------------------------------------
@@ -640,15 +1162,51 @@ BUILT-IN FUNCTIONS
     armour type. Type IDs the table does not cover are left at 1.0, as are all
     entries by default.
 
+    [set_decal_drag_box]
+    ----------------------------------------------------------------------------
+    Draw a selection box from the specified (x, y) screen position to the
+    cursor, or stop drawing it when passed None.
+
+    [set_decal_highlight]
+    ----------------------------------------------------------------------------
+    Set whether the decal with the specified ID is drawn highlighted.
+
+    [set_decal_order]
+    ----------------------------------------------------------------------------
+    Move the decal with the specified ID to the specified index of the draw
+    order.
+
     [set_diplomacy_state]
     ----------------------------------------------------------------------------
     Symmetrically sets the diplomacy state between two distinct factions
     (passed in as IDs).
 
+    [set_district_preview]
+    ----------------------------------------------------------------------------
+    Takes a faction ID, an (X, Z) position or None to clear it, and optionally
+    the hub's reach. Shows the cells a hub placed there would take over, and
+    returns how many.
+
+    [set_district_rules]
+    ----------------------------------------------------------------------------
+    Turns the placement rules on or off: with them on, a hub may only be placed
+    outside every faction's districts and those of hubs being built, and any
+    other building only in one of its faction's.
+
+    [set_district_weight]
+    ----------------------------------------------------------------------------
+    Takes a district ID, a resource name and the district's own weight for
+    gathering it, or None to follow its faction's.
+
     [set_drop_off_on_left_click]
     ----------------------------------------------------------------------------
     Set the cursor to target mode. The next left click will issue a 'drop off'
     command to the storage site under the cursor.
+
+    [set_duty_by]
+    ----------------------------------------------------------------------------
+    Takes a unit and one of 'player', 'city' or 'automation': who gives its
+    duty, the one it holds or else the next it takes on.
 
     [set_emit_light_color]
     ----------------------------------------------------------------------------
@@ -687,6 +1245,30 @@ BUILT-IN FUNCTIONS
     Set the cursor to target mode. The next left click will issue a gather
     command to the resource under the cursor.
 
+    [set_gather_rate]
+    ----------------------------------------------------------------------------
+    Takes a resource name, a faction ID and how much of it a minute the
+    faction's gatherers are to bring in beyond filling its stock. As many
+    gather it as bring that in.
+
+    [set_good_class]
+    ----------------------------------------------------------------------------
+    Takes a class name and a list of up to 8 resource names the automation
+    treats as one good, scored together and gathered at the nearest node of any
+    of them.
+
+    [set_good_weight]
+    ----------------------------------------------------------------------------
+    Takes a resource name, a faction ID and a weight: how much the faction's
+    automated workers favour gathering it. Above 1.0 it also lets that many
+    times more of them gather it.
+
+    [set_group_banner_goods]
+    ----------------------------------------------------------------------------
+    Takes a list of (resource name, icon path) pairs, at most 4: a group's
+    banner shows the stock of each that the group's storage sites hold, while
+    one of them has room for it and one of its members eats or shoots it.
+
     [set_group_highlight]
     ----------------------------------------------------------------------------
     Outline every member of the specified group in an (R, G, B) color, with an
@@ -706,6 +1288,16 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Set the background style of the group UI windows to an (R, G, B, A) color,
     an image, or a (path, left, right, top, bottom) nine patch.
+
+    [set_lens]
+    ----------------------------------------------------------------------------
+    Takes a list of rows * columns (R, G, B, A) tuples, one per cell in row
+    order: the shade the lens lays over each cell while it is shown. A cell
+    with no alpha is left as it is.
+
+    [set_locked_posts]
+    ----------------------------------------------------------------------------
+    Takes a building with posts and how many of them are to be kept empty.
 
     [set_map_highlight_size]
     ----------------------------------------------------------------------------
@@ -745,6 +1337,11 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Load a BMP cursor and associate it with a particular name.
 
+    [set_overlay_span]
+    ----------------------------------------------------------------------------
+    Takes the left and right screen columns, in 1920 wide virtual coordinates,
+    between which marks over the world show; (0, 0) shows them everywhere.
+
     [set_pick_up_on_left_click]
     ----------------------------------------------------------------------------
     Set the cursor to target mode. The next left click will issue a 'pick up'
@@ -755,6 +1352,12 @@ BUILT-IN FUNCTIONS
     Set the cursor to target mode. The next left click will update the rally
     points of all currently selected buildings.
 
+    [set_post_demand]
+    ----------------------------------------------------------------------------
+    Takes a building with posts and what they are wanted for: pf.POSTS_FILL to
+    have them filled, pf.POSTS_KEEP to keep its holders but send no more, or
+    pf.POSTS_IDLE to let them go.
+
     [set_resource_icon]
     ----------------------------------------------------------------------------
     Specify an image path (string) to be used as the icon for a resource with
@@ -764,6 +1367,34 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Set whether every right click issues an attack-move order rather than a
     move order. Saved with the session.
+
+    [set_road_hover]
+    ----------------------------------------------------------------------------
+    Outline the specified (row, column) road tile, or stop outlining when
+    passed None.
+
+    [set_road_kind]
+    ----------------------------------------------------------------------------
+    Make the road on the specified (row, column) road tile one of the
+    ROAD_KIND_* kinds. Returns False when there is no road there.
+
+    [set_road_refused]
+    ----------------------------------------------------------------------------
+    Draw the specified list of (row, column) road tiles in red, as tiles no
+    road can be laid on. An empty list or None stops drawing them.
+
+    [set_road_speed_bonus]
+    ----------------------------------------------------------------------------
+    Takes the speed bonuses of dirt and plank roads, each 1.0 or more. They are
+    kept in saves.
+
+    [set_road_tileset]
+    ----------------------------------------------------------------------------
+    Set the images drawn on the road tiles. Takes a list of 16 entries, indexed
+    by the mask of ROAD_LINK_* flags of a tile, each an image path (relative to
+    the base directory) or a list of up to 4 variant image paths. Each image
+    covers a whole road tile, with its top edge towards ROAD_LINK_UP and its
+    right edge towards ROAD_LINK_RIGHT. None stops drawing the roads.
 
     [set_rts_camera_zoom_enabled]
     ----------------------------------------------------------------------------
@@ -778,22 +1409,20 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Set the image set to be used for the skybox.
 
-    [set_storage_site_ui_border_color]
+    [set_stock_target]
     ----------------------------------------------------------------------------
-    Set the storage site UI border color to the specified color (R, G, B, A).
-
-    [set_storage_site_ui_font_color]
-    ----------------------------------------------------------------------------
-    Set the storage site UI text color to the specified color (R, G, B, A).
-
-    [set_storage_site_ui_style]
-    ----------------------------------------------------------------------------
-    Set the storage site UI background to the specified color (R, G, B, A) or
-    image (string).
+    Takes a resource name, a faction ID and the spare stock of it the faction's
+    gatherers keep up beyond what is asked for.
 
     [set_system_cursor]
     ----------------------------------------------------------------------------
     Set a BMP for one of the cursors used by the engine core.
+
+    [set_text_outline]
+    ----------------------------------------------------------------------------
+    Set the outline drawn around label text from an (R, G, B, A) color and a
+    width. A width of 0 turns the outline off. The outline is as thick as the
+    font baked it.
 
     [set_transport_on_left_click]
     ----------------------------------------------------------------------------
@@ -804,6 +1433,16 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Overwrites the list of objects currently selected by the player with the
     specified entity list.
+
+    [set_workers_carry_out]
+    ----------------------------------------------------------------------------
+    Takes a district ID and whether workers carry goods from its stores to
+    other districts. Carts always do.
+
+    [set_workshop_posts]
+    ----------------------------------------------------------------------------
+    Takes a building and the number of posts it has for workers to fill (at
+    most 12), or 0 for none.
 
     [settings_create]
     ----------------------------------------------------------------------------
@@ -840,11 +1479,32 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Brings up the interactive Python console.
 
+    [show_district]
+    ----------------------------------------------------------------------------
+    Takes a district ID, or 0 for none. Tints that district alone, faintly,
+    with its own territory inside a dotted border and all of it inside a solid
+    one. The district lens is drawn over it.
+
+    [show_districts]
+    ----------------------------------------------------------------------------
+    Turns the district lens, which tints each district of the player's
+    factions, on or off.
+
     [show_healthbars]
     ----------------------------------------------------------------------------
     Re-enable showing the healthbars after a 'hide_healthbars' call. Note that
     the healthbars will only be rendered if the corresponding user-configurable
     setting is set.
+
+    [show_lens]
+    ----------------------------------------------------------------------------
+    Turns the lens of the cells' shades on or off.
+
+    [show_placement_grid]
+    ----------------------------------------------------------------------------
+    Takes a boolean and an optional (X, Z) point. Turns on or off a grid, the
+    size of a road tile and lined up with the road tiles, drawn over the
+    terrain about the cursor, or about the point if it is given.
 
     [show_range_indicator]
     ----------------------------------------------------------------------------
@@ -857,9 +1517,31 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Show region outlines and names over the map surface.
 
+    [show_roads]
+    ----------------------------------------------------------------------------
+    Draw an overlay of the road tiles and their links.
+
     [show_unit_icons]
     ----------------------------------------------------------------------------
     Enable rendering of icons on top of entities.
+
+    [sim_bound]
+    ----------------------------------------------------------------------------
+    Returns True if the caller runs what the simulation's ticks decide, and not
+    what the frames do: only such a caller may fill or drop a cache the
+    simulation reads.
+
+    [site_needs]
+    ----------------------------------------------------------------------------
+    Takes a faction ID and returns a dictionary, keyed by district ID (0 for
+    land out of every district), of dictionaries of what the buildings being
+    raised there still lack of each good, loads on their way counted in.
+
+    [slice_work]
+    ----------------------------------------------------------------------------
+    Returns the bytecode instructions the running script task's slice has run
+    (0 outside a task): a measure of its work that is the same in every run, by
+    which a long loop gives the thread up (yield_).
 
     [spawn_projectile]
     ----------------------------------------------------------------------------
@@ -882,6 +1564,11 @@ BUILT-IN FUNCTIONS
     frame count). The additional parameters are ws_pos (worldspace position),
     ws_size (worldspace size), and duration_ms (milliseconds).
 
+    [stock_target]
+    ----------------------------------------------------------------------------
+    Takes a resource name and a faction ID. Returns the spare stock of it the
+    faction's gatherers keep up beyond what is asked for.
+
     [storage_site_show_ui]
     ----------------------------------------------------------------------------
     Set a flag controlling whether or not the UI windows are rendered over the
@@ -897,10 +1584,21 @@ BUILT-IN FUNCTIONS
     Returns a list of ((chunk_r, chunk_c), (tile_r, tile_c)) coordinates for
     the tiles covered by the footprint of the entity with the supplied UID.
 
+    [ui_rand]
+    ----------------------------------------------------------------------------
+    Return a pseudo-random number in the range of 0 to the integer argument,
+    for what is only seen or heard: it does not take from the simulation's
+    stream.
+
     [ui_text_edit_has_focus]
     ----------------------------------------------------------------------------
     Returns True if the mouse cursor is currently in an editable text field of
     a UI window, such that the field records the keystrokes.
+
+    [unlink_roads]
+    ----------------------------------------------------------------------------
+    Remove the link between two orthogonally adjacent (row, column) road tiles.
+    Returns False when they cannot be unlinked.
 
     [unpickle_object]
     ----------------------------------------------------------------------------
@@ -912,6 +1610,12 @@ BUILT-IN FUNCTIONS
     ----------------------------------------------------------------------------
     Removes a script event handler added by 'register_event_handler'.
 
+    [update_decal]
+    ----------------------------------------------------------------------------
+    Change the attributes of the decal with the specified ID. Takes any of the
+    'path', 'pos', 'dims', 'rotation', 'alpha' and 'hide_foliage' keyword
+    arguments.
+
     [update_faction]
     ----------------------------------------------------------------------------
     Updates the name and color of the faction with the specified faction_id.
@@ -919,6 +1623,21 @@ BUILT-IN FUNCTIONS
     [update_tile]
     ----------------------------------------------------------------------------
     Update the map tile at the specified coordinates to the new value.
+
+    [workers_carry_out]
+    ----------------------------------------------------------------------------
+    Takes a district ID. Returns whether workers carry goods from its stores to
+    other districts.
+
+    [workshop_eating]
+    ----------------------------------------------------------------------------
+    Takes a building with posts. Returns how many of its holders are out at a
+    meal, their post kept.
+
+    [workshop_posts]
+    ----------------------------------------------------------------------------
+    Takes a building. Returns a tuple of its posts, those kept empty, its
+    holders inside and those on their way, or None when it has no posts.
 
 ********************************************************************************
 BUILT-IN CLASSES
@@ -932,9 +1651,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -945,8 +1698,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -954,6 +1714,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -967,6 +1738,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -990,6 +1764,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
@@ -1027,9 +1819,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -1037,6 +1851,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -1058,9 +1889,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -1071,8 +1936,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -1080,6 +1952,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -1093,6 +1976,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -1116,6 +2002,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine animated entity to a string.
@@ -1160,9 +2064,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -1170,6 +2096,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -1193,12 +2136,46 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
 
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
         [completed]
         Boolean indicating if the building is at or past the 'COMPLETED' state.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -1212,8 +2189,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -1221,6 +2205,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rally_point]
         The location to which newly created or upgraded units will rally to.
@@ -1240,6 +2235,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [supplied]
         Boolean indicating if the building is at or past the 'SUPPLIED' state.
@@ -1266,6 +2264,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine buildable entity to a string.
@@ -1297,7 +2313,9 @@ BUILT-IN CLASSES
 
         [mark]
         Advance a building to the 'MARKED' state from the initial 'PLACEMENT'
-        state, where it will wait for a worker to found it.
+        state, where it will wait for a worker to found it. Its footprint is
+        set aside for its faction until then, and the units of the faction and
+        its allies standing on it are sent off it.
 
         [notify]
         Send a specific event to an entity in order to invoke the entity's
@@ -1307,6 +2325,11 @@ BUILT-IN CLASSES
         [ping]
         Temporarily blink the enitity's selection circle.
 
+        [placeable]
+        Returns True if the building's faction may mark it where it stands:
+        units of the faction and its allies are not in the way, as marking
+        sends them off, but the footprint of another marked building is.
+
         [register]
         Registers the specified callable to be invoked when an event of the
         specified type is sent to this entity.
@@ -1314,9 +2337,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -1324,6 +2369,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -1356,9 +2418,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -1369,8 +2465,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -1378,6 +2481,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -1391,6 +2505,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -1415,6 +2532,24 @@ BUILT-IN CLASSES
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
 
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
+
         [__pickle__]
         Serialize a Permafrost Engine builder entity to a string.
 
@@ -1422,10 +2557,22 @@ BUILT-IN CLASSES
         Add a string tag to this entity's list of tags.
 
         [build]
-        Issue an order to build a specific buildable entity.
+        Issue an order to build a specific buildable entity. The order counts
+        as the player's own unless the 'player' keyword is False, as for one a
+        script gives of its own accord.
+
+        [build_target]
+        The building this entity is on its way to or at work on, or None.
+
+        [clear_command_queue]
+        Drop all of the entity's queued orders.
 
         [clear_icons]
         Clear the set of icons displayed over the entity.
+
+        [command_queue]
+        The targets of the entity's queued orders, in the order they are to be
+        carried out.
 
         [deselect]
         Removes the entity from the current unit selection, if it is selected.
@@ -1444,8 +2591,19 @@ BUILT-IN CLASSES
         event handlers. Weakref arguments are automatically unpacked before
         being passed to the handler.
 
+        [order_build]
+        Send the entity to build or mend a building as the player's right click
+        on it does, a site not yet founded included. Returns False when the
+        building has no need of a builder.
+
         [ping]
         Temporarily blink the enitity's selection circle.
+
+        [queue_build]
+        Queue an order to build a specific buildable entity behind the entity's
+        other queued orders. An entity with no work to do takes it up at once.
+        The sites in the queue are all founded before any is supplied and
+        built. An order given without queueing clears the queue.
 
         [register]
         Registers the specified callable to be invoked when an event of the
@@ -1454,9 +2612,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -1464,6 +2644,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -1548,6 +2745,9 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
         [armour_points]
         The base armour in flat points, in [0, pf.ARMOUR_MAX_POINTS]. Incoming
         damage is scaled by pf.ARMOUR_K / (pf.ARMOUR_K + armour), so
@@ -1561,6 +2761,12 @@ BUILT-IN CLASSES
         [attack_range]
         The distance from which an entity can attack. 0 for melee units.
 
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
         [base_armour]
         The base armour as the fraction of incoming damage blocked, in [0.0,
         1.0]. This is a view of 'armour_points': setting it stores the
@@ -1570,9 +2776,19 @@ BUILT-IN CLASSES
         [base_dmg]
         The base damage for which this entity's attacks hit.
 
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
 
         [corpse_model]
         Descriptor of the corpse model to display upon entity death. Only shown
@@ -1584,6 +2800,21 @@ BUILT-IN CLASSES
         pf.DAMAGE_TYPE_MAX). Selects the row of the damage table applied
         against the target's armour type. The meaning of each ID is defined by
         the scripts.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [effective_armour_points]
         The armour actually used against incoming damage: the base plus every
@@ -1618,11 +2849,18 @@ BUILT-IN CLASSES
         Whether the entity takes no damage at all and cannot be killed by an
         attack.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [max_hp]
         The maximum number of hitpoints that the entity starts out with.
 
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -1637,6 +2875,17 @@ BUILT-IN CLASSES
         1 for high or low), the bone name (string or None), and the offset
         (tuple of 3 floats).
 
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
+
         [rotation]
         XYZW quaternion for rotaion about local origin.
 
@@ -1649,6 +2898,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -1672,6 +2924,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
@@ -1707,6 +2977,10 @@ BUILT-IN CLASSES
         [deselect]
         Removes the entity from the current unit selection, if it is selected.
 
+        [die]
+        Kills the entity through the ordinary death path, as if its health had
+        run out.
+
         [face_towards]
         Make the entity face towards the specified point.
 
@@ -1741,9 +3015,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_group_bonus]
         Declare a bonus this entity grants to every member of whatever group it
@@ -1759,6 +3055,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -1779,9 +3092,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -1792,8 +3139,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -1801,6 +3155,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -1814,6 +3179,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -1837,6 +3205,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine entity to a string.
@@ -1874,9 +3260,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -1884,6 +3292,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -1905,9 +3330,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -1922,8 +3381,19 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [is_ingredient]
+        Whether the entity is held, or on its way to be held, by a building as
+        an ingredient.
+
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -1931,6 +3401,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -1944,6 +3425,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -1968,6 +3452,24 @@ BUILT-IN CLASSES
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
 
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
+
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
 
@@ -1979,6 +3481,11 @@ BUILT-IN CLASSES
 
         [deselect]
         Removes the entity from the current unit selection, if it is selected.
+
+        [enter_as_ingredient]
+        Orders the entity into the garrisonable building given by the argument,
+        to be held there as an ingredient of what it makes rather than as a
+        defender. Returns False if it cannot.
 
         [face_towards]
         Make the entity face towards the specified point.
@@ -2008,9 +3515,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -2018,6 +3547,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -2039,9 +3585,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -2058,8 +3638,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -2067,6 +3654,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -2080,6 +3678,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -2104,6 +3705,24 @@ BUILT-IN CLASSES
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
 
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
+
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
 
@@ -2116,11 +3735,18 @@ BUILT-IN CLASSES
         [deselect]
         Removes the entity from the current unit selection, if it is selected.
 
+        [eject_ingredient]
+        Lets the given ingredient entity out of the building. Returns False if
+        it is not held here or cannot be placed outside.
+
         [face_towards]
         Make the entity face towards the specified point.
 
         [get_icons]
         Get the set of icons displayed over the entity.
+
+        [ingredients]
+        Returns a list of the entities held inside as ingredients.
 
         [is_garrisoned]
         Returns True if the entity is currently garrisoned.
@@ -2140,9 +3766,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -2150,6 +3798,27 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
+
+        [set_wants_ingredient]
+        Sets whether a unit the player sends to the building goes in as its
+        ingredient.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -2172,14 +3841,56 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [automatic_posts]
+        Whether the worker finding its own work takes posts in workshops. The
+        player's orders send it to one either way.
+
         [automatic_transport]
         Boolean indicating whether the unit is currently in 'automatic
         transport' mode. When in this mode, the unit will perform transporting
         jobs each time it becomes idle.
 
+        [automatic_work]
+        Whether the worker, when it has no order, finds its own work: building
+        nearby, then gathering what is most wanted.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -2187,18 +3898,63 @@ BUILT-IN CLASSES
         [height]
         Returns the scaled height of the entity, in OpenGL coordinates.
 
+        [home_district]
+        The hub cluster whose district a carrier on District duty serves, or 0
+        for Free duty.
+
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
+        [mobilized]
+        Whether the worker is called up: it finds no work of its own and waits
+        to be made into another unit.
+
         [name]
         Custom name given to this enity.
+
+        [order_hold]
+        Always 0.0: the player's orders no longer hold a worker for a while
+        after. Kept for the scripts of older saves.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
         Readonly.
 
+        [pinned_work]
+        The one resource a worker finding its own work gathers, or an empty
+        string to let it choose.
+
+        [player_managed]
+        Whether the worker is the player's to manage: of no city, and not left
+        to the automation. Any order of the player's makes it so.
+
+        [player_ordered]
+        The same as 'player_managed', for the scripts of older saves.
+
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
+
+        [queued_gather]
+        The resource the harvester is to gather once it has dropped off what it
+        carries, or None.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -2212,6 +3968,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [strategy]
         The approach used by the harvester to pick the next storage site to get
@@ -2237,6 +3996,16 @@ BUILT-IN CLASSES
         [vision_range]
         The radius (in OpenGL coordinates) that the entity sees around itself.
 
+        [work_events]
+        What befell the worker at its work since its decision, the latest
+        first: [(seconds ago, kind, why, resource, target), ...], such as a
+        meal, a hold-up or a post left.
+
+        [work_trace]
+        The worker's last decision about its work: (seconds ago, [(kind,
+        verdict, why, resource, target, need, workers, wanted, stock, stock
+        target, score), ...]), the steps in the order they were weighed.
+
         [zombie]
         Returns True if the entity is a zombie (destroyed in the game
         simulation, but retained via a scripting reference).
@@ -2246,6 +4015,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
@@ -2258,6 +4045,11 @@ BUILT-IN CLASSES
 
         [clear_icons]
         Clear the set of icons displayed over the entity.
+
+        [current_job]
+        Returns a tuple of the carrier's state, the site it fetches from, the
+        site it brings to and the resource, with None for whatever it does not
+        have.
 
         [decrease_transport_priority]
         Move the specified resource down in the priority list the peasant uses
@@ -2274,7 +4066,8 @@ BUILT-IN CLASSES
         Make the entity face towards the specified point.
 
         [gather]
-        Instruct an entity to harvest a particular resource.
+        Instruct an entity to harvest a particular resource; with 'player' set,
+        as the player's order.
 
         [get_curr_carry]
         Get the amount of a particular resources that this entity is currently
@@ -2317,9 +4110,35 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_curr_carry]
+        Set the amount of a particular resource that this entity is currently
+        carrying, within what it is able to carry.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_do_not_transport]
         Get flag indicating whether the enitty is forbidden from transporting
@@ -2339,6 +4158,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -2365,9 +4201,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [effective_speed]
         The speed the entity actually moves at: the base speed plus every live
@@ -2382,8 +4252,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -2395,6 +4272,17 @@ BUILT-IN CLASSES
         [preferred_formation]
         The preferred formation type for the entity (the formation to move in
         for the next move order).
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -2408,6 +4296,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [speed]
         Entity's base movement speed (in OpenGL coordinates per second).
@@ -2425,6 +4316,9 @@ BUILT-IN CLASSES
         [vision_range]
         The radius (in OpenGL coordinates) that the entity sees around itself.
 
+        [wandering]
+        Whether the entity roams about an anchor point by itself.
+
         [zombie]
         Returns True if the entity is a zombie (destroyed in the game
         simulation, but retained via a scripting reference).
@@ -2434,6 +4328,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
@@ -2458,7 +4370,7 @@ BUILT-IN CLASSES
 
         [move]
         Issues a 'move' order to the entity at the XZ position specified by the
-        argument.
+        argument; with 'player' set, as the player's order.
 
         [notify]
         Send a specific event to an entity in order to invoke the entity's
@@ -2475,9 +4387,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -2486,13 +4420,48 @@ BUILT-IN CLASSES
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
 
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
+
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
         attack. Cancels 'hold position' order.
 
+        [stop_wander]
+        Ends the entity's wandering; if it was walking, it stops where it is.
+
         [unregister]
         Unregisters a callable previously registered to be invoked on the
         specified event.
+
+        [walk_idle]
+        Sends an idle unit to the XZ position to wait for work there, still
+        counted idle on the way and free to be given work. Returns False for a
+        unit that is not idle.
+
+        [wander]
+        Roams the entity about an (x, z) anchor within a radius: a few short
+        walks with pauses, then a long rest, and so on. It goes by its current
+        speed. Returns whether it started.
+
+        [wander_flee]
+        Sends a wandering entity away from an (x, z) threat for a number of
+        seconds at a speed. It then settles and makes its way back. Returns
+        whether it could flee.
 
         [zombiefy]
         Make the entity a 'zombie', effectively removing it from the game
@@ -2559,9 +4528,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -2572,8 +4575,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -2581,6 +4591,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -2594,6 +4615,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -2617,6 +4641,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine population contributor entity to a string.
@@ -2654,9 +4696,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -2664,6 +4728,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -2686,9 +4767,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -2699,8 +4814,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -2712,6 +4834,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -2725,6 +4858,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -2748,6 +4884,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine population limit contributor entity to a
@@ -2786,9 +4940,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -2796,6 +4972,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -2894,25 +5087,90 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
 
         [cursor]
         The name of the cursor to display as a contextual gather command
         indicator when hovering over the resource.
 
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [dormant]
+        Boolean indicating whether the resource yields nothing for now: no
+        harvester takes it as work, and those working it leave it as if it were
+        exhausted, though it keeps its amount.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
+
         [faction_id]
         Index of the faction that the entity belongs to.
+
+        [gatherers]
+        The number of gatherers holding a place at the resource, which has
+        'max_gatherers' of them (readonly).
 
         [height]
         Returns the scaled height of the entity, in OpenGL coordinates.
 
+        [hunt_hits]
+        The number of arrows a harvester must still land, shooting from range,
+        before it can work the resource (game to be hunted). Each fires
+        EVENT_HUNT_HIT on the resource, with the hunter as the arg.
+
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [instant]
+        Boolean indicating whether a harvester takes as much of the resource as
+        it can carry at once, on arriving, rather than working it a swing at a
+        time.
+
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
+        [max_gatherers]
+        How many gatherers may work the resource at once, 0 for no limit of its
+        own. One who works a resource with a limit holds a place at it through
+        his loads to the store and his meals, until he is given other work.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -2920,6 +5178,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [replenishable]
         Boolean indicating whether this resource can be replenished after it is
@@ -2948,6 +5217,9 @@ BUILT-IN CLASSES
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
 
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
+
         [tags]
         Return a tuple with all the entity's tags.
 
@@ -2970,6 +5242,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
@@ -3011,9 +5301,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -3022,9 +5334,26 @@ BUILT-IN CLASSES
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
 
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
         [set_replenish_amount]
         Sets the amount of a resource required to replenish the resource after
         it is exhausted.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -3047,9 +5376,31 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
 
         [do_not_take_land]
         Boolean specifying whether land-based units are forbidden from taking
@@ -3058,6 +5409,18 @@ BUILT-IN CLASSES
         [do_not_take_water]
         Boolean specifying whether water-based units are forbidden from taking
         resources from this site.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -3068,8 +5431,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -3077,6 +5447,22 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [priority]
+        How much the site's requests count against others': one of
+        pf.PRIORITY_LOW, pf.PRIORITY_NORMAL, pf.PRIORITY_URGENT or
+        pf.PRIORITY_UPKEEP.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -3090,6 +5476,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [storable]
         The list of resources that are currently able to be held at this
@@ -3118,11 +5507,32 @@ BUILT-IN CLASSES
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
 
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
+
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
 
         [add_tag]
         Add a string tag to this entity's list of tags.
+
+        [clear_draw]
+        Clears the draw the resource is a member of.
 
         [clear_icons]
         Clear the set of icons displayed over the entity.
@@ -3133,9 +5543,17 @@ BUILT-IN CLASSES
         [face_towards]
         Make the entity face towards the specified point.
 
+        [get_builders]
+        The number of builders of the site or its pool, at any stage of raising
+        it.
+
         [get_capacity]
         Gets the maximum amount of the specified resource that can be stored in
         the storage site.
+
+        [get_chip]
+        Gets what the site does with the resource: one of pf.CHIP_STORE,
+        pf.CHIP_COLLECT, pf.CHIP_HOLD or pf.CHIP_OFF.
 
         [get_curr_amount]
         Gets the amount of the specified resource currently stored in the
@@ -3145,19 +5563,85 @@ BUILT-IN CLASSES
         Gets the target amount of the specified resource that harvesters will
         aim to store there.
 
+        [get_draw]
+        Gets the rate per minute the site eats the resource, or the resources
+        in its stead, at.
+
+        [get_gatherers]
+        The number of gatherers whose next load goes to the site or its pool.
+        Given a resource name, the number gathering that good.
+
+        [get_held]
+        Gets what the site holds of a resource for a tribute.
+
         [get_icons]
         Get the set of icons displayed over the entity.
 
+        [get_keep]
+        Gets the reserve of the resource the site never gives away.
+
+        [get_laid_up]
+        Gets what the site lays up of a resource for its own district.
+
+        [get_own_capacity]
+        Gets the site's own capacity for the specified resource, as set with
+        'set_capacity': not that of its cluster's pool, nor its capacity while
+        under construction.
+
+        [get_request]
+        Gets how much of the resource the site asks to be brought up to: the
+        most of the desired amount, the keep and the held amount, and the stock
+        it works from.
+
+        [get_reserve]
+        Gets the reserve the site holds back and shows over itself: its keep,
+        or more for what its recipes need.
+
+        [get_suppliers]
+        The number of units bringing goods to the site, or ordered to build it
+        before its materials are in. Given a resource name, the number of
+        carriers bringing that good.
+
+        [get_surplus]
+        Gets how much of the resource the site can give away.
+
+        [get_working_stock]
+        Gets the stock of the resource, with those in its stead, the site works
+        from.
+
         [is_garrisoned]
         Returns True if the entity is currently garrisoned.
+
+        [loads_bound]
+        The loads of the resource the site's carriers bring it or are out to
+        fetch for it: what each holds of it, or a full load of it if nothing
+        yet.
+
+        [made_per_minute]
+        How many of the named thing the site, or the cluster it is in, made in
+        the last minute.
+
+        [minutes_of_stock]
+        How many minutes the site's stock of the resource, with those in its
+        stead, lasts at its draw; infinite for a resource it does not draw.
 
         [notify]
         Send a specific event to an entity in order to invoke the entity's
         event handlers. Weakref arguments are automatically unpacked before
         being passed to the handler.
 
+        [output_stocked]
+        Takes a resource name and a limit. Returns whether the site has made
+        enough of the resource for now: its district can spare the limit of it,
+        and no request its goods could reach is going short.
+
         [ping]
         Temporarily blink the enitity's selection circle.
+
+        [record_made]
+        Records that the site made an amount of something (a good, or a unit by
+        any name), shown over the site as a rate per minute. An optional icon
+        path stands for it; goods default to their own.
 
         [register]
         Registers the specified callable to be invoked when an event of the
@@ -3166,13 +5650,45 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [request_status]
+        Returns a tuple of why the site's request for the resource is unserved
+        (one of pf.REQUEST_OK, pf.REQUEST_NO_SOURCE, pf.REQUEST_NO_CARRIER,
+        pf.REQUEST_UNREACHABLE) and how many seconds it has waited.
+
+        [request_tier]
+        Returns the tier the carriers rank the site's open request for the
+        resource at ('upkeep', 'starving', 'buffering' or 'topping'), or None
+        while it asks for none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
 
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
         [set_capacity]
         Sets the maximum amount of the specified resource that can be stored in
         the storage site.
+
+        [set_chip]
+        Sets what the site does with the resource: one of pf.CHIP_STORE,
+        pf.CHIP_COLLECT, pf.CHIP_HOLD or pf.CHIP_OFF.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
 
         [set_curr_amount]
         Sets the amount of the specified resource currently stored in the
@@ -3182,16 +5698,72 @@ BUILT-IN CLASSES
         Sets the target amount of the specified resource that harvesters will
         aim to store there.
 
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
+
+        [set_draw]
+        Sets the rate per minute the site eats a resource at, or a sequence of
+        resources eaten in one another's stead, and optionally the batch it
+        works in and a cap on the stock, for a run with an end. The site asks
+        for, and keeps, the stock it works from at that rate; a rate of 0
+        clears it.
+
+        [set_gatherers]
+        Does nothing: the engine counts a site's gatherers itself. Kept for the
+        scripts of older saves.
+
+        [set_held]
+        Sets what the site holds of a resource for a tribute, on top of its
+        keep: carriers bring it in and other stores leave it, but the player's
+        building sites may take it.
+
         [set_icons]
         Assign a set of icons to be displayed over the entity.
+
+        [set_keep]
+        Sets the reserve of the resource the site never gives away. With the
+        Collect chip, the site asks to be brought the resource up to it.
+
+        [set_laid_up]
+        Sets what the site lays up of a resource for its own district, on top
+        of its keep and what it holds: carriers bring it in, other stores leave
+        it unless one is running dry, and only the district's building sites
+        may take it.
 
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
 
+        [set_note]
+        Shows a line of text, after an optional icon path, under the site's
+        strip, in the warning colour when the third argument is true, then a
+        second icon path and text if given. A text of None clears it.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
+
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
         attack. Cancels 'hold position' order.
+
+        [strip_line]
+        Returns the line the strip over the site shows for the resource, saying
+        why its request is stuck, or None when it shows none.
 
         [unregister]
         Unregisters a callable previously registered to be invoked on the
@@ -3210,6 +5782,11 @@ BUILT-IN CLASSES
         ************************************************************************
         [completed]
         Returns True if the task has ran to completion
+
+        [ui]
+        Whether the task is the frame's, one that only shows things: it runs
+        with the frame's script work. It may be set to True, from a point the
+        simulation decides, and never cleared.
 
         ************************************************************************
         METHODS
@@ -4033,9 +6610,43 @@ BUILT-IN CLASSES
         ************************************************************************
         MEMBERS
         ************************************************************************
+        [ammo]
+        The shots the unit has left, or -1 if it needs none.
+
+        [auto_replenish]
+        Whether the unit goes for food by itself as soon as it is hungry.
+
+        [auto_resupply]
+        Whether the unit goes to fill its quiver by itself when it runs low.
+
+        [billeted]
+        Whether the unit, standing in its realm's territory, is fed from its
+        district's stores where it stands rather than walk to one.
+
         [bounds]
         Return an (X, Y, Z) tuple of the dimensions of the entity's bounding
         box (in OpenGL coordinates).
+
+        [cluster_id]
+        The ID of the cluster of buildings this one belongs to, or 0.
+
+        [cluster_type]
+        The (type name, link radius) tuple the building clusters by, or None.
+
+        [district_reach]
+        How far by path the district of this hub reaches, or 0.
+
+        [duty]
+        What the unit is at, kept through its meals and other interruptions:
+        (kind, target, good, by, waiting), the kind one of 'gather', 'build',
+        'supply', 'post' or 'ingredient', the target the store its loads go to,
+        the site, the store it supplies, the workshop or the building, the good
+        for gathering and supplying, 'by' one of 'player', 'city' or
+        'automation', and 'waiting' whether a supplier stands by for its next
+        request. None without a duty.
+
+        [duty_age]
+        How many seconds the unit has been at its duty, or 0 without one.
 
         [faction_id]
         Index of the faction that the entity belongs to.
@@ -4046,8 +6657,15 @@ BUILT-IN CLASSES
         [idle]
         Boolean indicating whether the entity is currently in an idle state.
 
+        [max_ammo]
+        The shots the unit's quiver holds when full, or 0 if it has none.
+
         [name]
         Custom name given to this enity.
+
+        [pending_cluster_id]
+        The ID of the cluster this marked site is promised a place in once it
+        stands, or 0.
 
         [pfobj_path]
         The relative path of the PFOBJ file used to instantiate the entity.
@@ -4055,6 +6673,17 @@ BUILT-IN CLASSES
 
         [pos]
         The XYZ position in worldspace coordinates.
+
+        [provision_fetching]
+        Whether the unit is on its way to a store to eat.
+
+        [provision_tier]
+        How hungry the unit is: pf.PROVISION_FED, pf.PROVISION_HUNGRY or
+        pf.PROVISION_STARVING.
+
+        [provision_timer_ms]
+        The milliseconds until the unit's next meal when fed, until it starves
+        when hungry, and for which it has starved when starving.
 
         [rotation]
         XYZW quaternion for rotaion about local origin.
@@ -4068,6 +6697,9 @@ BUILT-IN CLASSES
         [selection_radius]
         Radius (in OpenGL coordinates) of the unit selection circle for this
         entity.
+
+        [serve_radius]
+        How far the storage site hands out what it holds, or 0.
 
         [tags]
         Return a tuple with all the entity's tags.
@@ -4091,6 +6723,24 @@ BUILT-IN CLASSES
         ************************************************************************
         [__del__]
         Calls the next __del__ in the MRO if there is one, otherwise do nothing.
+
+        [__eq__]
+        x.__eq__(y) <==> x==y
+
+        [__ge__]
+        x.__ge__(y) <==> x>=y
+
+        [__gt__]
+        x.__gt__(y) <==> x>y
+
+        [__le__]
+        x.__le__(y) <==> x<=y
+
+        [__lt__]
+        x.__lt__(y) <==> x<y
+
+        [__ne__]
+        x.__ne__(y) <==> x!=y
 
         [__pickle__]
         Serialize a Permafrost Engine combatable entity to a string.
@@ -4128,9 +6778,31 @@ BUILT-IN CLASSES
         [remove_tag]
         Remove a string tag from this entity's list of tags.
 
+        [replenish]
+        Sends the unit to eat at the nearest store of its food. Returns False
+        if there is none.
+
+        [resupply]
+        Sends the unit to fill its quiver at the nearest store of its shots.
+        Returns False if there is none.
+
         [select]
         Adds the entity to the current unit selection, if it is not present
         there already.
+
+        [set_ammo]
+        Sets the shots the unit has left; a negative number makes them
+        unlimited.
+
+        [set_cluster_type]
+        Takes a type name and a link radius. Once completed, the building joins
+        the oldest cluster of that type and faction whose anchor is within the
+        radius, or starts one, and pools its storage with the rest of the
+        cluster.
+
+        [set_district_reach]
+        Takes a path cost: how far the district of this hub reaches. Set after
+        its cluster type.
 
         [set_icons]
         Assign a set of icons to be displayed over the entity.
@@ -4138,6 +6810,23 @@ BUILT-IN CLASSES
         [set_model]
         Replace the current entity's current model and animation data with the
         specified PFOBJ data.
+
+        [set_provision]
+        Takes a resource name, a number of meals, an interval in seconds and
+        whether to fetch food by itself, and optionally how many seconds of
+        hunger it takes to starve. The unit then eats a meal every interval,
+        and when it has none left goes hungry, and after a while starves, until
+        it eats at a store of the resource.
+
+        [set_quiver]
+        Takes a resource name, the shots in one unit of it, the units carried
+        when full and whether to go for more by itself. The ranged unit then
+        fires only while it has shots, starting full.
+
+        [set_serve_radius]
+        Takes a distance: the storage site hands what it holds to the units of
+        its faction within it, where they stand, as they need food or shots; in
+        a group, to that group's units alone. 0 for none.
 
         [stop]
         Issues a 'stop' command to the entity, stopping its' movement and
@@ -4258,7 +6947,8 @@ BUILT-IN CLASSES
 
         [size]
         A tuple of two integers specifying the width and height dimentions of
-        the window.
+        the window. Set outside of the window's own update, it resizes a window
+        the user cannot move or scale.
 
         [spacing]
         An (X, Y) tuple of floats to control the spacing (between components)
@@ -4279,16 +6969,29 @@ BUILT-IN CLASSES
         [__pickle__]
         Serialize a Permafrost Engine window to a string.
 
+        [anchor_begin]
+        Begin a run of widgets laid out by a point in the world: an entity's
+        top or an (X, Y, Z) point, and the (X, Y) position on the screen, in
+        pixels, that it was laid out at, as 'top_screen_pos' gives it. Each
+        frame the run is shown it is moved by as much as the point has moved on
+        the screen since, so that it keeps to it while the camera moves.
+
+        [anchor_end]
+        End the anchored run. A run still open as the window's update returns
+        ends there.
+
         [animated_button_label]
         Add a button with a label and action with a circling animation around
-        it.
+        it. Takes a 'corner_label' as button_label_with_overlay does.
 
         [button_label]
         Add a button with a label and action.
 
         [button_label_with_overlay]
         Add a button with a label and action. Specify a semi-transparent image
-        that is rendered over the button.
+        that is rendered over the button. A 'corner_label', such as a hotkey,
+        is drawn on a small plate in its bottom-right corner in the button
+        style's text and text background colours.
 
         [checkbox]
         Checkbox which can be toggled. Returns True if checked.
@@ -4306,6 +7009,10 @@ BUILT-IN CLASSES
         [combo_label]
         Present a combo box with a list of custom selectable options.
 
+        [content_width]
+        Returns the width that the rows of the updating window are laid out in,
+        inside its padding.
+
         [edit_focus]
         Give focus to the next active text edit widget.
 
@@ -4315,6 +7022,10 @@ BUILT-IN CLASSES
 
         [file_browser]
         Present a file browser widget.
+
+        [fill_rect]
+        Fill an (X, Y, W, H) rectangle of the layout space with the specified
+        rounding and (RGBA) colour.
 
         [font_height]
         Returns the height, in virtual pixels, of a single line of text in the
@@ -4328,7 +7039,8 @@ BUILT-IN CLASSES
         Make the window invisible.
 
         [image]
-        Present an image at the specified path.
+        Present an image at the specified path, optionally tinted by an RGBA
+        colour.
 
         [label_colored]
         Add a colored label layout with the specified alignment.
@@ -4352,10 +7064,23 @@ BUILT-IN CLASSES
         [layout_row_static]
         Add a row with a static layout.
 
+        [layout_space_begin]
+        Begin a space of the specified height and widget count, in which each
+        widget is placed by 'layout_space_push' at static coordinates relative
+        to the space.
+
+        [layout_space_end]
+        End the layout space.
+
+        [layout_space_push]
+        Place the next widget of the layout space at an (X, Y, W, H) rectangle
+        relative to the space.
+
         [multi_chart]
         Add a line chart with multiple slots. Args: chart type, (min, max)
         tuple, a list of series (each a list of ints), and optionally a list of
-        per-series (r, g, b) colors.
+        per-series (r, g, b) colors, an (R, G, B, A) background and an (R, G,
+        B, A) border color.
 
         [on_hide]
         Callback that gets invoked when the user hides the window with the
@@ -4417,6 +7142,14 @@ BUILT-IN CLASSES
         [spacer]
         Empty widget to consume slots in a row.
 
+        [stroke_line]
+        Draw a line between two points of the layout space, of the specified
+        thickness and (RGBA) colour.
+
+        [stroke_rect]
+        Outline an (X, Y, W, H) rectangle of the layout space with the
+        specified rounding, thickness and (RGBA) colour.
+
         [text_lines]
         Returns the number of lines taken up by the specified text.
 
@@ -4457,6 +7190,7 @@ BUILT-IN CONSTANTS
     ANCHOR_Y_TOP 8
     ANIM_MODE_LOOP 0
     ANIM_MODE_ONCE 1
+    ANIM_MODE_ONCE_HOLD 2
     ARMOUR_K 100
     ARMOUR_MAX_POINTS 9900
     ARMOUR_TYPE_MAX 8
@@ -4464,11 +7198,21 @@ BUILT-IN CONSTANTS
     BLEND_MODE_BLUR 1
     BLEND_MODE_EDGE 2
     BLEND_MODE_NOBLEND 0
+    BUILD_PIN Build
     CAM_MODE_FPS 0
     CAM_MODE_FREE 2
     CAM_MODE_RTS 1
     CAM_PROJ_ORTHOGRAPHIC 1
     CAM_PROJ_PERSPECTIVE 0
+    CARRY_OUT_AUTO 0
+    CARRY_OUT_OFF 2
+    CARRY_OUT_ON 1
+    CHIP_COLLECT 1
+    CHIP_EXPORT 5
+    CHIP_HOLD 2
+    CHIP_OFF 3
+    CHIP_RELAY 4
+    CHIP_STORE 0
     COMBAT_MOD_ARMOUR 0
     COMBAT_MOD_DAMAGE 1
     COMBAT_MOD_INVULNERABLE 4
@@ -4497,6 +7241,7 @@ BUILT-IN CONSTANTS
     EVENT_1HZ_TICK 65552
     EVENT_20HZ_TICK 65548
     EVENT_30HZ_TICK 65547
+    EVENT_5HZ_TICK 65551
     EVENT_60HZ_TICK 65546
     EVENT_ANIM_CYCLE_FINISHED 65555
     EVENT_ANIM_FINISHED 65554
@@ -4505,12 +7250,15 @@ BUILT-IN CONSTANTS
     EVENT_BUILDING_COMPLETED 65576
     EVENT_BUILDING_CONSTRUCTED 65577
     EVENT_BUILDING_FOUNDED 65575
+    EVENT_BUILDING_MARKED 65609
     EVENT_BUILDING_PLACED 65599
     EVENT_BUILDING_REMOVED 65600
     EVENT_BUILD_BEGIN 65571
     EVENT_BUILD_END 65572
     EVENT_BUILD_FAIL_FOUND 65573
     EVENT_BUILD_TARGET_ACQUIRED 65574
+    EVENT_CLUSTER_CHANGED 65605
+    EVENT_DUTY_CHANGED 65615
     EVENT_ENGINE_LAST 131071
     EVENT_ENTERED_REGION 65590
     EVENT_ENTITY_DEATH 65560
@@ -4523,20 +7271,29 @@ BUILT-IN CONSTANTS
     EVENT_HARVEST_BEGIN 65580
     EVENT_HARVEST_END 65581
     EVENT_HARVEST_TARGET_ACQUIRED 65582
+    EVENT_HUNT_HIT 65611
+    EVENT_INPUT_REPLAY_ENDED 65618
     EVENT_MOTION_END 65558
     EVENT_MOTION_START 65557
     EVENT_MOVABLE_ENTITY_BLOCK 65598
     EVENT_MOVABLE_ENTITY_UNBLOCK 65597
     EVENT_MOVE_ISSUED 65556
     EVENT_NEW_GAME 65544
+    EVENT_ORDER_HOLD_BEGIN 65612
+    EVENT_ORDER_HOLD_END 65613
     EVENT_ORDER_ISSUED 65596
+    EVENT_PLAYER_ORDER_ISSUED 65610
+    EVENT_POST_MANNED 65614
     EVENT_PROJECTILE_DISAPPEAR 65593
     EVENT_PROJECTILE_HIT 65594
+    EVENT_PROVISION_CHANGED 65608
     EVENT_RALLY_POINT_SET 65601
     EVENT_RENDER_3D_POST 65540
     EVENT_RENDER_3D_PRE 65539
     EVENT_RENDER_FINISH 65542
     EVENT_RENDER_UI 65541
+    EVENT_REQUEST_BLOCKED 65607
+    EVENT_RESOURCES_SPILLED 65606
     EVENT_RESOURCE_AMOUNT_CHANGED 65589
     EVENT_RESOURCE_DROPPED_OFF 65586
     EVENT_RESOURCE_EXHAUSTED 65588
@@ -4554,6 +7311,7 @@ BUILT-IN CONSTANTS
     EVENT_TRANSPORT_TARGET_ACQUIRED 65583
     EVENT_UNIT_BECAME_ACTIVE 65603
     EVENT_UNIT_BECAME_IDLE 65602
+    EVENT_UNIT_IDLE_PENDING 65604
     EVENT_UNIT_SELECTION_CHANGED 65545
     EVENT_UPDATE_END 65537
     EVENT_UPDATE_FACTION 65592
@@ -4588,6 +7346,7 @@ BUILT-IN CONSTANTS
     KMOD_RSHIFT 2
     KMOD_SHIFT 3
     MAX_FACTIONS 15
+    MAX_ROAD_VARIANTS 4
     MUSIC_MODE_LOOP 0
     MUSIC_MODE_PLAYLIST 1
     MUSIC_MODE_SHUFFLE 2
@@ -4668,10 +7427,36 @@ BUILT-IN CONSTANTS
     PF_WF_BORDERLESS_WIN 272
     PF_WF_FULLSCREEN 257
     PF_WF_WINDOW 256
+    POSTS_FILL 2
+    POSTS_IDLE 0
+    POSTS_KEEP 1
+    POSTS_PIN Posts
+    PRIORITY_LOW 0
+    PRIORITY_NORMAL 1
+    PRIORITY_UPKEEP 3
+    PRIORITY_URGENT 2
     PROJ_ONLY_HIT_COMBATABLE 1
     PROJ_ONLY_HIT_ENEMIES 2
+    PROVISION_FED 0
+    PROVISION_HUNGRY 1
+    PROVISION_STARVING 2
     REGION_CIRCLE 1
     REGION_RECTANGLE 0
+    REQUEST_KEPT 5
+    REQUEST_NOT_CONNECTED 4
+    REQUEST_NO_CARRIER 2
+    REQUEST_NO_SOURCE 1
+    REQUEST_OK 0
+    REQUEST_PROMISED 6
+    REQUEST_UNREACHABLE 3
+    ROAD_KIND_DIRT 0
+    ROAD_KIND_PLANK 1
+    ROAD_LINK_ALL 15
+    ROAD_LINK_DOWN 4
+    ROAD_LINK_LEFT 8
+    ROAD_LINK_RIGHT 2
+    ROAD_LINK_UP 1
+    ROAD_TILE_SPAN 4
     SDLK_0 48
     SDLK_1 49
     SDLK_2 50

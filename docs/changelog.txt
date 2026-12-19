@@ -3,6 +3,14 @@
 ********************************************************************************
 
 ================================================================================
+[Version 1.20.0] - 19.12.2026
+================================================================================
+    * Improve scheduler performance; move Python context to own thread
+    * Add post-processing effects
+    * Add determinism to the simulation; implement replay system
+    * Miscellaneous improvements and performance optimizations
+
+================================================================================
 [Version 1.19.0] - 17.11.2026
 ================================================================================
     * Rework economy mechanics
