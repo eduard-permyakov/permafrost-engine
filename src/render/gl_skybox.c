@@ -44,6 +44,7 @@
 #include "gl_shader.h"
 #include "gl_perf.h"
 #include "gl_state.h"
+#include "gl_haze.h"
 #include "../main.h"
 #include "../camera/public/camera.h"
 #include "../config.h"
@@ -53,6 +54,7 @@
 #include <GL/glew.h>
 #include <assert.h>
 #include <string.h>
+#include <math.h>
 
 #include "../perf/public/mem.h"
 
@@ -68,8 +70,17 @@
 #define MAX(a, b)       ((a) > (b) ? (a) : (b))
 #define MIN(a, b)       ((a) < (b) ? (a) : (b))
 
+#define HORIZON_DIM     (256)
+/* How far up from the horizon its colours are taken, in degrees */
+#define HORIZON_HEIGHT  (10)
+/* What the colours are blurred over, to either side: 45 degrees */
+#define HORIZON_BLUR    (32)
+
 struct skybox{
     GLuint cubemap;
+    /* The colours of the horizon by direction, over a row of their average */
+    GLuint horizon;
+    bool   has_horizon;
     GLuint VAO;
     GLuint VBO;
 };
@@ -125,6 +136,74 @@ static const vec3_t s_cube_verts[] = {
 };
 
 /*****************************************************************************/
+/* STATIC FUNCTIONS                                                          */
+/*****************************************************************************/
+
+/* Adds up the colours in the directions along the horizon that fall on a face */
+static void horizon_read(const unsigned char *data, int dim, int nchannels, GLuint target,
+                         vec3_t out[HORIZON_DIM])
+{
+    for(int i = 0; i < HORIZON_DIM; i++) {
+
+        float angle = (i + 0.5f) / HORIZON_DIM * 2.0f * M_PI;
+        float x = cos(angle), z = sin(angle);
+        bool along_x = fabsf(x) > fabsf(z);
+
+        GLuint face = along_x ? (x > 0.0f ? GL_TEXTURE_CUBE_MAP_POSITIVE_X : GL_TEXTURE_CUBE_MAP_NEGATIVE_X)
+                              : (z > 0.0f ? GL_TEXTURE_CUBE_MAP_POSITIVE_Z : GL_TEXTURE_CUBE_MAP_NEGATIVE_Z);
+        if(face != target)
+            continue;
+
+        float major = along_x ? fabsf(x) : fabsf(z);
+        float across = along_x ? (x > 0.0f ? -z : z) : (z > 0.0f ? x : -x);
+        int col = MIN((across / major + 1.0f) / 2.0f * dim, dim - 1);
+
+        vec3_t sum = {0};
+        for(int deg = 0; deg < HORIZON_HEIGHT; deg++) {
+            float up = tan(DEG_TO_RAD(deg + 0.5f));
+            int row = MIN((-up / major + 1.0f) / 2.0f * dim, dim - 1);
+            const unsigned char *px = data + ((size_t)row * dim + col) * nchannels;
+            vec3_t color = {px[0] / 255.0f, px[1] / 255.0f, px[2] / 255.0f};
+            PFM_Vec3_Add(&sum, &color, &sum);
+        }
+        PFM_Vec3_Scale(&sum, 1.0f / HORIZON_HEIGHT, &out[i]);
+    }
+}
+
+static void horizon_load(const vec3_t colors[HORIZON_DIM])
+{
+    vec3_t rows[2][HORIZON_DIM];
+    vec3_t average = {0};
+
+    for(int i = 0; i < HORIZON_DIM; i++) {
+        vec3_t sum = {0};
+        float total = 0.0f;
+        for(int j = -HORIZON_BLUR; j <= HORIZON_BLUR; j++) {
+            float weight = HORIZON_BLUR + 1 - abs(j);
+            vec3_t color = colors[(i + j + HORIZON_DIM) % HORIZON_DIM];
+            PFM_Vec3_Scale(&color, weight, &color);
+            PFM_Vec3_Add(&sum, &color, &sum);
+            total += weight;
+        }
+        PFM_Vec3_Scale(&sum, 1.0f / total, &rows[0][i]);
+        PFM_Vec3_Add(&average, &rows[0][i], &average);
+    }
+    PFM_Vec3_Scale(&average, 1.0f / HORIZON_DIM, &average);
+    for(int i = 0; i < HORIZON_DIM; i++) {
+        rows[1][i] = average;
+    }
+
+    glGenTextures(1, &s_skybox.horizon);
+    glBindTexture(GL_TEXTURE_2D, s_skybox.horizon);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, HORIZON_DIM, 2, 0, GL_RGB, GL_FLOAT, rows);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+/*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
@@ -147,6 +226,9 @@ void R_GL_SkyboxLoad(const char *dir, const char *extension)
         {"front",   GL_TEXTURE_CUBE_MAP_NEGATIVE_Z}
     };
 
+    vec3_t horizon[HORIZON_DIM] = {0};
+    s_skybox.has_horizon = true;
+
     for(int i = 0; i < ARR_SIZE(faces); i++) {
 
         char filename[256];
@@ -167,6 +249,11 @@ void R_GL_SkyboxLoad(const char *dir, const char *extension)
         GLuint format = (nr_channels == 4) ? GL_RGBA : GL_RGB;
         glTexImage2D(faces[i].target, 0, format, width, height, 0, 
             format, GL_UNSIGNED_BYTE, data);
+        if(loaded && width == height && nr_channels >= 3) {
+            horizon_read(data, width, nr_channels, faces[i].target, horizon);
+        }else{
+            s_skybox.has_horizon = false;
+        }
         if(loaded) {
             stbi_image_free((void*)data);
         }
@@ -177,6 +264,10 @@ void R_GL_SkyboxLoad(const char *dir, const char *extension)
     glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);  
+
+    glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+
+    horizon_load(horizon);
 
     /* Generate cube mesh */
     glGenVertexArrays(1, &s_skybox.VAO);
@@ -200,6 +291,21 @@ void R_GL_SkyboxBind(void)
 
     glActiveTexture(SKYBOX_TUNIT);
     glBindTexture(GL_TEXTURE_CUBE_MAP, s_skybox.cubemap);
+
+    GL_ASSERT_OK();
+}
+
+bool R_GL_SkyboxHasHorizon(void)
+{
+    return s_skybox.has_horizon;
+}
+
+void R_GL_SkyboxBindHorizon(void)
+{
+    ASSERT_IN_RENDER_THREAD();
+
+    glActiveTexture(HORIZON_TUNIT);
+    glBindTexture(GL_TEXTURE_2D, s_skybox.horizon);
 
     GL_ASSERT_OK();
 }
@@ -271,9 +377,17 @@ void R_GL_DrawSkybox(const struct camera *cam)
     glCullFace(GL_FRONT);
     glDepthFunc(GL_LEQUAL);
 
+    /* Its depth comes out just short of the cleared one in places, which would
+     * pass for something in front of the sky
+     */
+    glDepthMask(GL_FALSE);
+
+    R_GL_Haze_SetUniforms(true);
     R_GL_Shader_Install("skybox");
     glBindVertexArray(s_skybox.VAO);
     glDrawArrays(GL_TRIANGLES, 0, 36);
+
+    glDepthMask(GL_TRUE);
 
     glDepthFunc(old_depth_func_mode);
     glCullFace(old_cull_face_mode);
@@ -314,6 +428,7 @@ void R_GL_DrawSkyboxScaled(const struct camera *cam, float *map_width, float *ma
     glCullFace(GL_FRONT);
     glDepthFunc(GL_LEQUAL);
 
+    R_GL_Haze_SetUniforms(false);
     R_GL_Shader_Install("skybox");
     glBindVertexArray(s_skybox.VAO);
     glDrawArrays(GL_TRIANGLES, 0, 36);
@@ -330,6 +445,7 @@ void R_GL_SkyboxFree(void)
     ASSERT_IN_RENDER_THREAD();
 
     glDeleteTextures(1, &s_skybox.cubemap);
+    glDeleteTextures(1, &s_skybox.horizon);
     glDeleteVertexArrays(1, &s_skybox.VAO);
     glDeleteBuffers(1, &s_skybox.VBO);
 

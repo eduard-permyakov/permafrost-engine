@@ -49,6 +49,7 @@
 #include "gl_anim.h"
 #include "gl_swapchain.h"
 #include "gl_postprocess.h"
+#include "gl_haze.h"
 #include "render_private.h"
 #include "../settings.h"
 #include "../main.h"
@@ -486,6 +487,7 @@ static void render_destroy_ctx(void)
 {
     R_GL_TerrainBakeShutdown();
     R_GL_PostProcess_Shutdown();
+    R_GL_Haze_Shutdown();
     R_GL_SwapchainShutdown();
     R_GL_AnimShutdown();
     R_GL_Billboard_ShutdownCtx();

@@ -38,6 +38,7 @@
 
 #include "gl_pipeline.h"
 #include "gl_postprocess.h"
+#include "gl_haze.h"
 #include "gl_render.h"
 #include "gl_assert.h"
 #include "gl_perf.h"
@@ -280,6 +281,7 @@ void R_GL_Pipeline_Render(struct render_scene *scene)
      * full size and in its colours.
      */
     bool late_billboards = redirected && R_GL_PostProcess_Graded();
+    R_GL_Haze_Begin(scene->cam, &scene->haze);
     R_RunCmds(scene->pre_world);
     R_GL_MovePoll(false);
 
@@ -297,6 +299,7 @@ void R_GL_Pipeline_Render(struct render_scene *scene)
     stage_markers(scene);
     R_GL_DrawSkybox(scene->cam);
     R_RunCmds(scene->post_world);
+    R_GL_Haze_Draw();
     R_GL_MovePoll(false);
 
     /* The world ends here: what follows is drawn over it at full size */

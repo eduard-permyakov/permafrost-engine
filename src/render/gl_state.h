@@ -135,6 +135,12 @@
 #define GL_U_POST_DITHER_OFFSET "post_dither_offset"
 #define GL_U_POST_DITHER        "post_dither"
 #define GL_U_POST_GRADE_ON      "post_grade_on"
+#define GL_U_HAZE_DEPTH         "haze_depth"
+#define GL_U_HAZE_UNPROJECT     "haze_unproject"
+#define GL_U_HAZE_HORIZON       "haze_horizon"
+#define GL_U_HAZE_RANGE         "haze_range"
+#define GL_U_HAZE_STRENGTH      "haze_strength"
+#define GL_U_HAZE_FLOOR         "haze_floor"
 
 enum utype{
     UTYPE_FLOAT,

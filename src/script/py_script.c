@@ -225,6 +225,7 @@ static PyObject *PyPf_set_active_font(PyObject *self, PyObject *args);
 static PyObject *PyPf_get_text_outline(PyObject *self);
 static PyObject *PyPf_set_text_outline(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_skybox(PyObject *self, PyObject *args);
+static PyObject *PyPf_set_haze(PyObject *self, PyObject *args);
 
 static PyObject *PyPf_show_regions(PyObject *self);
 static PyObject *PyPf_hide_regions(PyObject *self);
@@ -917,6 +918,12 @@ static PyMethodDef pf_module_methods[] = {
     {"set_skybox", 
     (PyCFunction)PyPf_set_skybox, METH_VARARGS,
     "Set the image set to be used for the skybox."},
+
+    {"set_haze", 
+    (PyCFunction)PyPf_set_haze, METH_VARARGS,
+    "Set how the world fades to the horizon: the distance from the camera it starts at, the one it ends at, "
+    "its strength from 0 (none) to 1, and the height of the haze that lies where there is no land. It needs a skybox, "
+    "whose colours it takes. Orthographic views have the low haze alone."},
 
     {"show_regions", 
     (PyCFunction)PyPf_show_regions, METH_NOARGS,
@@ -3775,6 +3782,23 @@ static PyObject *PyPf_set_skybox(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+static PyObject *PyPf_set_haze(PyObject *self, PyObject *args)
+{
+    struct scene_haze haze;
+    if(!PyArg_ParseTuple(args, "ffff", &haze.start, &haze.end, &haze.strength, &haze.floor))
+        return NULL;
+    if(!(haze.start >= 0.0f && haze.end > haze.start && isfinite(haze.end))) {
+        PyErr_SetString(PyExc_ValueError, "The haze must end farther than it starts.");
+        return NULL;
+    }
+    if(!(haze.strength >= 0.0f && haze.strength <= 1.0f) || !isfinite(haze.floor)) {
+        PyErr_SetString(PyExc_ValueError, "The strength must be from 0 to 1, and the height a finite number.");
+        return NULL;
+    }
+    G_SetHaze(haze);
+    Py_RETURN_NONE;
+}
+
 static PyObject *PyPf_show_regions(PyObject *self)
 {
     G_Region_SetRender(true);
@@ -4176,6 +4200,15 @@ static PyObject *PyPf_get_render_settings(PyObject *self)
     if(!curr)
         goto fail;
     if(0 != PyDict_SetItemString(ret, "skybox", curr)) {
+        Py_DECREF(curr);
+        goto fail;
+    }
+
+    struct scene_haze haze = G_GetHaze();
+    curr = Py_BuildValue("(ffff)", haze.start, haze.end, haze.strength, haze.floor);
+    if(!curr)
+        goto fail;
+    if(0 != PyDict_SetItemString(ret, "haze", curr)) {
         Py_DECREF(curr);
         goto fail;
     }

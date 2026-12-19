@@ -56,6 +56,7 @@ struct tile_desc;
 struct tile;
 struct faction;
 struct render_workspace;
+struct scene_haze;
 struct nk_context;
 struct nk_style_item;
 struct nk_color;
@@ -315,6 +316,9 @@ void            G_SetEmitLightColor(vec3_t color);
 vec3_t          G_GetEmitLightColor(void);
 void            G_SetSkybox(const char *dir, const char *extension);
 void            G_GetSkybox(const char **dir, const char **extension);
+/* Each map starts with the default haze */
+void            G_SetHaze(struct scene_haze haze);
+struct scene_haze G_GetHaze(void);
 
 bool            G_SaveGlobalState(SDL_RWops *stream);
 bool            G_LoadGlobalState(SDL_RWops *stream);

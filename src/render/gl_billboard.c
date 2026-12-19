@@ -46,6 +46,7 @@
 #include "gl_state.h"
 #include "gl_perf.h"
 #include "gl_postprocess.h"
+#include "gl_haze.h"
 #include "public/render.h"
 #include "public/render_ctrl.h"
 #include "../asset/public/asset_cache.h"
@@ -1834,6 +1835,7 @@ void R_GL_Billboard_DrawGraded(struct render_input *in, bool graded)
         .val.as_int = SHADING_TUNIT - GL_TEXTURE0
     });
     R_GL_PostProcess_GradeBind(GRADE_TUNIT, graded);
+    R_GL_Haze_SetUniforms(graded);
     R_GL_Shader_Install("billboard");
     GLuint prog = R_GL_Shader_GetProgForName("billboard");
     R_GL_ShadowMapBind();

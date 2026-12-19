@@ -44,6 +44,7 @@
 #include "game/public/game.h"
 #include "map/public/map.h"
 #include "camera/public/cam_pan.h"
+#include "render/public/render_ctrl.h"
 #include "lib/public/pf_string.h"
 #include "lib/public/attr.h"
 
@@ -512,6 +513,16 @@ static bool scene_load_general(struct version version, SDL_RWops *stream)
         goto fail_parse;
 
     G_SetLightPos(pos);
+
+    if(VERSION_REACHED(version, 1, 4)) {
+        struct scene_haze haze;
+        READ_LINE(stream, line, fail_parse);
+        if(sscanf(line, " haze %f %f %f %f", &haze.start, &haze.end, &haze.strength, &haze.floor) != 4)
+            goto fail_parse;
+        if(!(haze.start >= 0.0f && haze.end > haze.start))
+            goto fail_parse;
+        G_SetHaze(haze);
+    }
     return true;
 
 fail_parse:

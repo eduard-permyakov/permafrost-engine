@@ -166,6 +166,17 @@ struct scene_healthbars{
     int    *yoffsets;
 };
 
+/* What is far off fades to the horizon: not at all until 'start', and by 
+ * 'strength' from 'end' on. Where there is no land, haze lies at the height
+ * of 'floor'. A strength of 0 is for none.
+ */
+struct scene_haze{
+    float start;
+    float end;
+    float strength;
+    float floor;
+};
+
 struct scene_minimap{
     bool    shown;
     /* The virtual resolution its position and size are given in */
@@ -208,6 +219,7 @@ struct render_scene{
     struct scene_marker       *markers;
     struct scene_healthbars    healthbars;
     struct scene_minimap       minimap;
+    struct scene_haze          haze;
 
     /* What the listeners of the render events pushed: world geometry ahead
      * of and after the engine's own, then the screen-space drawing.

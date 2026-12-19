@@ -313,6 +313,23 @@ static struct shader s_shaders[] = {
     },
     {
         .prog_id        = (intptr_t)NULL,
+        .name           = "haze",
+        .vertex_path    = "shaders/vertex/fullscreen.glsl",
+        .geo_path       = NULL,
+        .compute_path   = NULL,
+        .frag_path      = "shaders/fragment/haze.glsl",
+        .uniforms       = (struct uniform[]){
+            { UTYPE_INT,       GL_U_HAZE_DEPTH        },
+            { UTYPE_MAT4,      GL_U_HAZE_UNPROJECT    },
+            { UTYPE_INT,       GL_U_SKYBOX            },
+            { UTYPE_INT,       GL_U_HAZE_HORIZON      },
+            { UTYPE_VEC2,      GL_U_HAZE_RANGE        },
+            { UTYPE_FLOAT,     GL_U_HAZE_STRENGTH     },
+            {0}
+        },
+    },
+    {
+        .prog_id        = (intptr_t)NULL,
         .name           = "terrain-bake-bc3",
         .vertex_path    = "shaders/vertex/fullscreen.glsl",
         .geo_path       = NULL,
@@ -632,6 +649,11 @@ static struct shader s_shaders[] = {
             { UTYPE_MAT4,      GL_U_VIEW_ROT_MAT      },
             { UTYPE_MAT4,      GL_U_PROJECTION        },
             { UTYPE_INT,       GL_U_SKYBOX            },
+            { UTYPE_INT,       GL_U_HAZE_HORIZON      },
+            { UTYPE_VEC2,      GL_U_HAZE_RANGE        },
+            { UTYPE_FLOAT,     GL_U_HAZE_STRENGTH     },
+            { UTYPE_FLOAT,     GL_U_HAZE_FLOOR        },
+            { UTYPE_VEC3,      GL_U_VIEW_POS          },
             {0}
         },
     },
@@ -682,6 +704,10 @@ static struct shader s_shaders[] = {
             { UTYPE_INT,       GL_U_SHADOW_MAP        },
             { UTYPE_INT,       GL_U_POST_GRADE_LUT    },
             { UTYPE_INT,       GL_U_POST_GRADE_ON     },
+            { UTYPE_INT,       GL_U_SKYBOX            },
+            { UTYPE_INT,       GL_U_HAZE_HORIZON      },
+            { UTYPE_VEC2,      GL_U_HAZE_RANGE        },
+            { UTYPE_FLOAT,     GL_U_HAZE_STRENGTH     },
             {0}
         },
     },

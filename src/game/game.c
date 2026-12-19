@@ -120,6 +120,7 @@
 #define VIEW_CAM_MIN_HEIGHT (125.0f)
 #define VIEW_CAM_MAX_HEIGHT (350.0f)
 #define CAM_SENS            0.05f
+#define HAZE_DEFAULT        ((struct scene_haze){650.0f, 950.0f, 1.0f, 0.0f})
 #define MAX_VIS_RANGE       150.0f
 #define UNIT_ICON_SIZE      21
 #define MAX_ADDED_KEPT      (8192)
@@ -2600,6 +2601,7 @@ void G_ClearState(void)
     G_Sel_Clear();
     CamPan_Clear();
     CamPan_ClearPaths();
+    s_gs.haze = HAZE_DEFAULT;
     G_Flight_Clear();
     g_remove_queued_from_sim();
     g_remove_queued();
@@ -3612,6 +3614,7 @@ void G_Render(void)
 
     struct render_scene scene = (struct render_scene){0};
     scene.batching = s_gs.use_batch_rendering;
+    scene.haze = s_gs.haze;
     scene.map = s_gs.prev_tick_map;
     scene.dump_path = R_TakeFramebufferDump();
 
@@ -4644,6 +4647,18 @@ void G_SetSkybox(const char *dir, const char *extension)
     });
 }
 
+void G_SetHaze(struct scene_haze haze)
+{
+    ASSERT_IN_MAIN_THREAD();
+    s_gs.haze = haze;
+}
+
+struct scene_haze G_GetHaze(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    return s_gs.haze;
+}
+
 void G_GetSkybox(const char **dir, const char **extension)
 {
     ASSERT_IN_MAIN_THREAD();
@@ -5135,6 +5150,15 @@ bool G_SaveGlobalState(SDL_RWops *stream)
     if(!CamPan_SaveState(stream))
         return false;
 
+    const float haze[] = {s_gs.haze.start, s_gs.haze.end, s_gs.haze.strength, s_gs.haze.floor};
+    for(int i = 0; i < ARR_SIZE(haze); i++) {
+        struct attr attr = (struct attr){
+            .type = TYPE_FLOAT,
+            .val.as_float = haze[i]
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &attr, "haze"));
+    }
+
     return true;
 }
 
@@ -5305,6 +5329,15 @@ bool G_LoadGlobalState(SDL_RWops *stream)
         return false;
     if(Attr_NextKeyIs(stream, "cam_num_paths") && !CamPan_LoadState(stream))
         return false;
+    if(Attr_NextKeyIs(stream, "haze")) {
+        float haze[4];
+        for(int i = 0; i < ARR_SIZE(haze); i++) {
+            CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
+            CHK_TRUE_RET(attr.type == TYPE_FLOAT);
+            haze[i] = attr.val.as_float;
+        }
+        s_gs.haze = (struct scene_haze){haze[0], haze[1], haze[2], haze[3]};
+    }
 
     return true;
 }

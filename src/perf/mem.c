@@ -547,6 +547,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
         [MEM_SUB_RENDER_GL_BILLBOARD]    = "billboard",
         [MEM_SUB_RENDER_GL_DECAL]        = "decal",
         [MEM_SUB_RENDER_GL_FOLIAGE]      = "foliage",
+        [MEM_SUB_RENDER_GL_HAZE]         = "haze",
         [MEM_SUB_RENDER_GL_IMAGE_QUILT]  = "image_quilt",
         [MEM_SUB_RENDER_GL_MEM]          = "mem",
         [MEM_SUB_RENDER_GL_MINIMAP]      = "minimap",

@@ -102,6 +102,36 @@ uniform sampler2D shadow_map;
 uniform sampler3D post_grade_lut;
 uniform int       post_grade_on;
 
+/* The haze at the horizon by direction, with the average of it in the second row */
+uniform samplerCube skybox;
+uniform sampler2D   haze_horizon;
+/* Nothing where it starts, and everything where it ends */
+uniform vec2        haze_range;
+uniform float       haze_strength;
+
+/* How far up from the horizon the sky takes over from the haze */
+#define HAZE_SKY_HEIGHT 0.12
+
+vec3 sky_colour(vec3 dir)
+{
+    /* Account for OpenGL's weird cubemap coordinate system */
+    if(abs(dir.y) > abs(dir.x) && abs(dir.y) > abs(dir.z)) {
+        dir = vec3(-dir.z, dir.y, -dir.x); 
+    }
+    return texture(skybox, dir).rgb;
+}
+
+vec3 horizon_colour(vec3 dir)
+{
+    /* Seen steeply, the directions come together: there it is the average */
+    vec3 average = textureLod(haze_horizon, vec2(0.5, 0.75), 0.0).rgb;
+    float level = smoothstep(0.6, 1.0, length(dir.xz));
+    if(level <= 0.0)
+        return average;
+    vec3 color = textureLod(haze_horizon, vec2(atan(dir.z, dir.x) / 6.2831853, 0.25), 0.0).rgb;
+    return mix(average, color, level);
+}
+
 /*****************************************************************************/
 /* PROGRAM                                                                   */
 /*****************************************************************************/
@@ -219,6 +249,17 @@ void main()
 
     if(shadows_on != 0 && in_shadow(surface + light_dir * receive_offset())) {
         color *= SHADOW_MULTIPLIER;
+    }
+    /* Those drawn over a graded world come after the haze was drawn over it */
+    float dist = distance(view_pos, surface);
+    float haze = haze_strength * smoothstep(haze_range.x, haze_range.y, dist);
+    if(haze > 0.0) {
+        vec3 dir = (surface - view_pos) / dist;
+        vec3 behind = horizon_colour(dir);
+        if(dir.y > 0.0) {
+            behind = mix(behind, sky_colour(dir), smoothstep(0.0, HAZE_SKY_HEIGHT, dir.y));
+        }
+        color = mix(color, behind, haze);
     }
     if(post_grade_on != 0) {
         vec3 dim = vec3(textureSize(post_grade_lut, 0));

@@ -55,6 +55,7 @@
 #define HEIGHT_MAP_TUNIT (GL_TEXTURE14)
 #define SHADOW_MAP_TUNIT (GL_TEXTURE15)
 #define TILE_ATTRS_TUNIT (GL_TEXTURE16)
+#define HORIZON_TUNIT    (GL_TEXTURE17)
 
 struct render_private;
 struct mesh;
@@ -101,6 +102,11 @@ void   R_GL_TerrainBakeBind(void);
 /* Skybox */
 
 void   R_GL_SkyboxBind(void);
+/* The colours of the skybox at the horizon, blurred, by direction. One with 
+ * faces missing has none.
+ */
+bool   R_GL_SkyboxHasHorizon(void);
+void   R_GL_SkyboxBindHorizon(void);
 void   R_GL_DrawSkyboxScaled(const struct camera *cam, float *map_width, float *map_height);
 
 
