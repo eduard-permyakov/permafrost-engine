@@ -108,6 +108,12 @@
  */
 #define CONFIG_BILLBOARD_JOBS_INFLIGHT        (2)
 #define CONFIG_BILLBOARD_BAKE_CELLS_PER_FRAME (20)
+/* Bakes take what the frames leave of their time: a cell more each frame while
+ * they take less than the first share of it, and half as many once they take
+ * more than the second
+ */
+#define CONFIG_BILLBOARD_BAKE_FRAME_LOW       (0.85f)
+#define CONFIG_BILLBOARD_BAKE_FRAME_HIGH      (0.93f)
 /* A model's atlas is made when one of its entities is first wanted on screen,
  * and freed once none has been for this long
  */
@@ -118,9 +124,12 @@
  */
 #define CONFIG_BILLBOARD_CACHE_FRAMES         (120)
 /* The camera pitch must rest this many frames before the atlases follow it,
- * so a pitch in motion does not start a bake per degree.
+ * so a pitch in motion does not start a bake per degree. Under a perspective
+ * projection they also follow one in motion, as in a film, once it is this many
+ * degrees from theirs.
  */
-#define CONFIG_BILLBOARD_TILT_SETTLE_FRAMES (8)
+#define CONFIG_BILLBOARD_TILT_SETTLE_FRAMES (30)
+#define CONFIG_BILLBOARD_TILT_DRIFT_DEG     (8)
 /* The lowest bake camera elevation, in degrees above the horizon */
 #define CONFIG_BILLBOARD_MIN_ELEV_DEG (5)
 /* The light must move by this much before the atlases re-bake, so an animated

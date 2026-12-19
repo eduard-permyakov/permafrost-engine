@@ -113,6 +113,8 @@ static jmp_buf                   s_jmpbuf;
 static GLuint                    s_frame_queries[FRAME_GPU_QUERY_LAG][2];
 static bool                      s_frame_query_issued[FRAME_GPU_QUERY_LAG];
 static int                       s_frame_query_idx;
+static uint64_t                  s_last_gpu_us;
+static bool                      s_vsync;
 static intptr_t                  s_jmpbuf2[5];
 
 /* write-once strings. Set by render thread at initialization */
@@ -243,6 +245,7 @@ static bool bool_val_validate(const struct sval *new_val)
 static void render_set_swap(const bool *on)
 {
     SDL_GL_SetSwapInterval(*on);
+    s_vsync = *on;
 }
 
 static void vsync_commit(const struct sval *new_val)
@@ -685,6 +688,14 @@ static uint64_t render_frame_query_read(void)
     return (e > b) ? (e - b) / 1000 : 0;
 }
 
+/* With vsync on, a swap waits for the screen, which says nothing of the work */
+static float render_frame_share(uint64_t cmds_us, uint64_t total_us)
+{
+    const uint64_t took_us = s_vsync ? cmds_us : total_us;
+    const uint64_t longest_us = (took_us > s_last_gpu_us) ? took_us : s_last_gpu_us;
+    return (float)longest_us * CONFIG_SCHED_TARGET_FPS / 1e6f;
+}
+
 static int render(void *data)
 {
     s_rstate = data; 
@@ -715,13 +726,12 @@ static int render(void *data)
         if(quit)
             break;
 
-        bool timing = s_rstate->timing;
         Uint64 t0 = SDL_GetPerformanceCounter();
-        if(timing)
-            render_frame_query_begin();
+        render_frame_query_begin();
 
         R_GL_MovePoll(true);
         render_process_cmds(&G_GetRenderWS()->commands);
+        render_frame_query_end();
         Uint64 t1 = SDL_GetPerformanceCounter();
         Uint64 t2 = t1, t3 = t1;
         if(s_rstate->swap_buffers) {
@@ -731,14 +741,19 @@ static int render(void *data)
             t3 = SDL_GetPerformanceCounter();
         }
         R_GL_MovePoll(true);
-        if(timing) {
-            render_frame_query_end();
-            double us = 1e6 / SDL_GetPerformanceFrequency();
+
+        const double us = 1e6 / SDL_GetPerformanceFrequency();
+        const uint64_t gpu_us = render_frame_query_read();
+        if(gpu_us > 0) {
+            s_last_gpu_us = gpu_us;
+        }
+        if(s_rstate->timing) {
             s_rstate->t_cmds_us = (t1 - t0) * us;
             s_rstate->t_present_us = (t2 - t1) * us;
             s_rstate->t_swap_us = (t3 - t2) * us;
-            s_rstate->t_gpu_us = render_frame_query_read();
+            s_rstate->t_gpu_us = gpu_us;
         }
+        R_GL_Billboard_FrameTook(render_frame_share((t1 - t0) * us, (t3 - t0) * us));
 
         R_GL_PerfStallFrameReport();
         mi_stats_merge();

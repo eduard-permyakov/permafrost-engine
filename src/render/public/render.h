@@ -961,12 +961,14 @@ void R_Billboard_MapLoaded(void);
  * there is one. BakeBegin loads it from the impostor cache when 'cached', and
  * otherwise starts a background bake, stored to the cache when done if
  * 'cached', that BakePump advances each frame, abandoning those for a stale
- * generation. Evict frees the resident atlas.
+ * generation. The bakes take what the frames leave of their time: FrameTook
+ * tells the share of it that the last one took. Evict frees the resident atlas.
  * ---------------------------------------------------------------------------
  */
 void R_GL_Billboard_BakeBegin(struct bb_model_desc *desc, const void *render_private,
                               const struct bb_variant *var, const int *gen, const bool *cached);
 void R_GL_Billboard_BakePump(const int *gen);
+void R_GL_Billboard_FrameTook(float share);
 void R_GL_Billboard_Evict(struct bb_model_desc *desc);
 
 /* ---------------------------------------------------------------------------

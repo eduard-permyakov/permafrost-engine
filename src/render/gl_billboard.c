@@ -107,6 +107,10 @@ enum bb_encode_mode{
  */
 #define FALLBACK_MAX_LAYERS (256)
 #define BB_BAKE_NEAR        (0.1f)
+/* A pitch that changes by less in a frame is at rest */
+#define BB_PITCH_STILL_DEG  (0.001f)
+/* The most cells that a bake starts out with, until the frames show their room */
+#define BB_FIRST_CELLS      (4)
 
 /* The GPU-side per-instance record streamed to the instance VBO */
 struct bb_gpu_inst{
@@ -179,11 +183,11 @@ static bool     bb_atlas_alloc(const struct bb_model_desc *desc, const struct im
 static khash_t(bbdesc) *s_desc_table;
 static struct bb_variant s_wanted;
 static int              s_wanted_gen;
-/* The camera elevation the atlases follow: the last one the camera rested
- * at, in whole degrees; 0 until first sampled.
+/* The camera elevation the atlases follow, in whole degrees; 0 until first
+ * sampled.
  */
 static int              s_settled_elev;
-static int              s_last_elev;
+static float            s_last_pitch;
 static int              s_still_frames;
 static uint32_t         s_frame;
 static uint32_t         s_now_ms;
@@ -207,6 +211,8 @@ static struct bb_gpu_inst *s_inst_scratch;
 static size_t           s_inst_scratch_cap;
 static struct bb_job    s_jobs[CONFIG_BILLBOARD_JOBS_INFLIGHT];
 static int              s_njobs;
+/* The cells to bake this frame, by the time that the last ones took */
+static int              s_cell_budget;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -261,14 +267,27 @@ static int bb_camera_elev_deg(void)
 
 static void bb_track_camera(void)
 {
-    int elev = bb_camera_elev_deg();
-    if(elev != s_last_elev) {
-        s_last_elev = elev;
+    const struct camera *cam = G_GetActiveCamera();
+    if(!cam)
+        return;
+
+    const float pitch = Camera_GetPitch(cam);
+    if(fabsf(pitch - s_last_pitch) > BB_PITCH_STILL_DEG) {
         s_still_frames = 0;
     }else if(s_still_frames < CONFIG_BILLBOARD_TILT_SETTLE_FRAMES) {
         s_still_frames++;
     }
-    if(s_still_frames == CONFIG_BILLBOARD_TILT_SETTLE_FRAMES) {
+    s_last_pitch = pitch;
+
+    const int elev = bb_camera_elev_deg();
+    const bool rests = (s_still_frames == CONFIG_BILLBOARD_TILT_SETTLE_FRAMES);
+    /* What is being baked is finished first, or a camera that keeps on turning
+     * would have every atlas abandoned half done
+     */
+    const bool drifted = (Camera_GetProjection(cam) == CAM_PROJ_PERSPECTIVE)
+                      && (abs(elev - s_settled_elev) >= CONFIG_BILLBOARD_TILT_DRIFT_DEG)
+                      && (LF_LOAD(&s_jobs_inflight, LF_SC) == 0);
+    if(rests || drifted) {
         s_settled_elev = elev;
     }
 }
@@ -350,7 +369,7 @@ static vec3_t bb_bake_frame_light(vec3_t light_pos)
 static struct bb_variant bb_current_variant(void)
 {
     if(s_settled_elev == 0) {
-        s_settled_elev = s_last_elev = bb_camera_elev_deg();
+        s_settled_elev = bb_camera_elev_deg();
     }
 
     struct sval setting;
@@ -471,6 +490,21 @@ static bool bb_stale(struct bb_model_desc *desc, int gen)
     return (LF_LOAD(&desc->state, LF_SC) == BB_STATE_READY)
         && (LF_LOAD(&desc->baked_gen, LF_SC) != gen)
         && (desc->inflight_gen != gen);
+}
+
+static float bb_max_pitch_dev(const struct bb_model_desc *desc)
+{
+    return (desc->nclips > 0) ? CONFIG_BILLBOARD_UNIT_MAX_PITCH_DEV_DEG
+                              : CONFIG_BILLBOARD_MAX_PITCH_DEV_DEG;
+}
+
+/* If the model has an atlas that will do for the elevation, or is drawn as
+ * meshes until it is baked
+ */
+static bool bb_usable(const struct bb_model_desc *desc, int elev_deg)
+{
+    return (LF_LOAD((int*)&desc->state, LF_SC) == BB_STATE_READY)
+        && (abs(LF_LOAD((int*)&desc->baked_elev, LF_SC) - elev_deg) <= bb_max_pitch_dev(desc));
 }
 
 static bool bb_job_slot_free(void)
@@ -1240,6 +1274,20 @@ static void bb_job_end(struct bb_job *job, bool ok)
     LF_STORE(&desc->baked_gen, job->gen, LF_SC);
 }
 
+/* Moves a job whose model has no atlas that will do to the front, if there is one */
+static bool bb_jobs_urgent_first(void)
+{
+    for(int i = 0; i < s_njobs; i++) {
+        if(bb_usable(s_jobs[i].desc, s_jobs[i].var.elev_deg))
+            continue;
+        struct bb_job urgent = s_jobs[i];
+        memmove(&s_jobs[1], &s_jobs[0], i * sizeof(struct bb_job));
+        s_jobs[0] = urgent;
+        return true;
+    }
+    return false;
+}
+
 static void bb_point_inst_attrs(size_t base_inst)
 {
     const GLsizei stride = sizeof(struct bb_gpu_inst);
@@ -1443,13 +1491,10 @@ bool R_Billboard_ElevationMatches(const struct bb_model_desc *desc, float elev_d
 
 bool R_Billboard_ViewMatches(const struct bb_model_desc *desc, vec3_t view_dir)
 {
-    float max_pitch_dev = (desc->nclips > 0) ? CONFIG_BILLBOARD_UNIT_MAX_PITCH_DEV_DEG
-                                             : CONFIG_BILLBOARD_MAX_PITCH_DEV_DEG;
-
     float hlen = sqrtf(view_dir.x * view_dir.x + view_dir.z * view_dir.z);
     float elev = RAD_TO_DEG(atan2f(-view_dir.y, hlen));
     float baked = (float)LF_LOAD((int*)&desc->baked_elev, LF_SC);
-    return (fabsf(baked - elev) <= max_pitch_dev);
+    return (fabsf(baked - elev) <= bb_max_pitch_dev(desc));
 }
 
 bool R_Billboard_ScaleEligible(const struct bb_model_desc *desc, vec2_t scale)
@@ -1516,15 +1561,18 @@ void R_Billboard_Tick(void)
     bb_fetch_demanded(gen);
     bb_evict_unwanted();
 
-    /* Models wanted on screen last frame re-bake ahead of the rest */
+    /* Only models wanted on screen last frame re-bake. Those whose atlas will
+     * not do go first; the rest take one slot at the most, as they may wait
+     * there for as long as the frames have no time for them.
+     */
     struct bb_model_desc *desc;
-    for(int pass = 0; pass < 2 && bb_job_slot_free(); pass++) {
+    for(int pass = 0; pass < 2; pass++) {
         kh_foreach_value(s_desc_table, desc, {
-            if(!bb_job_slot_free())
+            if(pass == 0 ? !bb_job_slot_free() : LF_LOAD(&s_jobs_inflight, LF_SC) > 0)
                 break;
-            if(pass == 0 && (s_frame - desc->demand_frame) > 1)
+            if((s_frame - desc->demand_frame) > 1 || !bb_stale(desc, gen))
                 continue;
-            if(!bb_stale(desc, gen))
+            if(pass == 0 && bb_usable(desc, s_wanted.elev_deg))
                 continue;
             bb_enqueue_job(desc, gen, false);
         });
@@ -1632,6 +1680,19 @@ void R_GL_Billboard_BakeBegin(struct bb_model_desc *desc, const void *render_pri
     GL_PERF_RETURN_VOID();
 }
 
+void R_GL_Billboard_FrameTook(float share)
+{
+    ASSERT_IN_RENDER_THREAD();
+
+    if(share > CONFIG_BILLBOARD_BAKE_FRAME_HIGH) {
+        s_cell_budget /= 2;
+    }else if(s_njobs == 0) {
+        s_cell_budget = MIN(s_cell_budget, BB_FIRST_CELLS);
+    }else if(share < CONFIG_BILLBOARD_BAKE_FRAME_LOW) {
+        s_cell_budget = MIN(s_cell_budget + 1, CONFIG_BILLBOARD_BAKE_CELLS_PER_FRAME);
+    }
+}
+
 void R_GL_Billboard_BakePump(const int *gen)
 {
     GL_PERF_ENTER();
@@ -1656,7 +1717,13 @@ void R_GL_Billboard_BakePump(const int *gen)
     struct bb_saved_state saved;
     bb_state_save(&saved);
 
-    int budget = CONFIG_BILLBOARD_BAKE_CELLS_PER_FRAME;
+    int budget = s_cell_budget;
+    if(bb_jobs_urgent_first()) {
+        /* Meshes cost more than sprites: with none baked while the frames are
+         * slow, they could stay slow for good
+         */
+        budget = MAX(budget, 1);
+    }
     while(budget > 0 && s_njobs > 0) {
 
         struct bb_job *job = &s_jobs[0];
