@@ -42,6 +42,8 @@ struct map;
 
 bool G_District_Init(const struct map *map);
 void G_District_Shutdown(void);
+/* After the navigation of the scene is baked, which the districts spread by */
+void G_District_GroundChanged(void);
 /* Brings the fields up to date at once, where a save leaves them and a load takes them up */
 void G_District_Settle(void);
 

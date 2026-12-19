@@ -3077,6 +3077,7 @@ void G_BakeNavDataForScene(void)
     Sched_TryYield();
 
     M_NavUpdateIslandsField(s_gs.map);
+    G_District_GroundChanged();
     Sched_TryYield();
 
     PERF_RETURN_VOID();

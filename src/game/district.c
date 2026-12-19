@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_GAME_DISTRICT
 
 #include "district.h"
+#include "district_ground.h"
 #include "../main.h"
 #include "public/game.h"
 #include "game_private.h"
@@ -67,8 +68,7 @@
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_GAME, MEM_SUB_GAME_DISTRICT)
 
 /* A district cell is 4x4 map tiles */
-#define CELL_SIZE           (32.0f)
-#define DIAGONAL            (1.41421356f)
+#define CELL_SIZE           (DISTRICT_CELL_SIZE)
 #define UNREACHED           (1e30f)
 /* Floods wait this long after a change, so that a burst of them is one */
 #define DEBOUNCE_TICKS      (20)
@@ -114,11 +114,11 @@ enum{
 };
 
 struct field{
-    /* Per cell: the cluster whose hub reaches it first, as a share of each
-     * hub's own reach, and how far it is from it by path */
+    /* Per region of the layer's ground: the cluster whose hub reaches it first,
+     * as a share of each hub's own reach, and how far it is from it by path */
     int   *owner;
     float *cost;
-    /* That share: a cell further than its hub's reach is no district's */
+    /* That share: a region further than its hub's reach is no district's */
     float *norm;
 };
 
@@ -131,7 +131,7 @@ struct cell_node{
 struct border_tile{
     struct tile_desc desc;
     struct tile     *tile;
-    /* Ground one can stand on: not shut to walking, and no water but what one can wade */
+    /* Ground: not a cliff's face, and no water but what one can wade */
     bool             valid;
 };
 
@@ -168,8 +168,10 @@ static const struct map *s_map;
 static vec3_t            s_map_pos;
 static struct map_resolution s_res;
 static int               s_rows, s_cols;
-/* Per layer and cell: whether a unit of the layer can be there */
-static bool             *s_passable[NUM_LAYERS];
+/* Per layer, made over when the scene's navigation is baked */
+static struct district_ground s_ground[NUM_LAYERS];
+static bool              s_ground_dirty;
+static uint64_t          s_ground_gen;
 static bool             *s_road;
 static struct field      s_fields[MAX_FACTIONS][NUM_LAYERS];
 /* Per faction, the land its hubs and the hubs it is building hold, which no
@@ -194,11 +196,11 @@ static int               s_focus;
 static uint8_t          *s_lens;
 static bool              s_show_lens;
 static bool              s_lens_ready;
-/* The cells a hub placed at the preview position would take over */
+/* The regions of the ground a hub placed at the preview position would take over */
 static bool              s_preview_on;
 static int               s_preview_faction;
 static vec2_t            s_preview_pos;
-static bool             *s_preview_cells;
+static bool             *s_preview_taken;
 static bool             *s_preview_prev;
 /* The overlay meshes to build again before they are next drawn, and the
  * player factions they were built for */
@@ -245,30 +247,6 @@ static int layer_for_entity(uint32_t uid)
         ? LAYER_WATER : LAYER_GROUND;
 }
 
-static void update_terrain(void)
-{
-    for(int r = 0; r < s_rows; r++) {
-    for(int c = 0; c < s_cols; c++) {
-        int idx = r * s_cols + c;
-        vec2_t center = cell_center(r, c);
-        s_passable[LAYER_GROUND][idx] = M_NavPositionPathable(s_map, NAV_LAYER_GROUND_1X1, center);
-        s_passable[LAYER_WATER][idx] = M_NavPositionPathable(s_map, NAV_LAYER_WATER_1X1, center);
-        struct road_desc rd;
-        uint8_t links = 0;
-        s_road[idx] = G_Roads_DescForPoint(center, &rd) && G_Roads_Get(rd, &links);
-    }}
-}
-
-static bool field_alloc(struct field *f)
-{
-    if(f->owner)
-        return true;
-    f->owner = PF_CALLOC(s_rows * s_cols, sizeof(int));
-    f->cost = PF_MALLOC(s_rows * s_cols * sizeof(float));
-    f->norm = PF_MALLOC(s_rows * s_cols * sizeof(float));
-    return (f->owner && f->cost && f->norm);
-}
-
 static void field_free(struct field *f)
 {
     PF_FREE(f->owner);
@@ -279,27 +257,84 @@ static void field_free(struct field *f)
     f->norm = NULL;
 }
 
+static void fields_free(void)
+{
+    for(int fac = 0; fac < MAX_FACTIONS; fac++) {
+        for(int layer = 0; layer < NUM_LAYERS; layer++) {
+            field_free(&s_fields[fac][layer]);
+        }
+        field_free(&s_claims[fac]);
+    }
+    field_free(&s_all_claims);
+}
+
+static bool field_alloc(struct field *f, size_t nregions)
+{
+    if(f->owner)
+        return true;
+    f->owner = PF_CALLOC(nregions, sizeof(int));
+    f->cost = PF_MALLOC(nregions * sizeof(float));
+    f->norm = PF_MALLOC(nregions * sizeof(float));
+    return (f->owner && f->cost && f->norm);
+}
+
+/* The fields are laid out by the regions, so they go with the old ones */
+static bool update_ground(void)
+{
+    if(!s_ground_dirty)
+        return true;
+    fields_free();
+    for(int layer = 0; layer < NUM_LAYERS; layer++) {
+        DistrictGround_Free(&s_ground[layer]);
+    }
+    PF_FREE(s_preview_taken);
+    PF_FREE(s_preview_prev);
+    s_preview_taken = NULL;
+    s_preview_prev = NULL;
+
+    if(!DistrictGround_Build(&s_ground[LAYER_GROUND], s_map, NAV_LAYER_GROUND_1X1)
+    || !DistrictGround_Build(&s_ground[LAYER_WATER], s_map, NAV_LAYER_WATER_1X1))
+        return false;
+    s_preview_taken = PF_CALLOC(s_ground[LAYER_GROUND].nregions + 1, sizeof(bool));
+    s_preview_prev = PF_CALLOC(s_ground[LAYER_GROUND].nregions + 1, sizeof(bool));
+    if(!s_preview_taken || !s_preview_prev)
+        return false;
+    s_ground_dirty = false;
+    s_ground_gen++;
+    return true;
+}
+
+static void update_roads(void)
+{
+    for(int r = 0; r < s_rows; r++) {
+    for(int c = 0; c < s_cols; c++) {
+        struct road_desc rd;
+        uint8_t links = 0;
+        s_road[r * s_cols + c] = G_Roads_DescForPoint(cell_center(r, c), &rd) && G_Roads_Get(rd, &links);
+    }}
+}
+
 /* A district is as far as its workers walk in a while, so a road takes it
  * only as much further as they go faster on it */
-static float step_cost(int layer, int from, int to, bool diagonal)
+static float step_cost(int layer, int from, const struct region_link *link)
 {
-    float base = diagonal ? DIAGONAL : 1.0f;
-    if(layer == LAYER_GROUND && s_road[from] && s_road[to]) {
+    const int *cell = s_ground[layer].cell;
+    float base = link->len;
+    if(layer == LAYER_GROUND && s_road[cell[from]] && s_road[cell[link->to]]) {
         base /= G_Roads_SpeedBonus(false);
     }
     return base * CELL_SIZE;
 }
 
-/* Expands a Dijkstra flood from the cells already queued, by each cell's
- * share of its hub's reach, so that a cell goes to the hub that reaches it
+/* Expands a Dijkstra flood from the regions already queued, by each one's
+ * share of its hub's reach, so that a region goes to the hub that reaches it
  * with the least of its own reach spent, and none past a whole one. With
- * 'better_than', a cell is only taken where the flood beats that share, and
+ * 'better_than', a region is only taken where the flood beats that share, and
  * 'out_taken' marks it. */
 static void flood(int layer, float *cost, float *norm, float *reach, int *owner, pq_cell_t *pq,
                   const float *better_than, bool *out_taken)
 {
-    static const int dr[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
-    static const int dc[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+    const struct district_ground *ground = &s_ground[layer];
 
     while(pq_size(pq)) {
 
@@ -308,18 +343,10 @@ static void flood(int layer, float *cost, float *norm, float *reach, int *owner,
         if(node.cost > norm[node.idx])
             continue;
 
-        int r = node.idx / s_cols, c = node.idx % s_cols;
-        for(int i = 0; i < 8; i++) {
-            int nr = r + dr[i], nc = c + dc[i];
-            if(nr < 0 || nr >= s_rows || nc < 0 || nc >= s_cols)
-                continue;
-            int nidx = nr * s_cols + nc;
-            if(!s_passable[layer][nidx])
-                continue;
-            /* No cutting corners past impassable cells */
-            if(i >= 4 && (!s_passable[layer][r * s_cols + nc] || !s_passable[layer][nr * s_cols + c]))
-                continue;
-            float step = step_cost(layer, node.idx, nidx, i >= 4);
+        for(int i = ground->first_link[node.idx]; i < ground->first_link[node.idx + 1]; i++) {
+            const struct region_link *link = &ground->links[i];
+            const int nidx = link->to;
+            float step = step_cost(layer, node.idx, link);
             float nnorm = node.cost + step / reach[node.idx];
             if(nnorm > 1.0f || nnorm >= norm[nidx])
                 continue;
@@ -347,7 +374,7 @@ struct seeding{
     pq_cell_t *pq;
 };
 
-static void seed_cell(int idx, float at, int cluster, float reach, const struct seeding *sd)
+static void seed_region(int idx, float at, int cluster, float reach, const struct seeding *sd)
 {
     float n = at / reach;
     if(n >= sd->norm[idx] || n > 1.0f)
@@ -361,10 +388,11 @@ static void seed_cell(int idx, float at, int cluster, float reach, const struct 
     pq_cell_push(sd->pq, n, (struct cell_node){idx, n});
 }
 
-/* A hub reaches as far from its walls as any other, so every cell under its
- * footprint starts the flood. False when none of them is passable. */
+/* A hub reaches as far from its walls as any other, so the ground under its
+ * whole footprint starts the flood. False when none of it is open. */
 static bool seed_footprint(int layer, uint32_t uid, int cluster, float reach, const struct seeding *sd)
 {
+    const struct district_ground *ground = &s_ground[layer];
     struct obb obb;
     Entity_CurrentOBB(uid, &obb, true);
 
@@ -381,13 +409,13 @@ static bool seed_footprint(int layer, uint32_t uid, int cluster, float reach, co
     bool seeded = false;
     for(int r = r_min; r <= r_max; r++) {
     for(int c = c_min; c <= c_max; c++) {
-        int idx = r * s_cols + c;
-        if(!s_passable[layer][idx])
-            continue;
         vec2_t center = cell_center(r, c);
+        int region = DistrictGround_Exact(ground, center);
+        if(region < 0 || !ground->open[region])
+            continue;
         if(!C_PointInsideOBB((vec3_t){center.x, obb.center.y, center.z}, obb))
             continue;
-        seed_cell(idx, 0.0f, cluster, reach, sd);
+        seed_region(region, 0.0f, cluster, reach, sd);
         seeded = true;
     }}
     return seeded;
@@ -395,14 +423,16 @@ static bool seed_footprint(int layer, uint32_t uid, int cluster, float reach, co
 
 static void seed(int layer, uint32_t uid, int cluster, float reach, const struct seeding *sd)
 {
+    const struct district_ground *ground = &s_ground[layer];
     int r, c;
     if(!cell_for_pos(G_Pos_GetXZ(uid), &r, &c))
         return;
-    int idx = r * s_cols + c;
-    if(s_passable[layer][idx]) {
-        seed_cell(idx, 0.0f, cluster, reach, sd);
+    int region = DistrictGround_Exact(ground, G_Pos_GetXZ(uid));
+    const bool open = (region >= 0 && ground->open[region]);
+    if(open) {
+        seed_region(region, 0.0f, cluster, reach, sd);
     }
-    if(seed_footprint(layer, uid, cluster, reach, sd) || s_passable[layer][idx])
+    if(seed_footprint(layer, uid, cluster, reach, sd) || open)
         return;
     /* One standing where the layer cannot go, such as a dock out on the
      * water, reaches it from the cells about its footprint */
@@ -412,10 +442,10 @@ static void seed(int layer, uint32_t uid, int cluster, float reach, const struct
         int nr = r + dr, nc = c + dc;
         if(nr < 0 || nr >= s_rows || nc < 0 || nc >= s_cols)
             continue;
-        int nidx = nr * s_cols + nc;
-        if(!s_passable[layer][nidx])
+        int near = DistrictGround_Exact(ground, cell_center(nr, nc));
+        if(near < 0 || !ground->open[near])
             continue;
-        seed_cell(nidx, sqrtf(dr * dr + dc * dc) * CELL_SIZE, cluster, reach, sd);
+        seed_region(near, sqrtf(dr * dr + dc * dc) * CELL_SIZE, cluster, reach, sd);
     }}
 }
 
@@ -429,11 +459,12 @@ static float cluster_reach(int cluster)
  * standing out over the water, of the nearest land about it */
 static int building_district(const struct field *f, uint32_t uid)
 {
+    const struct district_ground *ground = &s_ground[LAYER_GROUND];
     vec2_t pos = G_Pos_GetXZ(uid);
-    int r, c;
-    if(!f->owner || !cell_for_pos(pos, &r, &c))
+    if(!f->owner)
         return 0;
-    int ret = f->owner[r * s_cols + c];
+    int region = DistrictGround_At(ground, pos);
+    int ret = (region >= 0) ? f->owner[region] : 0;
     if(ret)
         return ret;
     float reach = G_GetSelectionRadius(uid) + CELL_SIZE;
@@ -441,12 +472,10 @@ static int building_district(const struct field *f, uint32_t uid)
     for(int i = 0; i < 16; i++) {
         float angle = i * (2.0f * M_PI / 16);
         vec2_t probe = (vec2_t){pos.x + cosf(angle) * reach, pos.z + sinf(angle) * reach};
-        if(!cell_for_pos(probe, &r, &c))
-            continue;
-        int idx = r * s_cols + c;
-        if(f->owner[idx] && f->norm[idx] < best) {
-            best = f->norm[idx];
-            ret = f->owner[idx];
+        region = DistrictGround_At(ground, probe);
+        if(region >= 0 && f->owner[region] && f->norm[region] < best) {
+            best = f->norm[region];
+            ret = f->owner[region];
         }
     }
     return ret;
@@ -492,6 +521,13 @@ static bool adjacent(const uint32_t *adj, size_t words, int i, int j)
 
 /* Gives bordering districts different palette slots, keeping a district's
  * old slot wherever it still fits so colours stay put as the map changes */
+/* The owner of the cell's main region */
+static int cell_owner(const int *owner, int r, int c)
+{
+    int region = s_ground[LAYER_GROUND].main[r * s_cols + c];
+    return (region >= 0) ? owner[region] : 0;
+}
+
 static void recolour(void)
 {
     STALLOC(struct district, prev, MAX_SEED_CLUSTERS);
@@ -503,7 +539,7 @@ static void recolour(void)
         const int *owner = s_fields[fac][LAYER_GROUND].owner;
         if(!owner)
             continue;
-        for(int i = 0; i < s_rows * s_cols; i++) {
+        for(int i = 0; i < s_ground[LAYER_GROUND].nregions; i++) {
             if(owner[i]) {
                 district_add(owner[i]);
             }
@@ -523,12 +559,11 @@ static void recolour(void)
             continue;
         for(int r = 0; r < s_rows; r++) {
         for(int c = 0; c < s_cols; c++) {
-            int idx = r * s_cols + c;
             if(c + 1 < s_cols) {
-                mark_adjacent(adj, words, owner[idx], owner[idx + 1]);
+                mark_adjacent(adj, words, cell_owner(owner, r, c), cell_owner(owner, r, c + 1));
             }
             if(r + 1 < s_rows) {
-                mark_adjacent(adj, words, owner[idx], owner[idx + s_cols]);
+                mark_adjacent(adj, words, cell_owner(owner, r, c), cell_owner(owner, r + 1, c));
             }
         }}
     }
@@ -555,9 +590,9 @@ static void recolour(void)
     STFREE(prev);
 }
 
-static void field_reset(struct field *f, size_t ncells)
+static void field_reset(struct field *f, size_t nregions)
 {
-    for(int k = 0; k < ncells; k++) {
+    for(int k = 0; k < nregions; k++) {
         f->cost[k] = UNREACHED;
         f->norm[k] = UNREACHED;
         f->owner[k] = 0;
@@ -570,7 +605,7 @@ static void field_reset(struct field *f, size_t ncells)
 static bool flood_ground(struct field *f, float *reach, const int *clusters, size_t nclusters,
                          bool pending)
 {
-    const size_t ncells = s_rows * s_cols;
+    const size_t nregions = s_ground[LAYER_GROUND].nregions;
     pq_cell_t pq;
     pq_cell_init(&pq);
     bool any = false;
@@ -590,9 +625,9 @@ static bool flood_ground(struct field *f, float *reach, const int *clusters, siz
         if(nmembers == 0)
             continue;
         if(!any) {
-            if(!field_alloc(f))
+            if(!field_alloc(f, nregions))
                 break;
-            field_reset(f, ncells);
+            field_reset(f, nregions);
             sd = (struct seeding){f->cost, f->norm, reach, f->owner, &pq};
             any = true;
         }
@@ -610,13 +645,13 @@ static bool flood_ground(struct field *f, float *reach, const int *clusters, siz
 
 /* The part of a field of every faction's districts that is the faction's;
  * false when none of it is */
-static bool field_take(struct field *f, const struct field *all, int fac)
+static bool field_take(struct field *f, const struct field *all, int layer, int fac)
 {
-    const size_t ncells = s_rows * s_cols;
+    const size_t nregions = s_ground[layer].nregions;
     bool any = false;
     int last = 0, last_fac = -1;
 
-    for(int k = 0; k < ncells; k++) {
+    for(int k = 0; k < nregions; k++) {
         int cluster = all->owner[k];
         if(!cluster)
             continue;
@@ -627,9 +662,9 @@ static bool field_take(struct field *f, const struct field *all, int fac)
         if(last_fac != fac)
             continue;
         if(!any) {
-            if(!field_alloc(f))
+            if(!field_alloc(f, nregions))
                 return false;
-            field_reset(f, ncells);
+            field_reset(f, nregions);
             any = true;
         }
         f->owner[k] = cluster;
@@ -643,7 +678,7 @@ static bool field_take(struct field *f, const struct field *all, int fac)
  * out as those districts reach on land, the docks of every faction at once */
 static bool flood_water(struct field *f, float *reach, const int *clusters, size_t nclusters)
 {
-    const size_t ncells = s_rows * s_cols;
+    const size_t nregions = s_ground[LAYER_WATER].nregions;
     pq_cell_t pq;
     pq_cell_init(&pq);
     bool any = false;
@@ -665,9 +700,9 @@ static bool flood_water(struct field *f, float *reach, const int *clusters, size
             if(!district)
                 continue;
             if(!any) {
-                if(!field_alloc(f))
+                if(!field_alloc(f, nregions))
                     break;
-                field_reset(f, ncells);
+                field_reset(f, nregions);
                 sd = (struct seeding){f->cost, f->norm, reach, f->owner, &pq};
                 any = true;
             }
@@ -686,8 +721,8 @@ static bool flood_water(struct field *f, float *reach, const int *clusters, size
  * alike too */
 static bool mesh_inputs_changed(void)
 {
-    const size_t ncells = s_rows * s_cols;
-    const size_t size = MAX_FACTIONS * (1 + ncells * sizeof(int)) + s_ndistricts * sizeof(struct district);
+    const size_t nregions = s_ground[LAYER_GROUND].nregions;
+    const size_t size = MAX_FACTIONS * (1 + nregions * sizeof(int)) + s_ndistricts * sizeof(struct district);
     uint8_t *inputs = PF_CALLOC(size, 1);
     if(!inputs)
         return true;
@@ -697,9 +732,9 @@ static bool mesh_inputs_changed(void)
         const int *owner = s_fields[fac][LAYER_GROUND].owner;
         *cursor++ = (owner != NULL);
         if(owner) {
-            memcpy(cursor, owner, ncells * sizeof(int));
+            memcpy(cursor, owner, nregions * sizeof(int));
         }
-        cursor += ncells * sizeof(int);
+        cursor += nregions * sizeof(int);
     }
     memcpy(cursor, s_districts, s_ndistricts * sizeof(struct district));
 
@@ -718,9 +753,11 @@ static int compare_ids(const void *a, const void *b)
 
 static void recompute(void)
 {
-    update_terrain();
-    const size_t ncells = s_rows * s_cols;
-    float *reach = PF_MALLOC(ncells * sizeof(float));
+    if(!update_ground())
+        return;
+    update_roads();
+    const size_t nregions = MAX(s_ground[LAYER_GROUND].nregions, s_ground[LAYER_WATER].nregions);
+    float *reach = PF_MALLOC((nregions + 1) * sizeof(float));
     if(!reach)
         return;
 
@@ -732,7 +769,7 @@ static void recompute(void)
     struct field all = {0};
     bool any = flood_ground(&all, reach, clusters, nclusters, false);
     for(int fac = 0; fac < MAX_FACTIONS; fac++) {
-        if(!any || !field_take(&s_fields[fac][LAYER_GROUND], &all, fac)) {
+        if(!any || !field_take(&s_fields[fac][LAYER_GROUND], &all, LAYER_GROUND, fac)) {
             field_free(&s_fields[fac][LAYER_GROUND]);
         }
     }
@@ -741,13 +778,14 @@ static void recompute(void)
         field_free(&s_all_claims);
     }
     for(int fac = 0; fac < MAX_FACTIONS; fac++) {
-        if(!any || !field_take(&s_claims[fac], &s_all_claims, fac)) {
+        if(!any || !field_take(&s_claims[fac], &s_all_claims, LAYER_GROUND, fac)) {
             field_free(&s_claims[fac]);
         }
     }
+    field_free(&all);
     any = flood_water(&all, reach, clusters, nclusters);
     for(int fac = 0; fac < MAX_FACTIONS; fac++) {
-        if(!any || !field_take(&s_fields[fac][LAYER_WATER], &all, fac)) {
+        if(!any || !field_take(&s_fields[fac][LAYER_WATER], &all, LAYER_WATER, fac)) {
             field_free(&s_fields[fac][LAYER_WATER]);
         }
     }
@@ -765,50 +803,51 @@ static void recompute(void)
 
 static void recompute_preview(void)
 {
-    const size_t size = s_rows * s_cols * sizeof(bool);
-    memcpy(s_preview_prev, s_preview_cells, size);
+    if(!s_preview_taken || !s_preview_prev)
+        return;
+    const size_t size = s_ground[LAYER_GROUND].nregions * sizeof(bool);
+    memcpy(s_preview_prev, s_preview_taken, size);
     preview_flood();
-    if(memcmp(s_preview_prev, s_preview_cells, size)) {
+    if(memcmp(s_preview_prev, s_preview_taken, size)) {
         s_mesh_dirty[MESH_PREVIEW] = true;
     }
 }
 
 static void preview_flood(void)
 {
-    memset(s_preview_cells, 0, s_rows * s_cols * sizeof(bool));
+    memset(s_preview_taken, 0, s_ground[LAYER_GROUND].nregions * sizeof(bool));
     if(!s_preview_on)
         return;
-    int r, c;
-    if(!cell_for_pos(s_preview_pos, &r, &c))
+    int region = DistrictGround_At(&s_ground[LAYER_GROUND], s_preview_pos);
+    if(region < 0)
         return;
 
-    const size_t ncells = s_rows * s_cols;
-    float *cost = PF_MALLOC(ncells * sizeof(float));
-    float *norm = PF_MALLOC(ncells * sizeof(float));
-    float *reach = PF_MALLOC(ncells * sizeof(float));
+    const size_t nregions = s_ground[LAYER_GROUND].nregions;
+    float *cost = PF_MALLOC(nregions * sizeof(float));
+    float *norm = PF_MALLOC(nregions * sizeof(float));
+    float *reach = PF_MALLOC(nregions * sizeof(float));
     if(!cost || !norm || !reach) {
         PF_FREE(cost);
         PF_FREE(norm);
         PF_FREE(reach);
         return;
     }
-    for(int i = 0; i < ncells; i++) {
+    for(int i = 0; i < nregions; i++) {
         cost[i] = UNREACHED;
         norm[i] = UNREACHED;
     }
 
-    /* The cells it would take: those it reaches before the land's hubs do */
+    /* The ground it would take: those it reaches before the land's hubs do */
     struct field *f = &s_all_claims;
-    int idx = r * s_cols + c;
-    cost[idx] = 0.0f;
-    norm[idx] = 0.0f;
-    reach[idx] = (s_preview_reach > 0.0f) ? s_preview_reach : DEFAULT_REACH;
-    s_preview_cells[idx] = true;
+    cost[region] = 0.0f;
+    norm[region] = 0.0f;
+    reach[region] = (s_preview_reach > 0.0f) ? s_preview_reach : DEFAULT_REACH;
+    s_preview_taken[region] = true;
 
     pq_cell_t pq;
     pq_cell_init(&pq);
-    pq_cell_push(&pq, 0.0f, (struct cell_node){idx, 0.0f});
-    flood(LAYER_GROUND, cost, norm, reach, NULL, &pq, f->owner ? f->norm : NULL, s_preview_cells);
+    pq_cell_push(&pq, 0.0f, (struct cell_node){region, 0.0f});
+    flood(LAYER_GROUND, cost, norm, reach, NULL, &pq, f->owner ? f->norm : NULL, s_preview_taken);
     pq_cell_destroy(&pq);
     PF_FREE(cost);
     PF_FREE(norm);
@@ -995,77 +1034,33 @@ static void border_tiles_read(struct border_tile *tiles, int trows, int tcols)
         struct border_tile *bt = &tiles[tr * tcols + tc];
         bt->valid = M_Tile_DescForPoint2D(s_res, s_map_pos, tile_center(tr, tc), &bt->desc)
                  && M_TileForDesc(s_map, bt->desc, &bt->tile)
-                 && bt->tile->pathable
+                 && !DistrictGround_Steep(bt->tile)
                  && (bt->tile->base_height >= 0
                     || M_NavPositionPathable(s_map, NAV_LAYER_GROUND_1X1, tile_center(tr, tc)));
     }}
 }
 
-/* Whether one can step between two tiles side by side: both are ground to
- * walk on, and meet at one height along the side they share */
-static bool tiles_joined(const struct border_tile *tiles, int tcols, int ar, int ac, int br, int bc)
-{
-    if(!tiles[ar * tcols + ac].valid || !tiles[br * tcols + bc].valid)
-        return false;
-    vec2_t a = tile_center(ar, ac), b = tile_center(br, bc);
-    vec2_t mid = (vec2_t){(a.x + b.x) * 0.5f, (a.z + b.z) * 0.5f};
-    vec2_t dir;
-    PFM_Vec2_Sub(&b, &a, &dir);
-    PFM_Vec2_Normal(&dir, &dir);
-    float ha = M_HeightAtPoint(s_map, (vec2_t){mid.x - dir.x * 0.5f, mid.z - dir.z * 0.5f});
-    float hb = M_HeightAtPoint(s_map, (vec2_t){mid.x + dir.x * 0.5f, mid.z + dir.z * 0.5f});
-    return fabsf(ha - hb) < Y_COORDS_PER_TILE * 0.5f;
-}
-
-/* Which district each tile is drawn as part of: the ground of its cells that
- * one can walk to from their middles without leaving them. A district's edge
- * thus runs along its cells', and inside them along the shore or the cliff
- * where one cuts ground off; it never leaves them. */
+/* Which district each tile is drawn as part of: the one that has the region its
+ * ground is of. A district's edge thus runs along its cells', and inside them
+ * along the shore or the cliff where one cuts ground off.
+ */
 static void border_tiles_owner(const struct field *f, const struct border_tile *tiles, int trows, int tcols,
-                               int *owner, int *queue)
+                               int *owner)
 {
-    static const int steps[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-    memset(owner, 0, trows * tcols * sizeof(int));
-    size_t head = 0, tail = 0;
-
-    for(int r = 0; r < s_rows; r++) {
-    for(int c = 0; c < s_cols; c++) {
-        int cluster = f->owner[r * s_cols + c];
-        if(!cluster)
-            continue;
-        /* From the tiles around the cell's middle, or from any where none of those is ground */
-        for(int pass = 0, seeded = 0; pass < 2 && !seeded; pass++) {
-            for(int i = 0; i < TILES_PER_CELL; i++) {
-            for(int j = 0; j < TILES_PER_CELL; j++) {
-                bool middle = (i == TILES_PER_CELL / 2 - 1 || i == TILES_PER_CELL / 2)
-                           && (j == TILES_PER_CELL / 2 - 1 || j == TILES_PER_CELL / 2);
-                int t = (r * TILES_PER_CELL + i) * tcols + (c * TILES_PER_CELL + j);
-                if((pass == 0 && !middle) || !tiles[t].valid || owner[t])
-                    continue;
-                owner[t] = cluster;
-                queue[tail++] = t;
-                seeded = 1;
-            }}
+    for(int tr = 0; tr < trows; tr++) {
+    for(int tc = 0; tc < tcols; tc++) {
+        const int t = tr * tcols + tc;
+        const vec2_t center = tile_center(tr, tc);
+        owner[t] = 0;
+        /* The navigation parts a tile in four */
+        for(int i = 0; i < 4 && tiles[t].valid && !owner[t]; i++) {
+            int region = DistrictGround_Exact(&s_ground[LAYER_GROUND], (vec2_t){
+                center.x + ((i % 2) ? -0.25f : 0.25f) * X_COORDS_PER_TILE,
+                center.z + ((i / 2) ? 0.25f : -0.25f) * Z_COORDS_PER_TILE
+            });
+            owner[t] = (region >= 0) ? f->owner[region] : 0;
         }
     }}
-
-    while(head < tail) {
-        int a = queue[head++];
-        int ar = a / tcols, ac = a % tcols;
-        for(int k = 0; k < 4; k++) {
-            int br = ar + steps[k][0], bc = ac + steps[k][1];
-            if(br < 0 || br >= trows || bc < 0 || bc >= tcols)
-                continue;
-            int b = br * tcols + bc;
-            if(owner[b] || !tiles_joined(tiles, tcols, ar, ac, br, bc))
-                continue;
-            int cell_owner = f->owner[(br / TILES_PER_CELL) * s_cols + bc / TILES_PER_CELL];
-            if(cell_owner != owner[a])
-                continue;
-            owner[b] = owner[a];
-            queue[tail++] = b;
-        }
-    }
 
     /* A lone tile shut in by one district, a rock or a pond, is drawn as its */
     for(int tr = 1; tr < trows - 1; tr++) {
@@ -1272,12 +1267,11 @@ static void emit_borders(vec_overlay_t *tris, const struct field *f, const struc
 {
     const size_t ntiles = (size_t)trows * tcols, ncorners = (size_t)(trows + 1) * (tcols + 1);
     int *owner = PF_MALLOC(ntiles * sizeof(int));
-    int *queue = PF_MALLOC(ntiles * sizeof(int));
     bool *edge = PF_MALLOC(ncorners * sizeof(bool));
     float *fade = PF_MALLOC(ncorners * sizeof(float));
 
-    if(owner && queue && edge && fade) {
-        border_tiles_owner(f, tiles, trows, tcols, owner, queue);
+    if(owner && edge && fade) {
+        border_tiles_owner(f, tiles, trows, tcols, owner);
         border_fade(owner, trows, tcols, edge, fade);
         for(int tr = 0; tr < trows; tr++) {
         for(int tc = 0; tc < tcols; tc++) {
@@ -1288,7 +1282,6 @@ static void emit_borders(vec_overlay_t *tris, const struct field *f, const struc
         }}
     }
     PF_FREE(owner);
-    PF_FREE(queue);
     PF_FREE(edge);
     PF_FREE(fade);
 }
@@ -1321,7 +1314,7 @@ static void build_mesh(int slot, uint16_t factions)
         }
     }
 
-    for(int fac = 0; slot != MESH_LENS && fac < MAX_FACTIONS; fac++) {
+    for(int fac = 0; slot != MESH_LENS && !s_ground_dirty && fac < MAX_FACTIONS; fac++) {
 
         if(!(factions & (0x1 << fac)))
             continue;
@@ -1333,11 +1326,13 @@ static void build_mesh(int slot, uint16_t factions)
 
         for(int r = 0; r < s_rows; r++) {
         for(int c = 0; c < s_cols; c++) {
-            int idx = r * s_cols + c;
-            if(slot == MESH_PREVIEW && s_preview_cells[idx]) {
+            int region = s_ground[LAYER_GROUND].main[r * s_cols + c];
+            if(region < 0)
+                continue;
+            if(slot == MESH_PREVIEW && s_preview_taken[region]) {
                 emit_cell(&tris, &lines, r, c, (vec3_t){1.0f, 1.0f, 1.0f});
-            }else if(slot == MESH_DISTRICTS && f->owner[idx]) {
-                emit_cell(&tris, &lines, r, c, cluster_color(f->owner[idx], true));
+            }else if(slot == MESH_DISTRICTS && f->owner[region]) {
+                emit_cell(&tris, &lines, r, c, cluster_color(f->owner[region], true));
             }
         }}
         if(slot == MESH_BORDERS && border_tiles) {
@@ -1444,16 +1439,12 @@ bool G_District_Init(const struct map *map)
 
     memset(s_fields, 0, sizeof(s_fields));
     memset(s_claims, 0, sizeof(s_claims));
-    s_passable[LAYER_GROUND] = PF_CALLOC(ncells, sizeof(bool));
-    s_passable[LAYER_WATER] = PF_CALLOC(ncells, sizeof(bool));
+    s_ground_dirty = true;
     s_road = PF_CALLOC(ncells, sizeof(bool));
-    s_preview_cells = PF_CALLOC(ncells, sizeof(bool));
-    s_preview_prev = PF_CALLOC(ncells, sizeof(bool));
     s_lens = PF_CALLOC(ncells, 4);
     s_show_lens = false;
     s_lens_ready = false;
-    if(!s_passable[LAYER_GROUND] || !s_passable[LAYER_WATER] || !s_road || !s_preview_cells
-    || !s_preview_prev || !s_lens) {
+    if(!s_road || !s_lens) {
         G_District_Shutdown();
         return false;
     }
@@ -1482,27 +1473,28 @@ void G_District_Shutdown(void)
     E_Global_Unregister(EVENT_20HZ_TICK, on_20hz_tick);
     E_Global_Unregister(EVENT_RENDER_3D_POST, on_render_3d);
 
-    for(int fac = 0; fac < MAX_FACTIONS; fac++) {
-        for(int layer = 0; layer < NUM_LAYERS; layer++) {
-            field_free(&s_fields[fac][layer]);
-        }
-        field_free(&s_claims[fac]);
+    fields_free();
+    for(int layer = 0; layer < NUM_LAYERS; layer++) {
+        DistrictGround_Free(&s_ground[layer]);
     }
-    field_free(&s_all_claims);
-    PF_FREE(s_passable[LAYER_GROUND]);
-    PF_FREE(s_passable[LAYER_WATER]);
     PF_FREE(s_road);
-    PF_FREE(s_preview_cells);
+    PF_FREE(s_preview_taken);
     PF_FREE(s_preview_prev);
     PF_FREE(s_lens);
     PF_FREE(s_mesh_inputs);
-    s_passable[LAYER_GROUND] = s_passable[LAYER_WATER] = NULL;
     s_road = NULL;
-    s_preview_cells = NULL;
+    s_preview_taken = NULL;
     s_preview_prev = NULL;
     s_lens = NULL;
     s_mesh_inputs = NULL;
     s_mesh_inputs_size = 0;
+}
+
+void G_District_GroundChanged(void)
+{
+    s_ground_dirty = true;
+    s_dirty = true;
+    s_dirty_ticks = 0;
 }
 
 void G_District_Update(void)
@@ -1530,8 +1522,8 @@ void G_District_Settle(void)
  * main thread may recompute them */
 struct district_snapshot{
     uint64_t     gen;
-    vec3_t       map_pos;
-    int          rows, cols;
+    uint64_t     ground_gen;
+    struct district_ground ground[NUM_LAYERS];
     struct field fields[MAX_FACTIONS][NUM_LAYERS];
 };
 
@@ -1552,6 +1544,9 @@ void G_District_SnapshotFree(struct district_snapshot *snap)
         PF_FREE(snap->fields[fac][layer].owner);
         PF_FREE(snap->fields[fac][layer].cost);
     }}
+    for(int layer = 0; layer < NUM_LAYERS; layer++) {
+        DistrictGround_Free(&snap->ground[layer]);
+    }
     PF_FREE(snap);
 }
 
@@ -1559,17 +1554,18 @@ void G_District_SnapshotUpdate(struct district_snapshot *snap)
 {
     ASSERT_IN_MAIN_THREAD();
     G_District_Update();
-    if(snap->gen == s_fields_gen && snap->rows == s_rows && snap->cols == s_cols)
+    if(snap->gen == s_fields_gen && snap->ground_gen == s_ground_gen)
         return;
 
-    size_t ncells = (size_t)s_rows * s_cols;
-    bool resized = (snap->rows != s_rows || snap->cols != s_cols);
-    snap->map_pos = s_map_pos;
-    snap->rows = s_rows;
-    snap->cols = s_cols;
+    bool resized = (snap->ground_gen != s_ground_gen);
+    for(int layer = 0; resized && layer < NUM_LAYERS; layer++) {
+        DistrictGround_CopyPlaces(&snap->ground[layer], &s_ground[layer]);
+    }
+    snap->ground_gen = s_ground_gen;
 
     for(int fac = 0; fac < MAX_FACTIONS; fac++) {
     for(int layer = 0; layer < NUM_LAYERS; layer++) {
+        const size_t nregions = s_ground[layer].nregions;
         const struct field *src = &s_fields[fac][layer];
         struct field *dst = &snap->fields[fac][layer];
         if(!src->owner || resized) {
@@ -1581,13 +1577,13 @@ void G_District_SnapshotUpdate(struct district_snapshot *snap)
         if(!src->owner)
             continue;
         if(!dst->owner) {
-            dst->owner = PF_MALLOC(ncells * sizeof(int));
-            dst->cost = PF_MALLOC(ncells * sizeof(float));
+            dst->owner = PF_MALLOC(nregions * sizeof(int));
+            dst->cost = PF_MALLOC(nregions * sizeof(float));
             if(!dst->owner || !dst->cost)
                 continue;
         }
-        memcpy(dst->owner, src->owner, ncells * sizeof(int));
-        memcpy(dst->cost, src->cost, ncells * sizeof(float));
+        memcpy(dst->owner, src->owner, nregions * sizeof(int));
+        memcpy(dst->cost, src->cost, nregions * sizeof(float));
     }}
     snap->gen = s_fields_gen;
 }
@@ -1601,15 +1597,15 @@ int G_District_AtFrom(const struct district_snapshot *snap, int faction, bool wa
     if(faction < 0 || faction >= MAX_FACTIONS)
         return 0;
     const struct field *f = &snap->fields[faction][water ? LAYER_WATER : LAYER_GROUND];
-    int c = (int)floorf((snap->map_pos.x - pos.x) / CELL_SIZE);
-    int r = (int)floorf((pos.z - snap->map_pos.z) / CELL_SIZE);
-    if(!f->owner || r < 0 || r >= snap->rows || c < 0 || c >= snap->cols)
+    if(!f->owner)
         return 0;
-    int idx = r * snap->cols + c;
+    int region = DistrictGround_At(&snap->ground[water ? LAYER_WATER : LAYER_GROUND], pos);
+    if(region < 0)
+        return 0;
     if(out_cost) {
-        *out_cost = f->cost[idx];
+        *out_cost = f->cost[region];
     }
-    return f->owner[idx];
+    return f->owner[region];
 }
 
 int G_District_At(int faction, bool water, vec2_t pos, float *out_cost)
@@ -1620,14 +1616,15 @@ int G_District_At(int faction, bool water, vec2_t pos, float *out_cost)
     if(faction < 0 || faction >= MAX_FACTIONS)
         return 0;
     const struct field *f = &s_fields[faction][water ? LAYER_WATER : LAYER_GROUND];
-    int r, c;
-    if(!f->owner || !cell_for_pos(pos, &r, &c))
+    if(!f->owner)
         return 0;
-    int idx = r * s_cols + c;
+    int region = DistrictGround_At(&s_ground[water ? LAYER_WATER : LAYER_GROUND], pos);
+    if(region < 0)
+        return 0;
     if(out_cost) {
-        *out_cost = f->cost[idx];
+        *out_cost = f->cost[region];
     }
-    return f->owner[idx];
+    return f->owner[region];
 }
 
 int G_District_HubOf(uint32_t building)
@@ -1701,13 +1698,13 @@ int G_District_NearestCell(int faction, vec2_t pos, bool (*pred)(int district, v
             int r = r0 + dr, c = c0 + dc;
             if(r < 0 || r >= s_rows || c < 0 || c >= s_cols)
                 continue;
-            int idx = r * s_cols + c;
-            int owner = f->owner[idx];
-            if(!owner || !s_passable[LAYER_GROUND][idx])
+            vec2_t center = cell_center(r, c);
+            int region = DistrictGround_Exact(&s_ground[LAYER_GROUND], center);
+            int owner = (region >= 0) ? f->owner[region] : 0;
+            if(!owner || !M_NavPositionPathable(s_map, NAV_LAYER_GROUND_1X1, center))
                 continue;
             if(!pred(owner, arg))
                 continue;
-            vec2_t center = cell_center(r, c);
             vec2_t delta;
             PFM_Vec2_Sub(&center, &pos, &delta);
             float dist = PFM_Vec2_Len(&delta);
@@ -1804,8 +1801,9 @@ int G_District_SetPreview(bool on, int faction, vec2_t pos, float reach)
 
     int ret = 0;
     if(s_preview_on) {
-        for(int i = 0; i < s_rows * s_cols; i++) {
-            ret += s_preview_cells[i];
+        for(int i = 0; s_preview_taken && i < s_rows * s_cols; i++) {
+            int region = s_ground[LAYER_GROUND].main[i];
+            ret += (region >= 0 && s_preview_taken[region]);
         }
     }
     return ret;
@@ -1826,10 +1824,10 @@ int G_District_ClaimAt(int faction, vec2_t pos)
     if(faction < 0 || faction >= MAX_FACTIONS)
         return 0;
     const struct field *f = &s_claims[faction];
-    int r, c;
-    if(!f->owner || !cell_for_pos(pos, &r, &c))
+    if(!f->owner)
         return 0;
-    return f->owner[r * s_cols + c];
+    int region = DistrictGround_At(&s_ground[LAYER_GROUND], pos);
+    return (region >= 0) ? f->owner[region] : 0;
 }
 
 /* Whether a cell under the building's footprint is held by any faction's hub,
