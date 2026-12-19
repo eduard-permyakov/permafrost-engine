@@ -3855,7 +3855,13 @@ void Sched_TryYield(void)
 {
     struct sched_thread *self = sched_self();
     struct task *task = self->curr;
-    if(!task || !should_yield(self, task))
+    /* A script's task only gives way where it says so: here its thread state
+     * would stay behind for the others, and the simulation would go on over
+     * half-done work, at a point the clock decides
+     */
+    if(!task || ((task->flags & TASK_SCRIPT) && !(task->flags & TASK_LOADER)))
+        return;
+    if(!should_yield(self, task))
         return;
     Sched_Request((struct request) { .type = SCHED_REQ_YIELD });
 }
