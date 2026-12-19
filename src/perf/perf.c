@@ -410,6 +410,8 @@ static bool pstate_init(struct perf_state *out, const char *name)
 
     pf_strlcpy(out->name, name, sizeof(out->name));
     out->perf_tree_idx = 0;
+    out->own_ticks = false;
+    out->own_tick_seen = 0;
     memset(out->last_read_size, 0, sizeof(out->last_read_size));
 #if defined(__linux__) && !defined(NDEBUG)
     for(int i = 0; i < PE_COUNT; i++)
