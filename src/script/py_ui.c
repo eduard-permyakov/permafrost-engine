@@ -62,7 +62,7 @@
 #include "../settings.h"
 #include "../main.h"
 #include "../input.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../entity.h"
 
 #include <assert.h>

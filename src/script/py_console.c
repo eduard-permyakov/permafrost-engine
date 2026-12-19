@@ -45,7 +45,7 @@
 #include "py_console.h"
 #include "py_ui.h"
 #include "script_thread.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../main.h"
 #include "../event/public/event.h"
 #include "../settings.h"

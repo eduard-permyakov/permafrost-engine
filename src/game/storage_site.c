@@ -42,7 +42,7 @@
 #include "game_private.h"
 #include "selection.h"
 #include "../sched/public/sched.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../event/public/event.h"
 #include "../settings.h"
 #include "../main.h"

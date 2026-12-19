@@ -409,33 +409,31 @@ void Mem_SetPythonStats(int64_t arena_bytes, int64_t arena_count,
 const char *Mem_SysName(uint16_t sys)
 {
     static const char *names[MEM_SYS_COUNT] = {
-        [MEM_SYS_UNKNOWN]        = "unknown",
-        [MEM_SYS_ANIM]           = "anim",
-        [MEM_SYS_ASSET]          = "asset",
-        [MEM_SYS_AUDIO]          = "audio",
-        [MEM_SYS_CAMERA]         = "camera",
-        [MEM_SYS_EVENT]          = "event",
-        [MEM_SYS_GAME]           = "game",
-        [MEM_SYS_LIB]            = "lib",
-        [MEM_SYS_MAP]            = "map",
-        [MEM_SYS_MOVE]           = "move",
-        [MEM_SYS_NAV]            = "nav",
-        [MEM_SYS_PERF]           = "perf",
-        [MEM_SYS_PHYS]           = "phys",
-        [MEM_SYS_RENDER]         = "render",
-        [MEM_SYS_SCHED]          = "sched",
-        [MEM_SYS_SCRIPT]         = "script",
-        [MEM_SYS_CURSOR]         = "cursor",
-        [MEM_SYS_ENTITY]         = "entity",
-        [MEM_SYS_INPUT]          = "input",
-        [MEM_SYS_LOADING_SCREEN] = "loading_screen",
-        [MEM_SYS_MAIN]           = "main",
-        [MEM_SYS_SCENE]          = "scene",
-        [MEM_SYS_SESSION]        = "session",
-        [MEM_SYS_SETTINGS]       = "settings",
-        [MEM_SYS_SPRITE]         = "sprite",
-        [MEM_SYS_UI]             = "ui",
-        [MEM_SYS_PYTHON]         = "python",
+        [MEM_SYS_UNKNOWN]  = "unknown",
+        [MEM_SYS_ANIM]     = "anim",
+        [MEM_SYS_ASSET]    = "asset",
+        [MEM_SYS_AUDIO]    = "audio",
+        [MEM_SYS_CAMERA]   = "camera",
+        [MEM_SYS_EVENT]    = "event",
+        [MEM_SYS_GAME]     = "game",
+        [MEM_SYS_LIB]      = "lib",
+        [MEM_SYS_MAP]      = "map",
+        [MEM_SYS_MOVE]     = "move",
+        [MEM_SYS_NAV]      = "nav",
+        [MEM_SYS_PERF]     = "perf",
+        [MEM_SYS_PHYS]     = "phys",
+        [MEM_SYS_RENDER]   = "render",
+        [MEM_SYS_SCHED]    = "sched",
+        [MEM_SYS_SCRIPT]   = "script",
+        [MEM_SYS_UI]       = "ui",
+        [MEM_SYS_ENTITY]   = "entity",
+        [MEM_SYS_INPUT]    = "input",
+        [MEM_SYS_MAIN]     = "main",
+        [MEM_SYS_SCENE]    = "scene",
+        [MEM_SYS_SESSION]  = "session",
+        [MEM_SYS_SETTINGS] = "settings",
+        [MEM_SYS_SPRITE]   = "sprite",
+        [MEM_SYS_PYTHON]   = "python",
     };
     if(sys >= MEM_SYS_COUNT)
         return NULL;
@@ -592,6 +590,11 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
         [MEM_SUB_SCRIPT_UI_STYLE]  = "ui_style",
         [MEM_SUB_SCRIPT_VIEW]      = "view",
     };
+    static const char *ui_subs[] = {
+        [MEM_SUB_UI_CURSOR]         = "cursor",
+        [MEM_SUB_UI_LOADING_SCREEN] = "loading_screen",
+        [MEM_SUB_UI_UI]             = "ui",
+    };
     static const char *python_subs[] = {
         [MEM_SUB_PYTHON_ARENAS]       = "arenas",
         [MEM_SUB_PYTHON_LARGE_ALLOCS] = "large allocations",
@@ -615,6 +618,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
     case MEM_SYS_RENDER: table = render_subs; n = ARR_SIZE(render_subs); break;
     case MEM_SYS_SCHED:  table = sched_subs;  n = ARR_SIZE(sched_subs);  break;
     case MEM_SYS_SCRIPT: table = script_subs; n = ARR_SIZE(script_subs); break;
+    case MEM_SYS_UI:     table = ui_subs;     n = ARR_SIZE(ui_subs);     break;
     case MEM_SYS_PYTHON: table = python_subs; n = ARR_SIZE(python_subs); break;
     default: return NULL;
     }

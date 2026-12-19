@@ -58,7 +58,7 @@
 #include "../main.h"
 #include "../perf/public/perf.h"
 #include "../sched/public/sched.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../camera/public/camera.h"
 #include "../lib/public/lockfree.h"
 

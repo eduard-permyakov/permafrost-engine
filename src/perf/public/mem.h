@@ -72,18 +72,16 @@ enum mem_system{
     MEM_SYS_RENDER,
     MEM_SYS_SCHED,
     MEM_SYS_SCRIPT,
+    MEM_SYS_UI,
 
     /* One per file at the top of src */
-    MEM_SYS_CURSOR,
     MEM_SYS_ENTITY,
     MEM_SYS_INPUT,
-    MEM_SYS_LOADING_SCREEN,
     MEM_SYS_MAIN,
     MEM_SYS_SCENE,
     MEM_SYS_SESSION,
     MEM_SYS_SETTINGS,
     MEM_SYS_SPRITE,
-    MEM_SYS_UI,
 
     /* Embedded Python runtime (pymalloc arena footprint) */
     MEM_SYS_PYTHON,
@@ -254,6 +252,12 @@ enum mem_sub_script{
     MEM_SUB_SCRIPT_UI,
     MEM_SUB_SCRIPT_UI_STYLE,
     MEM_SUB_SCRIPT_VIEW
+};
+
+enum mem_sub_ui{
+    MEM_SUB_UI_CURSOR = 0,
+    MEM_SUB_UI_LOADING_SCREEN,
+    MEM_SUB_UI_UI
 };
 
 enum mem_sub_python{

@@ -51,7 +51,7 @@
 #include "../entity.h"
 #include "../perf/public/perf.h"
 #include "../event/public/event.h"
-#include "../cursor.h"
+#include "../ui/public/cursor.h"
 #include "../input.h"
 #include "../phys/public/collision.h"
 #include "../map/public/map.h"

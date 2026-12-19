@@ -41,7 +41,7 @@
 #include <frameobject.h>
 
 #include "py_error.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../lib/public/pf_string.h"
 

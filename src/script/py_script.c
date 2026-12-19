@@ -77,10 +77,10 @@
 #include "../settings.h"
 #include "../main.h"
 #include "../input.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../session.h"
 #include "../perf/public/perf.h"
-#include "../cursor.h"
+#include "../ui/public/cursor.h"
 #include "../camera/public/cam_control.h"
 #include "../sched/public/task.h"
 #include "../sched/public/sched.h"
@@ -5315,7 +5315,7 @@ static PyObject *PyPf_set_system_cursor(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    if(!Cursor_LoadBMP(type, path, hotx, hoty)) {
+    if(!UI_Cursor_LoadBMP(type, path, hotx, hoty)) {
         PyErr_SetString(PyExc_RuntimeError, "Unable to load cursor image for the specified type.");
         return NULL;
     }
@@ -5332,7 +5332,7 @@ static PyObject *PyPf_set_named_cursor(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    if(!Cursor_NamedLoadBMP(name, path, hotx, hoty)) {
+    if(!UI_Cursor_NamedLoadBMP(name, path, hotx, hoty)) {
         PyErr_SetString(PyExc_RuntimeError, "Unable to load cursor image for the specified name.");
         return NULL;
     }
@@ -5352,7 +5352,7 @@ static PyObject *PyPf_activate_system_cursor(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    Cursor_SetActive(type);
+    UI_Cursor_SetActive(type);
     Py_RETURN_NONE;
 }
 
@@ -5364,7 +5364,7 @@ static PyObject *PyPf_activate_named_cursor(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    if(!Cursor_NamedSetActive(name)) {
+    if(!UI_Cursor_NamedSetActive(name)) {
         PyErr_SetString(PyExc_RuntimeError, "Unable to activate cursor with the specified name.");
         return NULL;
     }
@@ -5379,13 +5379,13 @@ static PyObject *PyPf_set_cursor_rts_mode(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    Cursor_SetRTSMode(PyObject_IsTrue(value));
+    UI_Cursor_SetRTSMode(PyObject_IsTrue(value));
     Py_RETURN_NONE;
 }
 
 static PyObject *PyPf_get_cursor_rts_mode(PyObject *self)
 {
-    if(Cursor_GetRTSMode()) {
+    if(UI_Cursor_GetRTSMode()) {
         Py_RETURN_TRUE;
     }else{
         Py_RETURN_FALSE;

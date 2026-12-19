@@ -48,7 +48,7 @@
 #include "position.h"
 #include "../main.h"
 #include "../input.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../entity.h"
 #include "../event/public/event.h"
 #include "../sched/public/sched.h"

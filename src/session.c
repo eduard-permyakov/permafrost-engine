@@ -40,12 +40,12 @@
 #include "event/public/event.h"
 #include "main.h"
 #include "input.h"
-#include "ui.h"
+#include "ui/public/ui.h"
 #include "sched/public/sched.h"
-#include "cursor.h"
+#include "ui/public/cursor.h"
 #include "sprite.h"
 #include "asset/public/asset_load.h"
-#include "loading_screen.h"
+#include "ui/public/loading_screen.h"
 #include "settings.h"
 #include "lib/public/attr.h"
 #include "lib/public/pf_string.h"
@@ -133,7 +133,7 @@ static void subsession_clear(void)
     Sched_ClearState();
     E_DeleteScriptHandlers();
     E_ClearPendingEvents();
-    Cursor_ClearState();
+    UI_Cursor_ClearState();
     N_ClearState();
     S_ClearState();
     /* What is queued is run and not dropped: the models loaded since the last
@@ -149,7 +149,7 @@ static void subsession_clear(void)
     P_Projectile_ClearState();
     UI_ClearState();
     AL_ClearState();
-    LoadingScreen_ClearState();
+    UI_LoadingScreen_ClearState();
     /* What the clearing itself raised is not for the session that follows */
     E_ClearPendingEvents();
     mi_collect(true);
@@ -204,24 +204,24 @@ static bool subsession_save(SDL_RWops *stream)
     subsession_flush();
     int depth = vec_size(&s_subsession_stack);
 
-    LoadingScreen_PushSimStatus("[%d] Saving cursor state", depth);
-    if(!Cursor_SaveState(stream))
+    UI_LoadingScreen_PushSimStatus("[%d] Saving cursor state", depth);
+    if(!UI_Cursor_SaveState(stream))
         goto fail_pop;
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
     /* First save the state of the map, lighting, camera, etc. (everything that 
      * isn't entities). Loading this state initalizes the session. */
-    LoadingScreen_PushSimStatus("[%d] Saving global game state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Saving global game state", depth);
     if(!G_SaveGlobalState(stream))
         goto fail_pop;
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
     /* All live entities have a scripting object associated with them. Loading the
      * scripting state will re-create all the entities. */
-    LoadingScreen_PushSimStatus("[%d] Saving scripting state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Saving scripting state", depth);
     if(!S_SaveState(stream))
         goto fail_pop;
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
     /* The pickler writes the scripts' attributes back to the engine to test them */
     G_SaveBarrier();
 
@@ -237,25 +237,25 @@ static bool subsession_save(SDL_RWops *stream)
     /* After the entities are loaded, populate all the auxiliary entity state that
      * isn't visible via the scripting API. (animation context, pricise movement 
      * state, etc) */
-    LoadingScreen_PushSimStatus("[%d] Saving entity state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Saving entity state", depth);
     if(!G_SaveEntityState(stream))
         goto fail_pop;
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
-    LoadingScreen_PushSimStatus("[%d] Saving audio state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Saving audio state", depth);
     if(!Audio_SaveState(stream))
         goto fail_pop;
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
-    LoadingScreen_PushSimStatus("[%d] Saving projectile state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Saving projectile state", depth);
     if(!P_Projectile_SaveState(stream))
         goto fail_pop;
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
     return true;
 
 fail_pop:
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
     return false;
 }
 
@@ -265,29 +265,29 @@ static bool subsession_load(SDL_RWops *stream, char *errstr, size_t errlen)
     subsession_clear();
     int depth = vec_size(&s_subsession_stack);
 
-    LoadingScreen_PushSimStatus("[%d] Loading cursor state", depth);
-    if(!Cursor_LoadState(stream)) {
+    UI_LoadingScreen_PushSimStatus("[%d] Loading cursor state", depth);
+    if(!UI_Cursor_LoadState(stream)) {
         pf_snprintf(errstr, errlen, 
             "Could not de-serialize cursor state from session file");
         goto fail_pop;
     }
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
-    LoadingScreen_PushSimStatus("[%d] Loading global game state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Loading global game state", depth);
     if(!G_LoadGlobalState(stream)) {
         pf_snprintf(errstr, errlen, 
             "Could not de-serialize map and globals state from session file");
         goto fail_pop;
     }
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
-    LoadingScreen_PushSimStatus("[%d] Loading scripting state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Loading scripting state", depth);
     if(!S_LoadState(stream)) {
         pf_snprintf(errstr, errlen,
             "Could not de-serialize script-defined state from session file");
         goto fail_pop;
     }
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
     if(!Attr_Parse(stream, &attr, true) || attr.type != TYPE_INT) {
         pf_snprintf(errstr, errlen, 
@@ -303,29 +303,29 @@ static bool subsession_load(SDL_RWops *stream, char *errstr, size_t errlen)
     Entity_SetNextUID(next_uid);
     Sched_TryYield();
 
-    LoadingScreen_PushSimStatus("[%d] Loading entity state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Loading entity state", depth);
     if(!G_LoadEntityState(stream)) {
         pf_snprintf(errstr, errlen, 
             "Could not de-serialize additional entity state from session file");
         goto fail_pop;
     }
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
-    LoadingScreen_PushSimStatus("[%d] Loading audio state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Loading audio state", depth);
     if(!Audio_LoadState(stream)) {
         pf_snprintf(errstr, errlen, 
             "Could not de-serialize audio state from session file");
         goto fail_pop;
     }
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
-    LoadingScreen_PushSimStatus("[%d] Loading projectile state", depth);
+    UI_LoadingScreen_PushSimStatus("[%d] Loading projectile state", depth);
     if(!P_Projectile_LoadState(stream)) {
         pf_snprintf(errstr, errlen, 
             "Could not de-serialize physics state from session file");
         goto fail_pop;
     }
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 
     /* We may have loaded some assets during the session loading 
      * process - make sure the appropriate initialization is performed 
@@ -342,7 +342,7 @@ static bool subsession_load(SDL_RWops *stream, char *errstr, size_t errlen)
     return true;
 
 fail_pop:
-    LoadingScreen_PopSimStatus();
+    UI_LoadingScreen_PopSimStatus();
 fail:
     subsession_clear();
     return false;
@@ -642,37 +642,37 @@ static struct result session_task(void* arg)
 
     switch(s_current) {
     case SESH_REQ_SAVE:
-        LoadingScreen_SetStatusText("Saving session: %s", s_req_path);
+        UI_LoadingScreen_SetStatusText("Saving session: %s", s_req_path);
         result = session_save(s_req_path, s_errbuff, sizeof(s_errbuff));
         break;
     case SESH_REQ_LOAD:
-        LoadingScreen_SetStatusText("Loading session: %s", s_req_path);
+        UI_LoadingScreen_SetStatusText("Loading session: %s", s_req_path);
         result = session_load(s_req_path, s_errbuff, sizeof(s_errbuff));
         break;
     case SESH_REQ_PUSH:
-        LoadingScreen_SetStatusText("Pushing session: %s", s_req_path);
+        UI_LoadingScreen_SetStatusText("Pushing session: %s", s_req_path);
         s_pushing = true;
         result = session_push_subsession(s_req_path, s_errbuff, sizeof(s_errbuff));
         s_pushing = false;
         break;
     case SESH_REQ_POP:
-        LoadingScreen_SetStatusText("Popping session");
+        UI_LoadingScreen_SetStatusText("Popping session");
         result = session_pop_subsession(s_errbuff, sizeof(s_errbuff));
         break;
     case SESH_REQ_POP_TO_ROOT:
-        LoadingScreen_SetStatusText("Popping to root session");
+        UI_LoadingScreen_SetStatusText("Popping to root session");
         result = session_pop_subsession_to_root(s_errbuff, sizeof(s_errbuff));
         break;
     case SESH_REQ_EXEC:
-        LoadingScreen_SetStatusText("Executing script: %s", s_req_path);
+        UI_LoadingScreen_SetStatusText("Executing script: %s", s_req_path);
         result = session_exec_subsession(s_req_path, s_errbuff, sizeof(s_errbuff));
         break;
     case SESH_REQ_VIEW:
-        LoadingScreen_SetStatusText("Loading replay");
+        UI_LoadingScreen_SetStatusText("Loading replay");
         result = session_view(s_req_path, s_errbuff, sizeof(s_errbuff));
         break;
     case SESH_REQ_RETURN:
-        LoadingScreen_SetStatusText("Leaving replay");
+        UI_LoadingScreen_SetStatusText("Leaving replay");
         result = session_return(s_errbuff, sizeof(s_errbuff));
         break;
     default: assert(0);

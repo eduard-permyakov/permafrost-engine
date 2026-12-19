@@ -53,7 +53,7 @@
 #include "../event/public/event.h"
 #include "../entity.h"
 #include "../settings.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../perf/public/perf.h"
 #include "../phys/public/collision.h"
 #include "../render/public/render.h"

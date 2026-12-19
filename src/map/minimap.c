@@ -45,7 +45,7 @@
 #include "../event/public/event.h"
 #include "../main.h"
 #include "../input.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../camera/public/camera.h"
 
 #include <SDL.h>

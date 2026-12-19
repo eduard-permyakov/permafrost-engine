@@ -87,9 +87,9 @@
 #include "../config.h"
 #include "../settings.h"
 #include "../main.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../perf/public/perf.h"
-#include "../cursor.h"
+#include "../ui/public/cursor.h"
 #include "../sched/public/sched.h"
 #include "../sprite.h"
 
@@ -1369,54 +1369,54 @@ static void g_set_contextual_cursor(void)
 {
     /* The orientation drag has already picked its target, so show the plain pointer. */
     if(G_Move_InOrderDrag()) {
-        Cursor_SetRTSPointer(CURSOR_POINTER);
+        UI_Cursor_SetRTSPointer(CURSOR_POINTER);
         return;
     }
 
     if(G_MouseInTargetMode()) {
-        Cursor_SetRTSPointer(CURSOR_TARGET);
+        UI_Cursor_SetRTSPointer(CURSOR_TARGET);
         return;
     }
 
     int action = G_CurrContextualAction();
     switch(action) {
     case CTX_ACTION_ATTACK:
-        Cursor_SetRTSPointer(CURSOR_ATTACK);
+        UI_Cursor_SetRTSPointer(CURSOR_ATTACK);
         break;
     case CTX_ACTION_NO_ATTACK:
-        Cursor_SetRTSPointer(CURSOR_NO_ATTACK);
+        UI_Cursor_SetRTSPointer(CURSOR_NO_ATTACK);
         break;
     case CTX_ACTION_BUILD:
-        Cursor_SetRTSPointer(CURSOR_BUILD);
+        UI_Cursor_SetRTSPointer(CURSOR_BUILD);
         break;
     case CTX_ACTION_GATHER: {
         char name[256] = { [0] = '\0' };
         G_Harvester_GetContextualCursor(name, sizeof(name));
-        Cursor_NamedSetRTSPointer(name);
+        UI_Cursor_NamedSetRTSPointer(name);
         break;
     }
     case CTX_ACTION_GATHER_BLOCKED: {
         char name[256] = { [0] = '\0' };
         G_Harvester_GetContextualCursor(name, sizeof(name));
         pf_strlcat(name, "-blocked", sizeof(name));
-        if(!Cursor_NamedSetRTSPointer(name)) {
-            Cursor_SetRTSPointer(CURSOR_POINTER);
+        if(!UI_Cursor_NamedSetRTSPointer(name)) {
+            UI_Cursor_SetRTSPointer(CURSOR_POINTER);
         }
         break;
     }
     case CTX_ACTION_DROP_OFF:
-        Cursor_SetRTSPointer(CURSOR_DROP_OFF);
+        UI_Cursor_SetRTSPointer(CURSOR_DROP_OFF);
         break;
     case CTX_ACTION_TRANSPORT:
-        Cursor_SetRTSPointer(CURSOR_TRANSPORT);
+        UI_Cursor_SetRTSPointer(CURSOR_TRANSPORT);
         break;
     case CTX_ACTION_GARRISON:
     case CTX_ACTION_MAN:
     case CTX_ACTION_JOIN_CITY:
-        Cursor_SetRTSPointer(CURSOR_GARRISON);
+        UI_Cursor_SetRTSPointer(CURSOR_GARRISON);
         break;
     default:
-        Cursor_SetRTSPointer(CURSOR_POINTER);
+        UI_Cursor_SetRTSPointer(CURSOR_POINTER);
         break;
     }
 }

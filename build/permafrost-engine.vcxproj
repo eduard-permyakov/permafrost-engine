@@ -28,7 +28,7 @@
     <ClCompile Include="..\src\audio\al_effect.c" />
     <ClCompile Include="..\src\camera\camera.c" />
     <ClCompile Include="..\src\camera\cam_control.c" />
-    <ClCompile Include="..\src\cursor.c" />
+    <ClCompile Include="..\src\ui\cursor.c" />
     <ClCompile Include="..\src\entity.c" />
     <ClCompile Include="..\src\event\event.c" />
     <ClCompile Include="..\src\game\automation.c" />
@@ -70,7 +70,7 @@
     <ClCompile Include="..\src\lib\stb_image.c" />
     <ClCompile Include="..\src\lib\stb_image_resize.c" />
     <ClCompile Include="..\src\lib\string_intern.c" />
-    <ClCompile Include="..\src\loading_screen.c" />
+    <ClCompile Include="..\src\ui\loading_screen.c" />
     <ClCompile Include="..\src\main.c" />
     <ClCompile Include="..\src\map\decal.c" />
     <ClCompile Include="..\src\map\foliage.c" />
@@ -146,7 +146,7 @@
     <ClCompile Include="..\src\settings.c" />
     <ClCompile Include="..\src\sprite.c" />
     <ClCompile Include="..\src\sched\task.c" />
-    <ClCompile Include="..\src\ui.c" />
+    <ClCompile Include="..\src\ui\ui.c" />
     <ClCompile Include="..\src\version.c" />
   </ItemGroup>
   <ItemGroup>
@@ -165,7 +165,7 @@
     <ClInclude Include="..\src\camera\public\camera.h" />
     <ClInclude Include="..\src\camera\public\cam_control.h" />
     <ClInclude Include="..\src\config.h" />
-    <ClInclude Include="..\src\cursor.h" />
+    <ClInclude Include="..\src\ui\public\cursor.h" />
     <ClInclude Include="..\src\entity.h" />
     <ClInclude Include="..\src\event\public\event.h" />
     <ClInclude Include="..\src\game\automation.h" />
@@ -221,7 +221,7 @@
     <ClInclude Include="..\src\lib\public\string_intern.h" />
     <ClInclude Include="..\src\lib\public\vec.h" />
     <ClInclude Include="..\src\lib\public\windows.h" />
-    <ClInclude Include="..\src\loading_screen.h" />
+    <ClInclude Include="..\src\ui\public\loading_screen.h" />
     <ClInclude Include="..\src\main.h" />
     <ClInclude Include="..\src\map\map_private.h" />
     <ClInclude Include="..\src\map\pfchunk.h" />
@@ -289,7 +289,8 @@
     <ClInclude Include="..\src\settings.h" />
     <ClInclude Include="..\src\sprite.h" />
     <ClInclude Include="..\src\sched\public\task.h" />
-    <ClInclude Include="..\src\ui.h" />
+    <ClInclude Include="..\src\ui\public\ui.h" />
+    <ClInclude Include="..\src\ui\ui_private.h" />
   </ItemGroup>
   <ItemGroup>
     <MASM Include="..\src\sched\context_switch.asm">

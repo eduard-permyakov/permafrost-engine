@@ -47,7 +47,7 @@
 #include "script/public/script.h"
 #include "session.h"
 #include "render/public/render_ctrl.h"
-#include "ui.h"
+#include "ui/public/ui.h"
 #include "lib/public/hash64.h"
 #include "lib/public/pf_string.h"
 #include "lib/public/lockfree.h"

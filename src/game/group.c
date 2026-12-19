@@ -42,7 +42,7 @@
 #include "../script/public/script.h"
 #include "../main.h"
 #include "../sched/public/sched.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../event/public/event.h"
 #include "../camera/public/camera.h"
 #include "../lib/public/khash.h"

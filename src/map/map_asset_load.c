@@ -48,7 +48,7 @@
 #include "../lib/public/pf_string.h"
 #include "../lib/public/lockfree.h"
 #include "../perf/public/mem.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../perf/public/perf.h"
 #include "../event/public/event.h"
 #include "../settings.h"

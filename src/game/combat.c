@@ -48,7 +48,7 @@
 #include "storage_site.h"
 #include "snapshot.h"
 #include "public/game.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../event/public/event.h"
 #include "../entity.h"
 #include "../main.h"

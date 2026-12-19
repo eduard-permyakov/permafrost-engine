@@ -41,7 +41,7 @@
 #include "storage_site.h"
 #include "position.h"
 #include "fog_of_war.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../event/public/event.h"
 #include "../entity.h"
 #include "../sched/public/sched.h"

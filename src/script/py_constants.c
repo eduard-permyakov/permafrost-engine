@@ -47,8 +47,8 @@
 #include "../audio/public/audio.h"
 #include "../phys/public/phys.h"
 #include "../main.h"
-#include "../ui.h"
-#include "../cursor.h"
+#include "../ui/public/ui.h"
+#include "../ui/public/cursor.h"
 #include "../camera/public/camera.h"
 
 #include <SDL.h>

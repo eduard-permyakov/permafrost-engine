@@ -38,7 +38,7 @@
 
 #include "py_ui_style.h"
 #include "py_pickle.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../main.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../lib/public/pf_string.h"

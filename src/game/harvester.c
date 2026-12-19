@@ -48,7 +48,7 @@
 #include "../sched/public/sched.h"
 #include "../event/public/event.h"
 #include "../entity.h"
-#include "../cursor.h"
+#include "../ui/public/cursor.h"
 #include "../input.h"
 #include "../settings.h"
 #include "../camera/public/camera.h"

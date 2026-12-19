@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2017-2023 Eduard Permyakov 
+ *  Copyright (C) 2017-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -33,33 +33,33 @@
  *
  */
 
-#define MEM_FILE_SYS MEM_SYS_CURSOR
-#define MEM_FILE_SUB 0
+#define MEM_FILE_SYS MEM_SYS_UI
+#define MEM_FILE_SUB MEM_SUB_UI_CURSOR
 
-#include "cursor.h"
-#include "script/public/script.h"
-#include "config.h"
-#include "event/public/event.h"
-#include "main.h"
-#include "input.h"
-#include "sched/public/sched.h"
-#include "game/public/game.h"
-#include "lib/public/pf_string.h"
-#include "lib/public/khash.h"
+#include "public/cursor.h"
+#include "../script/public/script.h"
+#include "../config.h"
+#include "../event/public/event.h"
+#include "../main.h"
+#include "../input.h"
+#include "../sched/public/sched.h"
+#include "../game/public/game.h"
+#include "../lib/public/pf_string.h"
+#include "../lib/public/khash.h"
 
 #include <SDL.h>
 
 #include <string.h>
 #include <assert.h>
 
-#include "perf/public/mem.h"
+#include "../perf/public/mem.h"
 
 #undef PF_MALLOC
 #undef PF_CALLOC
 #undef PF_REALLOC
-#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_CURSOR, 0)
-#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_CURSOR, 0)
-#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_CURSOR, 0)
+#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_UI, MEM_SUB_UI_CURSOR)
+#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_UI, MEM_SUB_UI_CURSOR)
+#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_UI, MEM_SUB_UI_CURSOR)
 
 #define CHK_TRUE_RET(_pred)   \
     do{                       \
@@ -228,21 +228,21 @@ static void cursor_rts_set_active(int mouse_x, int mouse_y)
 
     /* Check the corners first, then edges */
     if(top && left) {
-        Cursor_SetActive(CURSOR_SCROLL_TOP_LEFT); 
+        UI_Cursor_SetActive(CURSOR_SCROLL_TOP_LEFT); 
     }else if(top && right) {
-        Cursor_SetActive(CURSOR_SCROLL_TOP_RIGHT); 
+        UI_Cursor_SetActive(CURSOR_SCROLL_TOP_RIGHT); 
     }else if(bot && left) {
-        Cursor_SetActive(CURSOR_SCROLL_BOT_LEFT); 
+        UI_Cursor_SetActive(CURSOR_SCROLL_BOT_LEFT); 
     }else if(bot && right) {
-        Cursor_SetActive(CURSOR_SCROLL_BOT_RIGHT); 
+        UI_Cursor_SetActive(CURSOR_SCROLL_BOT_RIGHT); 
     }else if(top) {
-        Cursor_SetActive(CURSOR_SCROLL_TOP); 
+        UI_Cursor_SetActive(CURSOR_SCROLL_TOP); 
     }else if(bot) {
-        Cursor_SetActive(CURSOR_SCROLL_BOT); 
+        UI_Cursor_SetActive(CURSOR_SCROLL_BOT); 
     }else if(left) {
-        Cursor_SetActive(CURSOR_SCROLL_LEFT); 
+        UI_Cursor_SetActive(CURSOR_SCROLL_LEFT); 
     }else if(right) {
-        Cursor_SetActive(CURSOR_SCROLL_RIGHT); 
+        UI_Cursor_SetActive(CURSOR_SCROLL_RIGHT); 
     }else {
         sdl_set_cursor(s_rts_pointer);
     }
@@ -261,7 +261,7 @@ static void cursor_on_mousemove(void *unused1, void *unused2)
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
-void Cursor_SetRTSMode(bool on)
+void UI_Cursor_SetRTSMode(bool on)
 {
     if(s_rts_mode == on)
         return;
@@ -273,12 +273,12 @@ void Cursor_SetRTSMode(bool on)
     s_rts_mode = on;
 }
 
-bool Cursor_GetRTSMode(void)
+bool UI_Cursor_GetRTSMode(void)
 {
     return s_rts_mode;
 }
 
-bool Cursor_InitDefault(const char *basedir)
+bool UI_Cursor_InitDefault(const char *basedir)
 {
     s_named_cursors = kh_init(cursor);
     if(!s_named_cursors)
@@ -290,7 +290,7 @@ bool Cursor_InitDefault(const char *basedir)
     
         struct cursor_resource *curr = &s_cursors[i];
 
-        if(!Cursor_LoadBMP(i, curr->path, curr->hot_x, curr->hot_y)) {
+        if(!UI_Cursor_LoadBMP(i, curr->path, curr->hot_x, curr->hot_y)) {
 
             curr->cursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
             if(!curr->cursor)
@@ -302,11 +302,11 @@ bool Cursor_InitDefault(const char *basedir)
     return true;
 
 fail:
-    Cursor_FreeAll();
+    UI_Cursor_FreeAll();
     return false;
 }
 
-void Cursor_FreeAll(void)
+void UI_Cursor_FreeAll(void)
 {
     const char *key;
     struct cursor_resource curr;
@@ -328,13 +328,13 @@ void Cursor_FreeAll(void)
     }
 }
 
-void Cursor_SetActive(enum cursortype type)
+void UI_Cursor_SetActive(enum cursortype type)
 {
     assert(type >= 0 && type < ARR_SIZE(s_cursors));
     sdl_set_cursor(s_cursors[type].cursor);
 }
 
-bool Cursor_LoadBMP(enum cursortype type, const char *path, int hotx, int hoty)
+bool UI_Cursor_LoadBMP(enum cursortype type, const char *path, int hotx, int hoty)
 {
     if(type < 0 || type >= _CURSOR_MAX)
         return false;
@@ -369,7 +369,7 @@ fail:
     return false;
 }
 
-bool Cursor_NamedLoadBMP(const char *name, const char *path, int hotx, int hoty)
+bool UI_Cursor_NamedLoadBMP(const char *name, const char *path, int hotx, int hoty)
 {
     char fullpath[512];
     pf_snprintf(fullpath, sizeof(fullpath), "%s/%s", g_basepath, path);
@@ -405,7 +405,7 @@ fail:
     return false;
 }
 
-bool Cursor_NamedSetActive(const char *name)
+bool UI_Cursor_NamedSetActive(const char *name)
 {
     khiter_t k = kh_get(cursor, s_named_cursors, name);
     if(k == kh_end(s_named_cursors))
@@ -416,7 +416,7 @@ bool Cursor_NamedSetActive(const char *name)
     return true;
 }
 
-void Cursor_SetRTSPointer(enum cursortype type)
+void UI_Cursor_SetRTSPointer(enum cursortype type)
 {
     assert(type >= 0 && type < ARR_SIZE(s_cursors));
 
@@ -428,7 +428,7 @@ void Cursor_SetRTSPointer(enum cursortype type)
     cursor_rts_set_active(x, y);
 }
 
-bool Cursor_NamedSetRTSPointer(const char *name)
+bool UI_Cursor_NamedSetRTSPointer(const char *name)
 {
     khiter_t k = kh_get(cursor, s_named_cursors, name);
     if(k == kh_end(s_named_cursors))
@@ -443,15 +443,15 @@ bool Cursor_NamedSetRTSPointer(const char *name)
     return true;
 }
 
-void Cursor_ClearState(void)
+void UI_Cursor_ClearState(void)
 {
-    Cursor_SetRTSMode(false);
-    Cursor_FreeAll();
-    Cursor_InitDefault(g_basepath);
-    Cursor_SetActive(CURSOR_POINTER);
+    UI_Cursor_SetRTSMode(false);
+    UI_Cursor_FreeAll();
+    UI_Cursor_InitDefault(g_basepath);
+    UI_Cursor_SetActive(CURSOR_POINTER);
 }
 
-bool Cursor_SaveState(struct SDL_RWops *stream)
+bool UI_Cursor_SaveState(struct SDL_RWops *stream)
 {
     struct attr rts_mode = (struct attr){
         .type = TYPE_BOOL, 
@@ -561,13 +561,13 @@ bool Cursor_SaveState(struct SDL_RWops *stream)
     return true;
 }
 
-bool Cursor_LoadState(struct SDL_RWops *stream)
+bool UI_Cursor_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_BOOL);
-    Cursor_SetRTSMode(attr.val.as_bool);
+    UI_Cursor_SetRTSMode(attr.val.as_bool);
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
@@ -592,7 +592,7 @@ bool Cursor_LoadState(struct SDL_RWops *stream)
         CHK_TRUE_RET(attr.type == TYPE_INT);
         int hoty = attr.val.as_int;
 
-        Cursor_NamedLoadBMP(name.val.as_string, path.val.as_string, hotx, hoty);
+        UI_Cursor_NamedLoadBMP(name.val.as_string, path.val.as_string, hotx, hoty);
         Sched_TryYield();
     }
 
@@ -601,7 +601,7 @@ bool Cursor_LoadState(struct SDL_RWops *stream)
     enum cursortype type = attr.val.as_int;
     CHK_TRUE_RET(type >= 0 && type < _CURSOR_MAX);
 
-    Cursor_SetRTSPointer(type);
+    UI_Cursor_SetRTSPointer(type);
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
@@ -626,7 +626,7 @@ bool Cursor_LoadState(struct SDL_RWops *stream)
         CHK_TRUE_RET(attr.type == TYPE_INT);
         int hoty = attr.val.as_int;
 
-        Cursor_LoadBMP(type.val.as_int, path.val.as_string, hotx, hoty);
+        UI_Cursor_LoadBMP(type.val.as_int, path.val.as_string, hotx, hoty);
         Sched_TryYield();
     }
 

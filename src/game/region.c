@@ -40,7 +40,7 @@
 #include "game_private.h"
 #include "position.h"
 #include "fog_of_war.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../perf/public/perf.h"
 #include "../main.h"
 #include "../camera/public/camera.h"

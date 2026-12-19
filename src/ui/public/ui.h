@@ -36,7 +36,7 @@
 #ifndef UI_H
 #define UI_H
 
-#include "lib/public/pf_math.h"
+#include "../../lib/public/pf_math.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <SDL.h>
@@ -97,7 +97,6 @@ void               UI_DrawTextOutlined(const char *text, struct rect rect, struc
 void               UI_DrawTextAnchored(const char *text, struct rect rect, struct rgba rgba, struct rgba outline,
                                        bool centred, const struct ui_anchor *anchor);
 vec2_t             UI_GetTextVres(void);
-void               UI_LoadingScreenTick(void);
 
 /* Returns a trimmed version of the virtual resolution when the aspect ratio of the window is 
  * different than the virtual resolution aspect ratio. The adjusted resolution has the same

@@ -53,7 +53,7 @@
 #include "../lib/public/khash.h"
 #include "../lib/public/pf_string.h"
 #include "../perf/public/mem.h"
-#include "../loading_screen.h"
+#include "../ui/public/loading_screen.h"
 #include "../config.h"
 #include "../main.h"
 #include "../asset/public/asset_cache.h"
@@ -887,7 +887,7 @@ size_t R_GL_Texture_ArrayMakeMapWangTileset(const char texnames[][256], size_t n
              * an event pump on the main thread and re-present the loading
              * screen to avoid losing responsiveness.
              */
-            LoadingScreen_PushRenderStatus("Generating tileset: %s", texnames[i]);
+            UI_LoadingScreen_PushRenderStatus("Generating tileset: %s", texnames[i]);
             R_Yield();
 
             char path[512], npath[512];
@@ -897,7 +897,7 @@ size_t R_GL_Texture_ArrayMakeMapWangTileset(const char texnames[][256], size_t n
 
             /* Move on to the next texture array, this one's full */
             if((i * TILESET_NUM_TILES) >= curr_slots + slots_consumed) {
-                LoadingScreen_PopRenderStatus();
+                UI_LoadingScreen_PopRenderStatus();
                 break;
             }
 
@@ -940,7 +940,7 @@ size_t R_GL_Texture_ArrayMakeMapWangTileset(const char texnames[][256], size_t n
 
                 GLubyte *data = PF_CALLOC(1, tileset_dim * tileset_dim * 3);
                 if(!data) {
-                    LoadingScreen_PopRenderStatus();
+                    UI_LoadingScreen_PopRenderStatus();
                     continue;
                 }
                 glActiveTexture(tunit);
@@ -954,7 +954,7 @@ size_t R_GL_Texture_ArrayMakeMapWangTileset(const char texnames[][256], size_t n
 
             glActiveTexture(tunit);
             glBindTexture(GL_TEXTURE_2D_ARRAY, out->id);
-            LoadingScreen_PopRenderStatus();
+            UI_LoadingScreen_PopRenderStatus();
         }
 
         glActiveTexture(tunit);

@@ -61,9 +61,9 @@
 #include "../map/public/map.h"
 #include "../perf/public/mem.h"
 #include "../lib/public/pf_string.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../main.h"
-#include "../loading_screen.h"
+#include "../ui/public/loading_screen.h"
 
 #include <GL/glew.h>
 
@@ -215,13 +215,13 @@ void R_GL_InitObject(struct render_private *priv, const char *shader, const stru
 
 void R_GL_LoadingScreenPushModel(const char *name)
 {
-    LoadingScreen_PushRenderStatus("Loading model: %s", name);
+    UI_LoadingScreen_PushRenderStatus("Loading model: %s", name);
     R_Yield();
 }
 
 void R_GL_LoadingScreenPopModel(void)
 {
-    LoadingScreen_PopRenderStatus();
+    UI_LoadingScreen_PopRenderStatus();
 }
 
 void R_GL_InitChunk(struct render_private *priv, const char *shader, const struct terrain_vert *vbuff)

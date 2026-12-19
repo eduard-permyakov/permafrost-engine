@@ -118,6 +118,15 @@
     <Filter Include="Source Files\nav">
       <UniqueIdentifier>{feae6e20-280a-46e9-a0dd-580cfbcf0aad}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Header Files\ui">
+      <UniqueIdentifier>{6d6b3310-645f-416f-8543-9ef6ab0e3dcf}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\ui\public">
+      <UniqueIdentifier>{eb87d952-17df-4c0c-a3de-13a513e5ad09}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files\ui">
+      <UniqueIdentifier>{5290d777-2d50-412f-94b3-fdb710bc799f}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Source Files\script">
       <UniqueIdentifier>{9431e018-9ddd-4440-b56a-012d46f674b9}</UniqueIdentifier>
     </Filter>
@@ -144,8 +153,8 @@
     <ClCompile Include="..\src\camera\camera.c">
       <Filter>Source Files\camera</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\cursor.c">
-      <Filter>Source Files</Filter>
+    <ClCompile Include="..\src\ui\cursor.c">
+      <Filter>Source Files\ui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\entity.c">
       <Filter>Source Files</Filter>
@@ -180,8 +189,8 @@
     <ClCompile Include="..\src\sched\task.c">
       <Filter>Source Files\sched</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\ui.c">
-      <Filter>Source Files</Filter>
+    <ClCompile Include="..\src\ui\ui.c">
+      <Filter>Source Files\ui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\render\gl_batch.c">
       <Filter>Source Files\render</Filter>
@@ -402,8 +411,8 @@
     <ClCompile Include="..\src\lib\noise.c">
       <Filter>Source Files\lib</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\loading_screen.c">
-      <Filter>Source Files</Filter>
+    <ClCompile Include="..\src\ui\loading_screen.c">
+      <Filter>Source Files\ui</Filter>
     </ClCompile>
     <ClCompile Include="..\src\script\py_console.c">
       <Filter>Source Files\script</Filter>
@@ -527,8 +536,8 @@
     <ClInclude Include="..\src\config.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\cursor.h">
-      <Filter>Header Files</Filter>
+    <ClInclude Include="..\src\ui\public\cursor.h">
+      <Filter>Header Files\ui\public</Filter>
     </ClInclude>
     <ClInclude Include="..\src\entity.h">
       <Filter>Header Files</Filter>
@@ -563,8 +572,11 @@
     <ClInclude Include="..\src\sched\public\task.h">
       <Filter>Header Files\sched</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\ui.h">
-      <Filter>Header Files</Filter>
+    <ClInclude Include="..\src\ui\ui_private.h">
+      <Filter>Header Files\ui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\ui\public\ui.h">
+      <Filter>Header Files\ui\public</Filter>
     </ClInclude>
     <ClInclude Include="..\src\render\gl_assert.h">
       <Filter>Header Files\render</Filter>
@@ -836,8 +848,8 @@
     <ClInclude Include="..\src\lib\public\noise.h">
       <Filter>Header Files\lib\public</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\loading_screen.h">
-      <Filter>Header Files</Filter>
+    <ClInclude Include="..\src\ui\public\loading_screen.h">
+      <Filter>Header Files\ui\public</Filter>
     </ClInclude>
     <ClInclude Include="..\src\script\py_console.h">
       <Filter>Header Files\script</Filter>

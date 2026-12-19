@@ -43,7 +43,7 @@
 #include "../event/public/event.h"
 #include "../main.h"
 #include "../input.h"
-#include "../cursor.h"
+#include "../ui/public/cursor.h"
 #include "../game/public/game.h"
 
 #include <stdbool.h>
@@ -566,7 +566,7 @@ void CamControl_RTS_Install(struct camera *cam)
         Camera_SetPos(cam, pos);
     }
 
-    Cursor_SetRTSMode(true);
+    UI_Cursor_SetRTSMode(true);
 }
 
 void CamControl_Free_Install(struct camera *cam)
@@ -592,7 +592,7 @@ void CamControl_UninstallActive(void)
 
     memset(&s_cam_ctx, 0, sizeof(s_cam_ctx));
 
-    Cursor_SetRTSMode(false);
+    UI_Cursor_SetRTSMode(false);
     set_relative_mouse_mode(false);
 }
 

@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2025 Eduard Permyakov 
+ *  Copyright (C) 2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -33,29 +33,11 @@
  *
  */
 
-#ifndef LOADING_SCREEN_H
-#define LOADING_SCREEN_H
+#ifndef UI_PRIVATE_H
+#define UI_PRIVATE_H
 
-#include <stdbool.h>
-#include <SDL.h>
-
-bool LoadingScreen_Init(void);
-void LoadingScreen_Shutdown(void);
-
-/* Fills the framebuffer with the loading screen using SDL's software renderer. 
- * Used to set a loading screen immediately, even before the rendering subsystem 
- * is initialized, 
- */
-void LoadingScreen_DrawEarly(SDL_Window *window);
-void LoadingScreen_Tick(void);
-void LoadingScreen_SetStatusText(char *fmt, ...);
-void LoadingScreen_ClearState(void);
-
-void LoadingScreen_PushRenderStatus(char *fmt, ...);
-void LoadingScreen_PopRenderStatus(void);
-
-void LoadingScreen_PushSimStatus(char *fmt, ...);
-void LoadingScreen_PopSimStatus(void);
+/* Pushes the UI to the front of the render queue */
+void UI_RenderLoadingScreen(void);
 
 #endif
 

@@ -40,7 +40,7 @@
 #include "asset/public/asset_load.h"
 #include "asset/public/asset_cache.h"
 #include "config.h"
-#include "cursor.h"
+#include "ui/public/cursor.h"
 #include "render/public/render.h"
 #include "render/public/render_ctrl.h"
 #include "lib/public/stb_image.h"
@@ -56,7 +56,7 @@
 #include "phys/public/phys.h"
 #include "anim/public/anim.h"
 #include "event/public/event.h"
-#include "ui.h"
+#include "ui/public/ui.h"
 #include "lib/public/pf_math.h"
 #include "settings.h"
 #include "session.h"
@@ -64,7 +64,7 @@
 #include "perf/public/perf.h"
 #include "sched/public/sched.h"
 #include "sprite.h"
-#include "loading_screen.h"
+#include "ui/public/loading_screen.h"
 
 #include <stdbool.h>
 #include <assert.h>
@@ -544,11 +544,11 @@ static bool engine_init(void)
         res[1], 
         SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | wf | extra_flags);
 
-    LoadingScreen_Init();
+    UI_LoadingScreen_Init();
     engine_set_icon();
     stbi_set_flip_vertically_on_load(true);
 
-    LoadingScreen_DrawEarly(s_window);
+    UI_LoadingScreen_DrawEarly(s_window);
 
     if(!rstate_init(&s_rstate)) {
         fprintf(stderr, "Failed to initialize the render sync state.\n");
@@ -604,11 +604,11 @@ static bool engine_init(void)
         goto fail_cursor;
     }
 
-    if(!Cursor_InitDefault(g_basepath)) {
+    if(!UI_Cursor_InitDefault(g_basepath)) {
         fprintf(stderr, "Failed to initialize cursor module\n");
         goto fail_cursor;
     }
-    Cursor_SetActive(CURSOR_POINTER);
+    UI_Cursor_SetActive(CURSOR_POINTER);
 
     if(!E_Init()) {
         fprintf(stderr, "Failed to initialize event subsystem\n");
@@ -698,7 +698,7 @@ fail_entity:
     E_Shutdown();
 fail_event:
 fail_render:
-    Cursor_FreeAll();
+    UI_Cursor_FreeAll();
 fail_cursor:
     R_Billboard_Shutdown();
     AssetCache_Shutdown();
@@ -713,7 +713,7 @@ fail_render_init:
 fail_rthread:
     rstate_destroy(&s_rstate);
 fail_rstate:
-    LoadingScreen_Shutdown();
+    UI_LoadingScreen_Shutdown();
     SDL_DestroyWindow(s_window);
     SDL_Quit();
 fail_sdl:
@@ -758,7 +758,7 @@ static void engine_shutdown(void)
     Entity_Shutdown();
     N_Shutdown();
 
-    Cursor_FreeAll();
+    UI_Cursor_FreeAll();
     R_Billboard_Shutdown();
     AssetCache_Shutdown();
     AL_Shutdown();
@@ -770,7 +770,7 @@ static void engine_shutdown(void)
     vec_event_destroy(&s_prev_tick_events);
     rstate_destroy(&s_rstate);
 
-    LoadingScreen_Shutdown();
+    UI_LoadingScreen_Shutdown();
     SDL_DestroyWindow(s_window); 
     SDL_Quit();
 
@@ -967,7 +967,7 @@ int main(int argc, char **argv)
     }
 
     Audio_PlayMusicFirst();
-    LoadingScreen_SetStatusText("Interpreting script: %s", argv[2]);
+    UI_LoadingScreen_SetStatusText("Interpreting script: %s", argv[2]);
     S_RunFileAsync(argv[2], 0, NULL, &s_request_done);
     s_state = ENGINE_STATE_WAITING;
     enum render_status render_status = RSTAT_NONE;
@@ -989,7 +989,7 @@ int main(int argc, char **argv)
         }
 
         if(s_state != ENGINE_STATE_RUNNING) {
-            LoadingScreen_Tick();
+            UI_LoadingScreen_Tick();
         }
 
         bool frame_prof = frame_prof_enabled();

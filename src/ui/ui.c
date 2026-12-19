@@ -34,27 +34,28 @@
  */
 
 #define MEM_FILE_SYS MEM_SYS_UI
-#define MEM_FILE_SUB 0
+#define MEM_FILE_SUB MEM_SUB_UI_UI
 
-#include "ui.h"
-#include "script/public/script.h"
-#include "config.h"
-#include "event/public/event.h"
-#include "main.h"
-#include "input.h"
-#include "entity.h"
+#include "public/ui.h"
+#include "ui_private.h"
+#include "../script/public/script.h"
+#include "../config.h"
+#include "../event/public/event.h"
+#include "../main.h"
+#include "../input.h"
+#include "../entity.h"
 
-#include "lib/public/pf_nuklear.h"
-#include "render/public/render.h"
-#include "render/public/render_ctrl.h"
-#include "lib/public/vec.h"
-#include "lib/public/pf_string.h"
-#include "lib/public/lockfree.h"
-#include "lib/public/nk_file_browser.h"
-#include "lib/public/khash.h"
-#include "lib/public/stb_image.h"
-#include "perf/public/mem.h"
-#include "game/public/game.h"
+#include "../lib/public/pf_nuklear.h"
+#include "../render/public/render.h"
+#include "../render/public/render_ctrl.h"
+#include "../lib/public/vec.h"
+#include "../lib/public/pf_string.h"
+#include "../lib/public/lockfree.h"
+#include "../lib/public/nk_file_browser.h"
+#include "../lib/public/khash.h"
+#include "../lib/public/stb_image.h"
+#include "../perf/public/mem.h"
+#include "../game/public/game.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -63,9 +64,9 @@
 #undef PF_MALLOC
 #undef PF_CALLOC
 #undef PF_REALLOC
-#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_UI, 0)
-#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_UI, 0)
-#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_UI, 0)
+#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_UI, MEM_SUB_UI_UI)
+#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_UI, MEM_SUB_UI_UI)
+#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_UI, MEM_SUB_UI_UI)
 
 #define MAX_VERTEX_MEMORY   (2 * 1024* 1024)
 #define MAX_ELEMENT_MEMORY      (512 * 1024)
@@ -1749,7 +1750,7 @@ bool UI_ImageSize(const char *texpath, int *out_w, int *out_h)
     return ret;
 }
 
-void UI_LoadingScreenTick(void)
+void UI_RenderLoadingScreen(void)
 {
     on_update_ui(NULL, NULL);
     ui_render((void*)(uintptr_t)UI_RENDER_MODE_LOADING_SCREEN, NULL);

@@ -52,7 +52,7 @@
 #include "render_private.h"
 #include "../settings.h"
 #include "../main.h"
-#include "../ui.h"
+#include "../ui/public/ui.h"
 #include "../config.h"
 #include "../game/public/game.h"
 #include "../lib/public/windows.h"

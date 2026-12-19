@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2025 Eduard Permyakov 
+ *  Copyright (C) 2025-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -33,21 +33,22 @@
  *
  */
 
-#define MEM_FILE_SYS MEM_SYS_LOADING_SCREEN
-#define MEM_FILE_SUB 0
+#define MEM_FILE_SYS MEM_SYS_UI
+#define MEM_FILE_SUB MEM_SUB_UI_LOADING_SCREEN
 
-#include "loading_screen.h"
-#include "main.h"
-#include "config.h"
-#include "ui.h"
-#include "main.h"
-#include "render/public/render.h"
-#include "render/public/render_ctrl.h"
-#include "lib/public/vec.h"
-#include "perf/public/mem.h"
-#include "lib/public/pf_string.h"
-#include "lib/public/stb_image.h"
-#include "lib/public/nk_file_browser.h"
+#include "public/loading_screen.h"
+#include "ui_private.h"
+#include "../main.h"
+#include "../config.h"
+#include "public/ui.h"
+#include "../main.h"
+#include "../render/public/render.h"
+#include "../render/public/render_ctrl.h"
+#include "../lib/public/vec.h"
+#include "../perf/public/mem.h"
+#include "../lib/public/pf_string.h"
+#include "../lib/public/stb_image.h"
+#include "../lib/public/nk_file_browser.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -57,9 +58,9 @@
 #undef PF_MALLOC
 #undef PF_CALLOC
 #undef PF_REALLOC
-#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_LOADING_SCREEN, 0)
-#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_LOADING_SCREEN, 0)
-#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_LOADING_SCREEN, 0)
+#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_UI, MEM_SUB_UI_LOADING_SCREEN)
+#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_UI, MEM_SUB_UI_LOADING_SCREEN)
+#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_UI, MEM_SUB_UI_LOADING_SCREEN)
 
 
 VEC_TYPE(str, const char*)
@@ -334,7 +335,7 @@ static void ellipsize(char *text, size_t maxlen, float width)
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
-bool LoadingScreen_Init(void)
+bool UI_LoadingScreen_Init(void)
 {
     ASSERT_IN_MAIN_THREAD();
     SDL_Surface *surface = NULL;
@@ -378,7 +379,7 @@ fail_load_image:
     return ret;
 }
 
-void LoadingScreen_DrawEarly(SDL_Window *window)
+void UI_LoadingScreen_DrawEarly(SDL_Window *window)
 {
     ASSERT_IN_MAIN_THREAD();
     assert(window);
@@ -403,7 +404,7 @@ void LoadingScreen_DrawEarly(SDL_Window *window)
     SDL_DestroyRenderer(sw_renderer);
 }
 
-void LoadingScreen_Shutdown(void)
+void UI_LoadingScreen_Shutdown(void)
 {
     for(int i = 0; i < vec_size(&s_loading_screens); i++) {
         const char *curr = vec_AT(&s_loading_screens, i);
@@ -436,7 +437,7 @@ void LoadingScreen_Shutdown(void)
 
 /* As we are pusing to the _front_ of the render queue, push the rendering 
  * commands in reverse order. */
-void LoadingScreen_Tick(void)
+void UI_LoadingScreen_Tick(void)
 {
     R_PushCmdImmediateFront((struct rcmd){ R_GL_SwapchainPresentLast, 0 });
     R_PushCmdImmediateFront((struct rcmd){ R_GL_EndFrame, 0 });
@@ -462,7 +463,7 @@ void LoadingScreen_Tick(void)
 
     draw_status_text(buff, bounds);
     draw_loading_animation();
-    UI_LoadingScreenTick();
+    UI_RenderLoadingScreen();
     UI_SetActiveFont(old_font);
 
     const char *screen = next_loading_screen();
@@ -476,7 +477,7 @@ void LoadingScreen_Tick(void)
     R_PushCmdImmediateFront((struct rcmd){ R_GL_BeginFrame, 0 });
 }
 
-void LoadingScreen_SetStatusText(char *fmt, ...)
+void UI_LoadingScreen_SetStatusText(char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
@@ -485,7 +486,7 @@ void LoadingScreen_SetStatusText(char *fmt, ...)
     va_end(args);
 }
 
-void LoadingScreen_PushRenderStatus(char *fmt, ...)
+void UI_LoadingScreen_PushRenderStatus(char *fmt, ...)
 {
     ASSERT_IN_RENDER_THREAD();
 
@@ -506,7 +507,7 @@ void LoadingScreen_PushRenderStatus(char *fmt, ...)
     }
 }
 
-void LoadingScreen_PopRenderStatus(void)
+void UI_LoadingScreen_PopRenderStatus(void)
 {
     ASSERT_IN_RENDER_THREAD();
 
@@ -520,7 +521,7 @@ void LoadingScreen_PopRenderStatus(void)
     PF_FREE(popped);
 }
 
-void LoadingScreen_PushSimStatus(char *fmt, ...)
+void UI_LoadingScreen_PushSimStatus(char *fmt, ...)
 {
     ASSERT_IN_MAIN_THREAD();
 
@@ -542,7 +543,7 @@ void LoadingScreen_PushSimStatus(char *fmt, ...)
 }
 
 
-void LoadingScreen_PopSimStatus(void)
+void UI_LoadingScreen_PopSimStatus(void)
 {
     ASSERT_IN_MAIN_THREAD();
 
@@ -556,7 +557,7 @@ void LoadingScreen_PopSimStatus(void)
     PF_FREE(popped);
 }
 
-void LoadingScreen_ClearState(void)
+void UI_LoadingScreen_ClearState(void)
 {
     for(int i = 0; i < vec_size(&s_render_stack); i++) {
         const char *curr = vec_AT(&s_render_stack, i);
