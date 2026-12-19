@@ -68,6 +68,8 @@
 
 
 #define EPSILON     (1.0/1024)
+/* A screen position that nothing drawn about it shows at */
+#define OFFSCREEN   (-1048576.0f)
 /* Uids up to this many have their transforms kept by uid as well */
 #define MAX_TRANS_BY_UID (1u << 24)
 #define MIN(a, b)   ((a) < (b) ? (a) : (b))
@@ -654,6 +656,10 @@ vec2_t Entity_TopScreenPosWith(uint32_t uid, mat4x4_t *view, mat4x4_t *proj,
     vec4_t clip, tmp;
     PFM_Mat4x4_Mult4x1(view, &pos_homo, &tmp);
     PFM_Mat4x4_Mult4x1(proj, &tmp, &clip);
+
+    /* What is behind the camera would come out mirrored, over the sky */
+    if(clip.w < EPSILON)
+        return (vec2_t){OFFSCREEN, OFFSCREEN};
     vec3_t ndc = (vec3_t){ clip.x / clip.w, clip.y / clip.w, clip.z / clip.w };
 
     float screen_x = (ndc.x + 1.0f) * screenw/2.0f;
