@@ -43,6 +43,7 @@
 #include "script/public/script.h"
 #include "game/public/game.h"
 #include "map/public/map.h"
+#include "camera/public/cam_pan.h"
 #include "lib/public/pf_string.h"
 #include "lib/public/attr.h"
 
@@ -61,7 +62,7 @@
 
 
 #define PFSCENE_VERSION_MAJOR (1)
-#define PFSCENE_VERSION_MINOR (3)
+#define PFSCENE_VERSION_MINOR (4)
 
 #define VERSION_REACHED(_v, _major, _minor) \
     (((_v).major > _major) || ((_v).major == _major && (_v).minor >= _minor))
@@ -75,8 +76,18 @@ struct version{
     int minor;
 };
 
+VEC_TYPE(pose, struct pose)
+VEC_IMPL(static inline, pose, struct pose)
+
 VEC_IMPL(extern, attr, struct attr)
 __KHASH_IMPL(attr, extern, kh_cstr_t, struct attr, 1, kh_str_hash_func, kh_str_hash_equal)
+
+/*****************************************************************************/
+/* STATIC VARIABLES                                                          */
+/*****************************************************************************/
+
+/* The cameras of the scene being loaded, which its camera paths are made of */
+static vec_pose_t s_cameras;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -537,6 +548,8 @@ static bool scene_load_camera(struct version version, SDL_RWops *stream)
 
     if(!S_Camera_ObjFromAtts(name, pos, pitch, yaw))
         goto fail_parse;
+    if(!vec_pose_push(&s_cameras, (struct pose){pos, pitch, yaw}))
+        goto fail_parse;
 
     return true;
 
@@ -563,6 +576,61 @@ fail_parse:
     return false;
 }
 
+static bool scene_load_camera_path(struct version version, SDL_RWops *stream)
+{
+    char line[MAX_LINE_LEN];
+    struct cam_path path = {0};
+    unsigned npoints;
+
+    READ_LINE(stream, line, fail_parse);
+    if(sscanf(line, " camera_path \"%127[^\"]\" %u", path.name, &npoints) != 2)
+        goto fail_parse;
+    if(npoints > CAM_PATH_MAX_POINTS)
+        goto fail_parse;
+
+    path.npoints = npoints;
+    path.points = PF_CALLOC(npoints + 1, sizeof(struct cam_path_point));
+    if(!path.points)
+        goto fail_parse;
+
+    for(int i = 0; i < npoints; i++) {
+        struct cam_path_point *pt = &path.points[i];
+        READ_LINE(stream, line, fail_parse);
+        if(sscanf(line, " point %d %f", &pt->camera, &pt->leg_ms) != 2)
+            goto fail_parse;
+        if(pt->camera < 0 || pt->camera >= vec_size(&s_cameras))
+            goto fail_parse;
+        pt->pose = vec_AT(&s_cameras, pt->camera);
+    }
+
+    bool ret = CamPan_AddPath(&path);
+    PF_FREE(path.points);
+    return ret;
+
+fail_parse:
+    PF_FREE(path.points);
+    return false;
+}
+
+static bool scene_load_camera_paths(struct version version, SDL_RWops *stream)
+{
+    char line[MAX_LINE_LEN];
+    unsigned num_paths;
+
+    READ_LINE(stream, line, fail_parse);
+    if(!sscanf(line, " num_camera_paths %u", &num_paths))
+        goto fail_parse;
+
+    for(int i = 0; i < num_paths; i++) {
+        if(!scene_load_camera_path(version, stream))
+            goto fail_parse;
+    }
+    return true;
+
+fail_parse:
+    return false;
+}
+
 static bool scene_load_section(struct version version, SDL_RWops *stream)
 {
     char line[MAX_LINE_LEN];
@@ -577,6 +645,7 @@ static bool scene_load_section(struct version version, SDL_RWops *stream)
         {"entities",     scene_load_entities},
         {"regions",      scene_load_regions },
         {"cameras",      scene_load_cameras},
+        {"camera_paths", scene_load_camera_paths},
         {"decals",       scene_load_decals},
         {"roads",        scene_load_roads}
     };
@@ -605,6 +674,7 @@ bool Scene_Load(const char *path)
     unsigned num_sections;
     int version_major, version_minor;
 
+    vec_pose_init(&s_cameras);
     stream = SDL_RWFromFile(path, "r");
     if(!stream)
         goto fail_stream;
@@ -627,10 +697,12 @@ bool Scene_Load(const char *path)
     }
 
     SDL_RWclose(stream);
+    vec_pose_destroy(&s_cameras);
     return true;
     
 fail_parse:
     SDL_RWclose(stream);
+    vec_pose_destroy(&s_cameras);
 fail_stream:
     return false;
 }

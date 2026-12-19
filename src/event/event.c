@@ -215,6 +215,8 @@ static const char *s_event_str_table[] = {
     STR(EVENT_UI_FRAME),
     STR(EVENT_SCRIPT_DISPATCH),
     STR(EVENT_INPUT_REPLAY_ENDED),
+    STR(EVENT_CAMERA_PAN_FINISHED),
+    STR(EVENT_ENTITY_FLIGHT_FINISHED),
 };
 
 static khash_t(handler_desc) *s_event_handler_table;

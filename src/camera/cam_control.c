@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_CAMERA_CAM_CONTROL
 
 #include "public/cam_control.h"
+#include "public/cam_pan.h"
 #include "../script/public/script.h"
 #include "../config.h"
 #include "../settings.h"
@@ -499,6 +500,7 @@ static void rts_cam_on_update_end(void *unused1, void *unused2)
 static void free_cam_on_update_end(void *unused1, void *unused2)
 {
     struct camera *cam = s_cam_ctx.active;
+    CamPan_Update(cam);
     Camera_TickFinish(cam);
 }
 
@@ -559,8 +561,11 @@ void CamControl_RTS_Install(struct camera *cam)
     s_cam_ctx.active_ctx.rts.back_state = KEY_RELEASED;
     s_cam_ctx.active_ctx.rts.right_state = KEY_RELEASED;
 
+    /* A camera that was put within reach of the zoom stays where it was put */
     struct sval zoom;
-    if(Settings_Get("pf.game.default_camera_zoom", &zoom) == SS_OKAY) {
+    float height = Camera_GetHeight(cam);
+    if((height < ZOOM_MIN_HEIGHT || height > ZOOM_MAX_HEIGHT)
+    && Settings_Get("pf.game.default_camera_zoom", &zoom) == SS_OKAY) {
         vec3_t pos = Camera_GetPos(cam);
         pos.y = BASE_CAM_HEIGHT * (zoom.as_int / 100.0f);
         Camera_SetPos(cam, pos);

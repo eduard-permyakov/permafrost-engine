@@ -457,6 +457,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
     };
     static const char *camera_subs[] = {
         [MEM_SUB_CAMERA_CAM_CONTROL] = "cam_control",
+        [MEM_SUB_CAMERA_CAM_PAN]     = "cam_pan",
         [MEM_SUB_CAMERA_CAMERA]      = "camera",
     };
     static const char *event_subs[] = {
@@ -474,6 +475,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
         [MEM_SUB_GAME_DISPATCH]     = "dispatch",
         [MEM_SUB_GAME_DISTRICT]     = "district",
         [MEM_SUB_GAME_DUTY]         = "duty",
+        [MEM_SUB_GAME_FLIGHT]       = "flight",
         [MEM_SUB_GAME_FOG_OF_WAR]   = "fog_of_war",
         [MEM_SUB_GAME_GARRISON]     = "garrison",
         [MEM_SUB_GAME_GROUP]        = "group",
@@ -500,6 +502,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
         [MEM_SUB_LIB_PF_MALLOC]       = "pf_malloc",
         [MEM_SUB_LIB_PF_MATH]         = "pf_math",
         [MEM_SUB_LIB_PF_STRING]       = "pf_string",
+        [MEM_SUB_LIB_POSE_CURVE]      = "pose_curve",
         [MEM_SUB_LIB_SDL_VEC_RWOPS]   = "sdl_vec_rwops",
         [MEM_SUB_LIB_STALLOC]         = "stalloc",
         [MEM_SUB_LIB_STRING_INTERN]   = "string_intern",

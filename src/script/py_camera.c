@@ -41,6 +41,8 @@
 #include "py_pickle.h"
 #include "public/script.h"
 #include "../camera/public/camera.h"
+#include "../camera/public/cam_pan.h"
+#include "../entity.h"
 #include "../lib/public/pf_math.h"
 #include "../map/public/map.h"
 #include "../lib/public/SDL_vec_rwops.h"
@@ -61,6 +63,10 @@
 
 #define CHK_TRUE(_pred, _label) do{ if(!(_pred)) goto _label; }while(0)
 
+#define MAX_PAN_POINTS      (4096)
+#define MIN_PAN_MS          (1.0f)
+#define MAX_PAN_MS          (24.0f * 60.0f * 60.0f * 1000.0f)
+
 
 typedef struct {
     PyObject_HEAD
@@ -74,9 +80,12 @@ static void      PyCamera_dealloc(PyCameraObject *self);
 static int       PyCamera_init(PyCameraObject *self, PyObject *args, PyObject *kwds);
 
 static PyObject *PyCamera_center_over_location(PyCameraObject *self, PyObject *args);
+static PyObject *PyCamera_pan(PyCameraObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *PyCamera_stop_pan(PyCameraObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyCamera_pickle(PyCameraObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyCamera_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs);
 
+static PyObject *PyCamera_get_panning(PyCameraObject *self, void *closure);
 static PyObject *PyCamera_get_mode(PyCameraObject *self, void *closure);
 static PyObject *PyCamera_get_name(PyCameraObject *self, void *closure);
 static int       PyCamera_set_name(PyCameraObject *self, PyObject *value, void *closure);
@@ -106,6 +115,24 @@ static PyMethodDef PyCamera_methods[] = {
     (PyCFunction)PyCamera_center_over_location, METH_VARARGS,
     "Position the camera over the specified (X, Z) map location, by only shifting it in the XZ plane."},
 
+    {"pan", 
+    (PyCFunction)PyCamera_pan, METH_VARARGS | METH_KEYWORDS,
+    "Move the active camera smoothly from where it is through 'points'. It must be in the "
+    "pf.CAM_MODE_FREE mode. A point is a pf.Camera or a (position, pitch, yaw) tuple. Either give "
+    "the 'duration' of the whole pan in milliseconds, which the legs share by their lengths, or "
+    "make 'points' a list of (point, milliseconds) tuples. With 'look_at', an entity or a position, "
+    "the camera keeps facing it, and there may be no points at all. With 'follow', an entity, the "
+    "positions are (right, up, front) offsets from it as it goes, and a yaw of 0 is the way it is "
+    "headed. With 'ease' (the default) the camera starts and ends at rest and turns to what it looks "
+    "at; without it, it is already moving and looking. Returns the pan's ID. An "
+    "EVENT_CAMERA_PAN_FINISHED event is raised at the end with a tuple of the ID and whether the "
+    "pan reached its last point. A pan under way is stopped."},
+
+    {"stop_pan", 
+    (PyCFunction)PyCamera_stop_pan, METH_VARARGS | METH_KEYWORDS,
+    "Stop the camera's pan where it is, or at its last point if 'finish' is True. Does nothing "
+    "if the camera is not panning."},
+
     {"__pickle__", 
     (PyCFunction)PyCamera_pickle, METH_KEYWORDS,
     "Serialize a Permafrost Engine camera object to a string."},
@@ -123,6 +150,10 @@ static PyGetSetDef PyCamera_getset[] = {
     (getter)PyCamera_get_mode, NULL,
     "The mode determines which controller is installed when the camera is activated. "
     "Can be one of pf.CAM_MODE_RTS, pf.CAM_MODE_FPS, pf.CAM_MODE_FREE",
+    NULL},
+    {"panning",
+    (getter)PyCamera_get_panning, NULL,
+    "The ID of the pan the camera is making, or None.",
     NULL},
     {"name",
     (getter)PyCamera_get_name, (setter)PyCamera_set_name,
@@ -356,6 +387,195 @@ static PyObject *PyCamera_center_over_location(PyCameraObject *self, PyObject *a
     Py_RETURN_NONE;
 }
 
+static enum cam_mode camera_mode(const PyCameraObject *self)
+{
+    /* A loaded session sets the active camera's mode before there is an object for it */
+    if(self->cam == G_GetActiveCamera())
+        return G_GetCameraMode();
+    return self->mode;
+}
+
+static bool parse_pan_ms(PyObject *obj, float *out)
+{
+    double ms = PyFloat_AsDouble(obj);
+    if(PyErr_Occurred())
+        return false;
+    if(!(ms >= MIN_PAN_MS && ms <= MAX_PAN_MS)) {
+        PyErr_SetString(PyExc_ValueError, "A pan's times must be from 1 millisecond to 24 hours.");
+        return false;
+    }
+    *out = ms;
+    return true;
+}
+
+static bool vec3_finite(vec3_t vec)
+{
+    return isfinite(vec.x) && isfinite(vec.y) && isfinite(vec.z);
+}
+
+static bool parse_pan_point(PyObject *obj, struct pose *out)
+{
+    if(PyObject_TypeCheck(obj, &PyCamera_type)) {
+        const struct camera *cam = ((PyCameraObject*)obj)->cam;
+        *out = (struct pose){Camera_GetPos(cam), Camera_GetPitch(cam), Camera_GetYaw(cam)};
+        return true;
+    }
+    if(!PyTuple_Check(obj)
+    || !PyArg_ParseTuple(obj, "(fff)ff", &out->pos.x, &out->pos.y, &out->pos.z,
+        &out->pitch, &out->yaw)) {
+        PyErr_SetString(PyExc_TypeError,
+            "A point must be a pf.Camera or a (position, pitch, yaw) tuple.");
+        return false;
+    }
+    if(!vec3_finite(out->pos) || !isfinite(out->pitch) || !isfinite(out->yaw)) {
+        PyErr_SetString(PyExc_ValueError, "A point must be made of finite numbers.");
+        return false;
+    }
+    return true;
+}
+
+static bool parse_pan_entity(PyObject *obj, uint32_t *out)
+{
+    if(!S_Entity_UIDForObj(obj, out))
+        return false;
+    if(!G_EntityExists(*out)) {
+        PyErr_SetString(PyExc_RuntimeError, "The entity is no longer in the game.");
+        return false;
+    }
+    return true;
+}
+
+static PyObject *PyCamera_pan(PyCameraObject *self, PyObject *args, PyObject *kwargs)
+{
+    static char *kwlist[] = {"points", "duration", "look_at", "follow", "ease", NULL};
+    PyObject *points = NULL, *duration = Py_None, *look_at = Py_None;
+    PyObject *follow = Py_None, *ease = Py_True;
+
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "|OOOOO", kwlist, &points, &duration,
+        &look_at, &follow, &ease))
+        return NULL;
+
+    if(self->cam != G_GetActiveCamera() || camera_mode(self) != CAM_MODE_FREE) {
+        PyErr_SetString(PyExc_RuntimeError,
+            "Only the active camera can pan, and only in the pf.CAM_MODE_FREE mode.");
+        return NULL;
+    }
+
+    PyObject *ret = NULL;
+    struct pose *poses = NULL;
+    float *leg_ms = NULL;
+    struct cam_pan_desc desc = {.follow_uid = NULL_UID, .look_uid = NULL_UID};
+
+    int eased = PyObject_IsTrue(ease);
+    if(eased < 0)
+        return NULL;
+    desc.ease = eased;
+
+    PyObject *seq = points ? PySequence_Fast(points, "The points must be a sequence.")
+                           : PyTuple_New(0);
+    if(!seq)
+        return NULL;
+
+    desc.npoints = PySequence_Fast_GET_SIZE(seq);
+    if(desc.npoints > MAX_PAN_POINTS) {
+        PyErr_SetString(PyExc_ValueError, "Too many points.");
+        goto out;
+    }
+    if(desc.npoints == 0 && look_at == Py_None) {
+        PyErr_SetString(PyExc_ValueError, "A pan with nothing to look at needs at least one point.");
+        goto out;
+    }
+
+    bool timed = (duration == Py_None);
+    if(timed && desc.npoints == 0) {
+        PyErr_SetString(PyExc_ValueError, "A pan with no points needs a duration.");
+        goto out;
+    }
+    if(!timed && !parse_pan_ms(duration, &desc.duration_ms))
+        goto out;
+
+    poses = PF_CALLOC(desc.npoints + 1, sizeof(struct pose));
+    leg_ms = PF_CALLOC(desc.npoints + 1, sizeof(float));
+    if(!poses || !leg_ms) {
+        PyErr_NoMemory();
+        goto out;
+    }
+
+    float total_ms = 0.0f;
+    for(size_t i = 0; i < desc.npoints; i++) {
+        PyObject *point = PySequence_Fast_GET_ITEM(seq, i);
+        if(timed) {
+            if(!PyTuple_Check(point) || PyTuple_GET_SIZE(point) != 2) {
+                PyErr_SetString(PyExc_TypeError,
+                    "Without a duration, the points must be (point, milliseconds) tuples.");
+                goto out;
+            }
+            if(!parse_pan_ms(PyTuple_GET_ITEM(point, 1), &leg_ms[i]))
+                goto out;
+            total_ms += leg_ms[i];
+            point = PyTuple_GET_ITEM(point, 0);
+        }
+        if(!parse_pan_point(point, &poses[i]))
+            goto out;
+    }
+    if(total_ms > MAX_PAN_MS) {
+        PyErr_SetString(PyExc_ValueError, "A pan may take no more than 24 hours.");
+        goto out;
+    }
+    desc.points = poses;
+    desc.leg_ms = timed ? leg_ms : NULL;
+
+    if(look_at != Py_None) {
+        if(parse_pan_entity(look_at, &desc.look_uid)) {
+            desc.look = CAM_PAN_LOOK_ENTITY;
+        }else if(PyErr_Occurred()) {
+            goto out;
+        }else if(PyTuple_Check(look_at)
+        && PyArg_ParseTuple(look_at, "fff", &desc.look_point.x, &desc.look_point.y, &desc.look_point.z)
+        && vec3_finite(desc.look_point)) {
+            desc.look = CAM_PAN_LOOK_POINT;
+        }else{
+            PyErr_SetString(PyExc_TypeError, "'look_at' must be an entity or a tuple of 3 floats.");
+            goto out;
+        }
+    }
+    if(follow != Py_None && !parse_pan_entity(follow, &desc.follow_uid)) {
+        if(!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_TypeError, "'follow' must be an entity.");
+        }
+        goto out;
+    }
+
+    uint32_t id = CamPan_Start(self->cam, &desc);
+    if(!id) {
+        PyErr_NoMemory();
+        goto out;
+    }
+    ret = PyInt_FromLong(id);
+
+out:
+    PF_FREE(poses);
+    PF_FREE(leg_ms);
+    Py_DECREF(seq);
+    return ret;
+}
+
+static PyObject *PyCamera_stop_pan(PyCameraObject *self, PyObject *args, PyObject *kwargs)
+{
+    static char *kwlist[] = {"finish", NULL};
+    PyObject *finish = Py_False;
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "|O", kwlist, &finish))
+        return NULL;
+
+    int finished = PyObject_IsTrue(finish);
+    if(finished < 0)
+        return NULL;
+    if(self->cam == G_GetActiveCamera()) {
+        CamPan_Stop(self->cam, finished);
+    }
+    Py_RETURN_NONE;
+}
+
 static PyObject *PyCamera_pickle(PyCameraObject *self, PyObject *args, PyObject *kwargs)
 {
     bool status;
@@ -376,7 +596,7 @@ static PyObject *PyCamera_pickle(PyCameraObject *self, PyObject *args, PyObject 
     Py_DECREF(name);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *mode = PyInt_FromLong(self->mode);
+    PyObject *mode = PyInt_FromLong(camera_mode(self));
     CHK_TRUE(mode, fail_pickle);
     status = S_PickleObjgraph(mode, stream);
     Py_DECREF(mode);
@@ -490,6 +710,11 @@ static PyObject *PyCamera_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     if(PyInt_AS_LONG(active)) {
         cam_obj = s_active_cam;
         Py_INCREF(cam_obj);
+        if(PyString_Check(name)) {
+            PyCameraObject *cam = (PyCameraObject*)cam_obj;
+            PF_FREE(cam->name);
+            cam->name = pf_strdup(PyString_AS_STRING(name));
+        }
     }else{
 
         PyObject *cam_args = PyTuple_New(0);
@@ -541,7 +766,7 @@ fail_args:
 
 static bool camera_check_readonly(PyCameraObject *self)
 {
-    if(self->mode != CAM_MODE_FREE) {
+    if(camera_mode(self) != CAM_MODE_FREE) {
         PyErr_SetString(PyExc_RuntimeError, "This attribute is readonly except for cameras in the pf.CAM_MODE_FREE mode");
         return true;
     }
@@ -550,7 +775,15 @@ static bool camera_check_readonly(PyCameraObject *self)
 
 static PyObject *PyCamera_get_mode(PyCameraObject *self, void *closure)
 {
-    return PyInt_FromLong(self->mode);
+    return PyInt_FromLong(camera_mode(self));
+}
+
+static PyObject *PyCamera_get_panning(PyCameraObject *self, void *closure)
+{
+    uint32_t id = CamPan_Active();
+    if(!id || self->cam != G_GetActiveCamera())
+        Py_RETURN_NONE;
+    return PyInt_FromLong(id);
 }
 
 static PyObject *PyCamera_get_name(PyCameraObject *self, void *closure)

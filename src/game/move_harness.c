@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_GAME_MOVE_HARNESS
 
 #include "move_harness.h"
+#include "flight.h"
 #include "game_private.h"
 #include "combat.h"
 #include "position.h"
@@ -1025,7 +1026,7 @@ bool G_Move_RenderTransformAt(uint32_t uid, float alpha, vec3_t *out_pos, quat_t
 {
     const struct interp_seg *seg = render_seg(uid);
     if(!seg)
-        return false;
+        return G_Flight_RenderTransform(uid, out_pos, out_rot);
 
     vec3_t pos = G_Pos_Get(uid);
     if(pos.x != seg->to_pos.x || pos.y != seg->to_pos.y || pos.z != seg->to_pos.z)

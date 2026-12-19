@@ -69,6 +69,8 @@
 
 #define CHK_TRUE(_pred, _label) do{ if(!(_pred)) goto _label; }while(0)
 #define ARR_SIZE(a) (sizeof(a)/sizeof(a[0]))
+#define MAX_FLIGHT_POINTS   (4096)
+#define MAX_FLIGHT_MS       (24.0f * 60.0f * 60.0f * 1000.0f)
 
 KHASH_MAP_INIT_INT(PyObject, PyObject*)
 
@@ -95,6 +97,7 @@ static long      PyEntity_hash(PyEntityObject *self);
 static PyObject *PyEntity_richcompare(PyObject *a, PyObject *b, int op);
 static void      PyEntity_dealloc(PyEntityObject *self);
 static PyObject *PyEntity_del(PyEntityObject *self);
+static PyObject *PyEntity_get_flying(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_uid(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_name(PyEntityObject *self, void *closure);
 static int       PyEntity_set_name(PyEntityObject *self, PyObject *value, void *closure);
@@ -129,6 +132,8 @@ static PyObject *PyEntity_select(PyEntityObject *self);
 static PyObject *PyEntity_deselect(PyEntityObject *self);
 static PyObject *PyEntity_stop(PyEntityObject *self);
 static PyObject *PyEntity_face_towards(PyEntityObject *self, PyObject *args);
+static PyObject *PyEntity_fly(PyEntityObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *PyEntity_stop_flying(PyEntityObject *self);
 static PyObject *PyEntity_set_model(PyEntityObject *self, PyObject *args);
 static PyObject *PyEntity_ping(PyEntityObject *self);
 static PyObject *PyEntity_zombiefy(PyEntityObject *self);
@@ -199,6 +204,19 @@ static PyMethodDef PyEntity_methods[] = {
     {"face_towards", 
     (PyCFunction)PyEntity_face_towards, METH_VARARGS,
     "Make the entity face towards the specified point."},
+
+    {"fly", 
+    (PyCFunction)PyEntity_fly, METH_VARARGS | METH_KEYWORDS,
+    "Take the entity smoothly from where it is through 'points', facing the way it goes. A point is "
+    "a tuple of 3 floats. Either give the 'duration' of the whole flight in milliseconds, which the "
+    "legs share by their lengths, or make 'points' a list of (point, milliseconds) tuples. It leans "
+    "into its turns by up to 'bank' degrees. With 'ease' it starts and ends at rest. An "
+    "EVENT_ENTITY_FLIGHT_FINISHED event is sent to the entity at the end with whether it reached the "
+    "last point. A flight under way is replaced. Not for units, which have orders, nor buildings."},
+
+    {"stop_flying", 
+    (PyCFunction)PyEntity_stop_flying, METH_NOARGS,
+    "End the entity's flight where it is. Does nothing if it is not flying."},
 
     {"set_model", 
     (PyCFunction)PyEntity_set_model, METH_VARARGS,
@@ -291,6 +309,10 @@ static PyMethodDef PyEntity_methods[] = {
 };
 
 static PyGetSetDef PyEntity_getset[] = {
+    {"flying",
+    (getter)PyEntity_get_flying, NULL,
+    "Whether the entity is being taken along a path by 'fly'.",
+    NULL},
     {"uid",
     (getter)PyEntity_get_uid, NULL,
     "The unique integer ID of this entity",
@@ -2764,6 +2786,119 @@ static PyObject *PyEntity_face_towards(PyEntityObject *self, PyObject *args)
         Py_RETURN_NONE;
     Entity_FaceTowards(self->ent, (vec2_t){pos.x, pos.z});
     Py_RETURN_NONE;
+}
+
+static bool parse_flight_ms(PyObject *obj, float *out)
+{
+    double ms = PyFloat_AsDouble(obj);
+    if(PyErr_Occurred())
+        return false;
+    if(!(ms >= 1.0 && ms <= MAX_FLIGHT_MS)) {
+        PyErr_SetString(PyExc_ValueError, "A flight's times must be from 1 millisecond to 24 hours.");
+        return false;
+    }
+    *out = ms;
+    return true;
+}
+
+static PyObject *PyEntity_fly(PyEntityObject *self, PyObject *args, PyObject *kwargs)
+{
+    static char *kwlist[] = {"points", "duration", "bank", "ease", NULL};
+    PyObject *points, *duration = Py_None, *ease = Py_False;
+    float bank = 0.0f;
+
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "O|OfO", kwlist, &points, &duration, &bank, &ease))
+        return NULL;
+
+    if(!G_EntityExists(self->ent) || G_EntityIsZombie(self->ent)) {
+        PyErr_SetString(PyExc_RuntimeError, "The entity is no longer in the game.");
+        return NULL;
+    }
+    if(G_FlagsGet(self->ent) & (ENTITY_FLAG_MOVABLE | ENTITY_FLAG_BUILDING)) {
+        PyErr_SetString(PyExc_RuntimeError, "Units and buildings cannot fly.");
+        return NULL;
+    }
+    if(!(bank >= 0.0f && bank <= 90.0f)) {
+        PyErr_SetString(PyExc_ValueError, "The bank must be from 0 to 90 degrees.");
+        return NULL;
+    }
+    int eased = PyObject_IsTrue(ease);
+    if(eased < 0)
+        return NULL;
+
+    PyObject *seq = PySequence_Fast(points, "The points must be a sequence.");
+    if(!seq)
+        return NULL;
+
+    PyObject *ret = NULL;
+    vec3_t *path = NULL;
+    float *leg_ms = NULL;
+    Py_ssize_t npoints = PySequence_Fast_GET_SIZE(seq);
+    if(npoints < 1 || npoints > MAX_FLIGHT_POINTS) {
+        PyErr_SetString(PyExc_ValueError, "A flight takes from 1 to 4096 points.");
+        goto out;
+    }
+
+    bool timed = (duration == Py_None);
+    float total_ms = 0.0f;
+    if(!timed && !parse_flight_ms(duration, &total_ms))
+        goto out;
+
+    path = PF_CALLOC(npoints, sizeof(vec3_t));
+    leg_ms = PF_CALLOC(npoints, sizeof(float));
+    if(!path || !leg_ms) {
+        PyErr_NoMemory();
+        goto out;
+    }
+
+    for(Py_ssize_t i = 0; i < npoints; i++) {
+        PyObject *point = PySequence_Fast_GET_ITEM(seq, i);
+        if(timed) {
+            if(!PyTuple_Check(point) || PyTuple_GET_SIZE(point) != 2) {
+                PyErr_SetString(PyExc_TypeError,
+                    "Without a duration, the points must be (point, milliseconds) tuples.");
+                goto out;
+            }
+            if(!parse_flight_ms(PyTuple_GET_ITEM(point, 1), &leg_ms[i]))
+                goto out;
+            total_ms += leg_ms[i];
+            point = PyTuple_GET_ITEM(point, 0);
+        }
+        if(!PyTuple_Check(point)
+        || !PyArg_ParseTuple(point, "fff", &path[i].x, &path[i].y, &path[i].z)
+        || !isfinite(path[i].x) || !isfinite(path[i].y) || !isfinite(path[i].z)) {
+            PyErr_SetString(PyExc_TypeError, "A point must be a tuple of 3 finite floats.");
+            goto out;
+        }
+    }
+    if(total_ms > MAX_FLIGHT_MS) {
+        PyErr_SetString(PyExc_ValueError, "A flight may take no more than 24 hours.");
+        goto out;
+    }
+
+    if(!G_Flight_Start(self->ent, path, npoints, timed ? leg_ms : NULL, total_ms, bank, eased)) {
+        PyErr_NoMemory();
+        goto out;
+    }
+    ret = Py_None;
+    Py_INCREF(ret);
+
+out:
+    PF_FREE(path);
+    PF_FREE(leg_ms);
+    Py_DECREF(seq);
+    return ret;
+}
+
+static PyObject *PyEntity_stop_flying(PyEntityObject *self)
+{
+    G_Flight_Stop(self->ent);
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyEntity_get_flying(PyEntityObject *self, void *closure)
+{
+    return PyBool_FromLong(G_Flight_Active(self->ent));
 }
 
 static PyObject *PyEntity_set_model(PyEntityObject *self, PyObject *args)

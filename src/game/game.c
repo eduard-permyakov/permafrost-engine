@@ -63,6 +63,7 @@
 #include "posts.h"
 #include "chain.h"
 #include "duty.h"
+#include "flight.h"
 #include "snapshot.h"
 #include "det.h"
 #include "../render/public/render.h"
@@ -82,6 +83,7 @@
 #include "../entity.h"
 #include "../camera/public/camera.h"
 #include "../camera/public/cam_control.h"
+#include "../camera/public/cam_pan.h"
 #include "../asset/public/asset_load.h"
 #include "../event/public/event.h"
 #include "../config.h"
@@ -2596,6 +2598,9 @@ void G_ClearState(void)
     PERF_ENTER();
     G_ScriptView_Invalidate();
     G_Sel_Clear();
+    CamPan_Clear();
+    CamPan_ClearPaths();
+    G_Flight_Clear();
     g_remove_queued_from_sim();
     g_remove_queued();
 
@@ -3123,6 +3128,7 @@ void G_SimTickBegin(void)
      * same point of every run
      */
     g_remove_queued_from_sim();
+    G_Flight_Tick();
 
     uint64_t st0 = SDL_GetPerformanceCounter();
     A_Tick();
@@ -3136,6 +3142,8 @@ void G_SimTickBegin(void)
 void G_SimTickEnd(void)
 {
     ASSERT_IN_MAIN_THREAD();
+    /* What the camera follows has moved by now */
+    CamPan_Tick(s_gs.active_cam);
 
     if(!s_gs.map)
         return;
@@ -3925,6 +3933,7 @@ bool G_RemoveEntity(uint32_t uid)
     G_Chain_Withdraw(uid);
     G_Group_RemoveEntity(uid);
     G_Duty_RemoveEntity(uid);
+    G_Flight_RemoveEntity(uid);
     Move_Wander_RemoveEntity(uid);
     G_Region_RemoveEnt(uid);
     G_Pos_Delete(uid);
@@ -4429,6 +4438,7 @@ void G_SetActiveCamera(struct camera *cam, enum cam_mode mode)
 {
     ASSERT_IN_MAIN_THREAD();
 
+    CamPan_Stop(s_gs.active_cam, false);
     M_Raycast_Uninstall();
 
     switch(mode) {
@@ -4691,6 +4701,7 @@ void G_Zombiefy(uint32_t uid, bool invis)
     G_Provision_RemoveEntity(uid);
     G_Group_RemoveEntity(uid);
     G_Duty_RemoveEntity(uid);
+    G_Flight_RemoveEntity(uid);
     Move_Wander_RemoveEntity(uid);
 
     G_SetVisionRange(uid, 0.0f);
@@ -5119,6 +5130,11 @@ bool G_SaveGlobalState(SDL_RWops *stream)
     };
     CHK_TRUE_RET(Attr_Write(stream, &sim_tick, "sim_tick"));
 
+    if(!G_Flight_SaveState(stream))
+        return false;
+    if(!CamPan_SaveState(stream))
+        return false;
+
     return true;
 }
 
@@ -5284,6 +5300,11 @@ bool G_LoadGlobalState(SDL_RWops *stream)
         CHK_TRUE_RET(attr.type == TYPE_INT);
         LF_STORE(&s_sim_tick, (uint64_t)(uint32_t)attr.val.as_int, LF_RLX);
     }
+
+    if(Attr_NextKeyIs(stream, "num_flights") && !G_Flight_LoadState(stream))
+        return false;
+    if(Attr_NextKeyIs(stream, "cam_num_paths") && !CamPan_LoadState(stream))
+        return false;
 
     return true;
 }

@@ -153,6 +153,9 @@ enum eventtype{
     EVENT_SCRIPT_DISPATCH,
     /* A replay's viewing is over: raised in the session that goes on after it */
     EVENT_INPUT_REPLAY_ENDED,
+    /* The argument is the pan's ID and whether it reached its end */
+    EVENT_CAMERA_PAN_FINISHED,
+    EVENT_ENTITY_FLIGHT_FINISHED,
 
     EVENT_ENGINE_LAST = 0x1ffff,
 };

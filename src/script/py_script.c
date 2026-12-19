@@ -82,6 +82,7 @@
 #include "../perf/public/perf.h"
 #include "../ui/public/cursor.h"
 #include "../camera/public/cam_control.h"
+#include "../camera/public/cam_pan.h"
 #include "../sched/public/task.h"
 #include "../sched/public/sched.h"
 #include "../asset/public/asset_load.h"
@@ -184,6 +185,8 @@ static PyObject *PyPf_flush_tasks(PyObject *self);
 
 static PyObject *PyPf_get_active_camera(PyObject *self);
 static PyObject *PyPf_set_active_camera(PyObject *self, PyObject *args);
+static PyObject *PyPf_get_camera_path(PyObject *self, PyObject *args);
+static PyObject *PyPf_get_camera_paths(PyObject *self);
 
 static PyObject *PyPf_prev_frame_ms(PyObject *self);
 static PyObject *PyPf_prev_frame_perfstats(PyObject *self);
@@ -741,6 +744,16 @@ static PyMethodDef pf_module_methods[] = {
     {"set_active_camera", 
     (PyCFunction)PyPf_set_active_camera, METH_VARARGS,
     "Set a pf.Camera object to be the active camera from whose point of view the scene is currently rendered."},
+
+    {"get_camera_path", 
+    (PyCFunction)PyPf_get_camera_path, METH_VARARGS,
+    "Returns the points of the scene's camera path with this name, as the list of (point, milliseconds) "
+    "tuples that pf.Camera.pan takes. The time of the first is for a pan that begins elsewhere."},
+
+    {"get_camera_paths", 
+    (PyCFunction)PyPf_get_camera_paths, METH_NOARGS,
+    "Returns the scene's camera paths as a list of (name, points) tuples, each point being the index of "
+    "one of the scene's cameras and its time in milliseconds."},
 
     {"prev_frame_ms", 
     (PyCFunction)PyPf_prev_frame_ms, METH_NOARGS,
@@ -3197,6 +3210,73 @@ static PyObject *PyPf_set_active_camera(PyObject *self, PyObject *args)
         return NULL;
     }
     Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_get_camera_path(PyObject *self, PyObject *args)
+{
+    const char *name;
+    if(!PyArg_ParseTuple(args, "s", &name))
+        return NULL;
+
+    const struct cam_path *path = NULL;
+    for(size_t i = 0; i < CamPan_NumPaths() && !path; i++) {
+        if(0 == strcmp(CamPan_GetPath(i)->name, name)) {
+            path = CamPan_GetPath(i);
+        }
+    }
+    if(!path) {
+        PyErr_Format(PyExc_KeyError, "The scene has no camera path '%s'.", name);
+        return NULL;
+    }
+
+    PyObject *ret = PyList_New(path->npoints);
+    if(!ret)
+        return NULL;
+    for(size_t i = 0; i < path->npoints; i++) {
+        const struct cam_path_point *pt = &path->points[i];
+        PyObject *point = Py_BuildValue("((fff)ff)f", pt->pose.pos.x, pt->pose.pos.y, 
+            pt->pose.pos.z, pt->pose.pitch, pt->pose.yaw, pt->leg_ms);
+        if(!point) {
+            Py_DECREF(ret);
+            return NULL;
+        }
+        PyList_SET_ITEM(ret, i, point);
+    }
+    return ret;
+}
+
+static PyObject *PyPf_get_camera_paths(PyObject *self)
+{
+    PyObject *ret = PyList_New(0);
+    if(!ret)
+        return NULL;
+
+    for(size_t i = 0; i < CamPan_NumPaths(); i++) {
+        const struct cam_path *path = CamPan_GetPath(i);
+        PyObject *points = PyList_New(0);
+        if(!points)
+            goto fail;
+        for(size_t j = 0; j < path->npoints; j++) {
+            PyObject *point = Py_BuildValue("if", path->points[j].camera, path->points[j].leg_ms);
+            if(!point || PyList_Append(points, point)) {
+                Py_XDECREF(point);
+                Py_DECREF(points);
+                goto fail;
+            }
+            Py_DECREF(point);
+        }
+        PyObject *entry = Py_BuildValue("sN", path->name, points);
+        if(!entry || PyList_Append(ret, entry)) {
+            Py_XDECREF(entry);
+            goto fail;
+        }
+        Py_DECREF(entry);
+    }
+    return ret;
+
+fail:
+    Py_DECREF(ret);
+    return NULL;
 }
 
 static PyObject *PyPf_prev_frame_ms(PyObject *self)
@@ -8803,7 +8883,12 @@ void S_EventArgEncode(int event, int source, void *arg, struct script_event_arg 
     }
     case EVENT_GAME_SIMSTATE_CHANGED:
     case EVENT_CLUSTER_CHANGED:
+    case EVENT_ENTITY_FLIGHT_FINISHED:
         out->i[0] = (intptr_t)arg;
+        break;
+    case EVENT_CAMERA_PAN_FINISHED:
+        out->i[0] = (uintptr_t)arg >> 1;
+        out->i[1] = (uintptr_t)arg & 1;
         break;
     case EVENT_SESSION_FAIL_LOAD:
     case EVENT_ENTERED_REGION:
@@ -8980,6 +9065,12 @@ script_opaque_t S_WrapEngineEventArg(int eventnum, const struct script_event_arg
 
     case EVENT_CLUSTER_CHANGED:
         return PyInt_FromLong((long)arg->i[0]);
+
+    case EVENT_CAMERA_PAN_FINISHED:
+        return Py_BuildValue("(lN)", (long)arg->i[0], PyBool_FromLong((long)arg->i[1]));
+
+    case EVENT_ENTITY_FLIGHT_FINISHED:
+        return PyBool_FromLong((long)arg->i[0]);
 
     case EVENT_PROJECTILE_HIT: {
         PyObject *ent = entity_or_none((uint32_t)arg->i[0]);
