@@ -389,6 +389,7 @@ static PyObject *PyPf_show_districts(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_district_rules(PyObject *self, PyObject *args);
 static PyObject *PyPf_district_rules(PyObject *self);
 static PyObject *PyPf_district_claim_at(PyObject *self, PyObject *args);
+static PyObject *PyPf_show_district_borders(PyObject *self, PyObject *args);
 static PyObject *PyPf_districts_shown(PyObject *self);
 static PyObject *PyPf_lens_grid(PyObject *self);
 static PyObject *PyPf_lens_cell_center(PyObject *self, PyObject *args);
@@ -1849,6 +1850,10 @@ static PyMethodDef pf_module_methods[] = {
     {"show_districts",
     (PyCFunction)PyPf_show_districts, METH_VARARGS,
     "Turns the district lens, which tints each district of the player's factions, on or off."},
+
+    {"show_district_borders",
+    (PyCFunction)PyPf_show_district_borders, METH_VARARGS,
+    "Turns the lines around the districts of the player's factions on or off. They are on when a map is loaded."},
 
     {"districts_shown",
     (PyCFunction)PyPf_districts_shown, METH_NOARGS,
@@ -8169,6 +8174,17 @@ static PyObject *PyPf_show_districts(PyObject *self, PyObject *args)
         return NULL;
     }
     G_District_SetShow(PyObject_IsTrue(on));
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_show_district_borders(PyObject *self, PyObject *args)
+{
+    PyObject *on;
+    if(!PyArg_ParseTuple(args, "O", &on)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a boolean.");
+        return NULL;
+    }
+    G_District_SetShowBorders(PyObject_IsTrue(on));
     Py_RETURN_NONE;
 }
 

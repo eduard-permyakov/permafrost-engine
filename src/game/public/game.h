@@ -457,6 +457,7 @@ int                   G_District_NearestCell(int faction, vec2_t pos, bool (*pre
                                              void *arg, vec2_t *out_pos);
 void                  G_District_Update(void);
 void                  G_District_SetShow(bool on);
+void                  G_District_SetShowBorders(bool on);
 bool                  G_District_GetShow(void);
 
 /* A shade of each of the map's cells the scripts set, drawn over the ground

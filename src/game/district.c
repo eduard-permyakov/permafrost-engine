@@ -187,6 +187,7 @@ static bool              s_dirty;
 static int               s_dirty_ticks;
 static size_t            s_nroads;
 static bool              s_show;
+static bool              s_show_borders = true;
 /* The district shown alone, or 0 */
 static int               s_focus;
 /* RGBA per cell, as the scripts set it; a cell with no alpha is not shaded */
@@ -1396,7 +1397,7 @@ static void on_render_3d(void *user, void *event)
     if(s_focus && !s_show) {
         draw_mesh(MESH_FOCUS);
     }
-    if(!s_show) {
+    if(s_show_borders && !s_show) {
         draw_mesh(MESH_BORDERS);
     }
 }
@@ -1461,6 +1462,7 @@ bool G_District_Init(const struct map *map)
     s_dirty_ticks = DEBOUNCE_TICKS;
     s_nroads = 0;
     s_show = false;
+    s_show_borders = true;
     s_focus = 0;
     s_preview_on = false;
     s_ndistricts = 0;
@@ -1725,6 +1727,11 @@ int G_District_NearestCell(int faction, vec2_t pos, bool (*pred)(int district, v
 void G_District_SetShow(bool on)
 {
     s_show = on;
+}
+
+void G_District_SetShowBorders(bool on)
+{
+    s_show_borders = on;
 }
 
 bool G_District_GetShow(void)
