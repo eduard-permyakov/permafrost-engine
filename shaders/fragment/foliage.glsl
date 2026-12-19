@@ -56,7 +56,6 @@ out vec4 o_frag_color;
 /* UNIFORMS                                                                  */
 /*****************************************************************************/
 
-#define SHADOW_MAP_BIAS  0.002
 #define SHADOW_MULTIPLIER 0.55
 
 uniform sampler2D texture0;
@@ -65,6 +64,11 @@ uniform vec3      light_pos;
 uniform vec3      light_color;
 uniform int       shadows_on;
 uniform sampler2D shadow_map;
+/* In the shadow map's depth */
+uniform float shadow_bias;
+/* The distances from the camera over which shadows fade out */
+uniform vec2 shadow_fade;
+uniform vec3 view_pos;
 
 #define X_COORDS_PER_TILE  8
 #define Z_COORDS_PER_TILE  8
@@ -81,6 +85,11 @@ uniform vec2           map_pos;
 /*****************************************************************************/
 /* PROGRAM                                                                   */
 /*****************************************************************************/
+
+float shadow_strength(vec3 ws_pos)
+{
+    return 1.0 - smoothstep(shadow_fade.x, shadow_fade.y, distance(view_pos, ws_pos));
+}
 
 float shadow_factor_poisson(vec4 light_space_pos)
 {
@@ -101,12 +110,12 @@ float shadow_factor_poisson(vec4 light_space_pos)
 
     float current_depth = proj_coords.z;
     float closest_depth = texture(shadow_map, proj_coords.xy).r;
-    float shadow = (current_depth - SHADOW_MAP_BIAS > closest_depth) ? 1.0 : 0.0;
+    float shadow = (current_depth - shadow_bias > closest_depth) ? 1.0 : 0.0;
     float visibility = 1.0;
 
     for(int i = 0; i < 4; i++) {
         float depth = texture(shadow_map, proj_coords.xy + poisson_disk[i] / 256.0).r;
-        if(current_depth - SHADOW_MAP_BIAS <= depth)
+        if(current_depth - shadow_bias <= depth)
             visibility -= 0.25;
     }
     return shadow * visibility;
@@ -276,7 +285,8 @@ void main()
         return;
     }
 
-    float shadow = shadow_factor_poisson(from_vertex.light_space_pos);
+    float shadow = shadow_factor_poisson(from_vertex.light_space_pos)
+                 * shadow_strength(from_vertex.world_pos);
     if(shadow > 0.0) {
         o_frag_color = vec4(final_color.rgb * (SHADOW_MULTIPLIER + (1.0 - shadow) * (1.0 - SHADOW_MULTIPLIER)), final_color.a);
     } else {

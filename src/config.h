@@ -50,6 +50,10 @@
 #define CONFIG_LOADING_SPRITE       "assets/loading_screens/sprite"
 
 #define CONFIG_SHADOW_MAP_RES       (2048)
+/* How far from the camera shadows are drawn under a perspective projection,
+ * fading out over the last of it. From a great height it is twice the height.
+ */
+#define CONFIG_SHADOW_DIST          (1000)
 /* Upper bound on the draw distance (depth) of the light's frustum. The actual
  * near/far planes are fitted per-frame to the visible area's depth range.
  */

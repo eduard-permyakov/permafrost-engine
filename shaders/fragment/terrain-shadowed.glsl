@@ -56,7 +56,6 @@
 #define TERRAIN_DIFFUSE     vec3(0.9, 0.9, 0.9)
 #define TERRAIN_SPECULAR    vec3(1.0, 0.96, 0.88)
 
-#define SHADOW_MAP_BIAS 0.002
 #define SHADOW_MULTIPLIER 0.55
 
 #define STATE_UNEXPLORED 0
@@ -115,6 +114,10 @@ uniform samplerBuffer splat_map;
 
 uniform int shadows_on;
 uniform sampler2D shadow_map;
+/* In the shadow map's depth */
+uniform float shadow_bias;
+/* The distances from the camera over which shadows fade out */
+uniform vec2 shadow_fade;
 
 uniform sampler2DArray tex_array0;
 uniform sampler2DArray tex_array1;
@@ -495,6 +498,11 @@ vec4 bilinear_interp_vec4
     );
 }
 
+float shadow_strength(vec3 ws_pos)
+{
+    return 1.0 - smoothstep(shadow_fade.x, shadow_fade.y, distance(view_pos, ws_pos));
+}
+
 float shadow_factor(vec4 light_space_pos)
 {
     vec3 proj_coords = (light_space_pos.xyz / light_space_pos.w) * 0.5 + 0.5;
@@ -507,7 +515,7 @@ float shadow_factor(vec4 light_space_pos)
 
     float closest_depth = texture(shadow_map, proj_coords.xy).r;
     float current_depth = proj_coords.z;
-    if(current_depth - SHADOW_MAP_BIAS > closest_depth) {
+    if(current_depth - shadow_bias > closest_depth) {
         return 1.0;
     }else {
         return 0.0;
@@ -532,7 +540,7 @@ float shadow_factor_pcf(vec4 light_space_pos)
     for(int y = -1; y <= 1; y++) {
 
         float pcf_depth = texture(shadow_map, proj_coords.xy + vec2(x, y) * texel_size).r; 
-        shadow += (current_depth - SHADOW_MAP_BIAS > pcf_depth ? 1.0 : 0.0);
+        shadow += (current_depth - shadow_bias > pcf_depth ? 1.0 : 0.0);
     }}
 
     shadow /= 9.0;
@@ -558,13 +566,13 @@ float shadow_factor_poisson(vec4 light_space_pos)
 
     float current_depth = proj_coords.z;
     float closest_depth = texture(shadow_map, proj_coords.xy).r;
-    float shadow = (current_depth - SHADOW_MAP_BIAS > closest_depth) ? 1.0 : 0.0;
+    float shadow = (current_depth - shadow_bias > closest_depth) ? 1.0 : 0.0;
     float visibility = 1.0;
 
     for(int i = 0; i < 4; i++) {
     
         float depth = texture(shadow_map, proj_coords.xy + poisson_disk[i]/256.0).r; 
-        if(current_depth - SHADOW_MAP_BIAS <= depth)
+        if(current_depth - shadow_bias <= depth)
             visibility -= 0.25;
     }
     return shadow * visibility;
@@ -814,7 +822,8 @@ vec4 shadowed_output(vec4 final_color, float tf)
     if(!bool(shadows_on))
         return final_color * tf;
 
-    float shadow = shadow_factor_poisson(from_vertex.light_space_pos);
+    float shadow = shadow_factor_poisson(from_vertex.light_space_pos)
+                 * shadow_strength(from_vertex.world_pos);
     if(shadow > 0.0) {
         final_color = vec4(final_color.xyz * (SHADOW_MULTIPLIER + (1.0 - shadow) * (1.0 - SHADOW_MULTIPLIER)), 1.0);
     }

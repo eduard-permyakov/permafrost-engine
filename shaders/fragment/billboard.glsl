@@ -35,7 +35,6 @@
 
 #version 330 core
 
-#define SHADOW_MAP_BIAS   0.002
 #define SHADOW_MULTIPLIER 0.55
 
 /* The mesh shaders' lighting, which the sprites reproduce */
@@ -97,6 +96,10 @@ uniform vec3      view_pos;
 uniform mat4      light_space_transform;
 uniform int       shadows_on;
 uniform sampler2D shadow_map;
+/* In the shadow map's depth */
+uniform float shadow_bias;
+/* The distances from the camera over which shadows fade out */
+uniform vec2 shadow_fade;
 
 /* The look the world is graded to, for billboards drawn over the graded world */
 uniform sampler3D post_grade_lut;
@@ -136,6 +139,11 @@ vec3 horizon_colour(vec3 dir)
 /* PROGRAM                                                                   */
 /*****************************************************************************/
 
+float shadow_strength(vec3 ws_pos)
+{
+    return 1.0 - smoothstep(shadow_fade.x, shadow_fade.y, distance(view_pos, ws_pos));
+}
+
 bool in_shadow(vec3 ws_pos)
 {
     vec4 light_space_pos = light_space_transform * vec4(ws_pos, 1.0);
@@ -144,7 +152,7 @@ bool in_shadow(vec3 ws_pos)
         return false;
     if(proj_coords.z > 0.95)
         return false;
-    return (proj_coords.z - SHADOW_MAP_BIAS > texture(shadow_map, proj_coords.xy).r);
+    return (proj_coords.z - shadow_bias > texture(shadow_map, proj_coords.xy).r);
 }
 
 float receive_offset()
@@ -248,7 +256,7 @@ void main()
                          + DIRECT_SCALE * light_color * (diff + spec * specular));
 
     if(shadows_on != 0 && in_shadow(surface + light_dir * receive_offset())) {
-        color *= SHADOW_MULTIPLIER;
+        color *= mix(1.0, SHADOW_MULTIPLIER, shadow_strength(surface));
     }
     /* Those drawn over a graded world come after the haze was drawn over it */
     float dist = distance(view_pos, surface);

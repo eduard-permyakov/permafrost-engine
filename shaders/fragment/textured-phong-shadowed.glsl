@@ -40,7 +40,6 @@
 #define SPECULAR_STRENGTH  0.5
 #define SPECULAR_SHININESS 2
 
-#define SHADOW_MAP_BIAS 0.002
 #define SHADOW_MULTIPLIER 0.55
 
 /* The 'shadows_on' mode used by the impostor bake */
@@ -79,6 +78,10 @@ uniform vec3 view_pos;
 
 uniform int shadows_on;
 uniform sampler2D shadow_map;
+/* In the shadow map's depth */
+uniform float shadow_bias;
+/* The distances from the camera over which shadows fade out */
+uniform vec2 shadow_fade;
 
 /* The mesh's textures are resident in the shared batch storage and may be
  * spread across several arrays; each material carries the (array, slot) at
@@ -113,6 +116,11 @@ vec4 sample_material(int mat_idx, vec2 uv)
     }
 }
 
+float shadow_strength(vec3 ws_pos)
+{
+    return 1.0 - smoothstep(shadow_fade.x, shadow_fade.y, distance(view_pos, ws_pos));
+}
+
 float shadow_factor(vec4 light_space_pos)
 {
     vec3 proj_coords = (light_space_pos.xyz / light_space_pos.w) * 0.5 + 0.5;
@@ -125,7 +133,7 @@ float shadow_factor(vec4 light_space_pos)
 
     float closest_depth = texture(shadow_map, proj_coords.xy).r;
     float current_depth = proj_coords.z;
-    if(current_depth - SHADOW_MAP_BIAS > closest_depth) {
+    if(current_depth - shadow_bias > closest_depth) {
         return 1.0;
     }else {
         return 0.0;
@@ -198,10 +206,7 @@ void main()
 
     /* Shadow calculations */
     float shadow = shadow_factor(from_vertex.light_space_pos);
-    if(shadow > 0.0) {
-        o_frag_color = vec4(final_color.xyz * SHADOW_MULTIPLIER, 1.0);
-    }else{
-        o_frag_color = final_color;
-    }
+    shadow *= shadow_strength(from_vertex.world_pos);
+    o_frag_color = vec4(final_color.xyz * mix(1.0, SHADOW_MULTIPLIER, shadow), 1.0);
 }
 

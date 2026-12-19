@@ -83,6 +83,17 @@
  */
 #define SHADOW_DEPTH_BUFFER   (150.0f)
 
+/* Towards the light from what the camera sees, what casts shadows into it */
+#define SHADOW_CASTER_DEPTH   (300.0f)
+/* The share of the map's depth that the shaders look shadows up in */
+#define SHADOW_USED_DEPTH     (0.95f)
+/* How far behind what the light sees a surface must lie to be in shadow. The
+ * same wherever the camera looks, or shadows would slide as it turns.
+ */
+#define SHADOW_BIAS           (1.5f)
+/* Where shadows begin to fade, as a share of the distance they are drawn to */
+#define SHADOW_FADE_START     (0.8f)
+
 struct shadow_gl_state{
     GLint viewport[4];
     GLint fb;
@@ -106,8 +117,8 @@ static struct shadow_gl_state s_saved;
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
 
-/* The light's view-space basis and the orthographic half-extents fitted to the
- * current camera's visible area. The depth-pass projection and the shadow-caster
+/* The light's view-space basis and the orthographic half-extents fitted to what
+ * the current camera sees. The depth-pass projection and the shadow-caster
  * cull frustum are both derived from this, so they always agree. */
 struct light_frustum_fit{
     vec3_t   origin;
@@ -120,37 +131,117 @@ struct light_frustum_fit{
     float    far_d;
 };
 
-/* The four points where the camera's view frustum meets the ground plane - the
- * area the player currently sees, which the shadow frustum must cover. */
-static void cam_ground_footprint(const struct camera *cam, vec3_t out[4])
+/* The four points where the corners of the camera's view meet the ground plane,
+ * which the shadow frustum must cover. Returns the distance from the camera to
+ * the farthest, or INFINITY if one is of the sky.
+ */
+static float cam_ground_footprint(const struct camera *cam, const struct frustum *frust, vec3_t out[4])
 {
-    struct frustum frust;
-    Camera_MakeFrustum(cam, &frust);
-
     const struct plane ground = (struct plane){
         .point  = (vec3_t){0.0f, 0.0f, 0.0f},
         .normal = (vec3_t){0.0f, 1.0f, 0.0f},
     };
 
-    vec3_t near_c[4] = {frust.ntl, frust.ntr, frust.nbl, frust.nbr};
-    vec3_t far_c[4]  = {frust.ftl, frust.ftr, frust.fbl, frust.fbr};
+    const vec3_t cam_pos = Camera_GetPos(cam);
+    const vec3_t near_c[4] = {frust->ntl, frust->ntr, frust->nbl, frust->nbr};
+    const vec3_t far_c[4]  = {frust->ftl, frust->ftr, frust->fbl, frust->fbr};
+    float ret = 0.0f;
 
     for(int i = 0; i < 4; i++) {
-        vec3_t dir;
-        PFM_Vec3_Sub(&far_c[i], &near_c[i], &dir);
+        vec3_t from = near_c[i], to = far_c[i], dir;
+        PFM_Vec3_Sub(&to, &from, &dir);
         PFM_Vec3_Normal(&dir, &dir);
 
         float t;
-        if(!C_RayIntersectsPlane(near_c[i], dir, ground, &t))
+        if(!C_RayIntersectsPlane(from, dir, ground, &t)) {
             t = CONFIG_SHADOW_DRAWDIST;
+            ret = INFINITY;
+        }
 
         vec3_t delta;
         PFM_Vec3_Scale(&dir, t, &delta);
-        PFM_Vec3_Add(&near_c[i], &delta, &out[i]);
+        PFM_Vec3_Add(&from, &delta, &out[i]);
+
+        PFM_Vec3_Sub(&out[i], (vec3_t*)&cam_pos, &delta);
+        ret = fmax(ret, PFM_Vec3_Len(&delta));
     }
+    return ret;
 }
 
-static struct light_frustum_fit make_light_fit(vec3_t light_pos, const struct camera *cam)
+/* How far from the camera shadows are drawn */
+static float shadow_dist(const struct camera *cam)
+{
+    return fmax(CONFIG_SHADOW_DIST, 2.0f * Camera_GetPos(cam).y);
+}
+
+/* The smallest sphere around all that a perspective camera sees up to the
+ * distance that shadows are drawn to. It is as large whichever way the camera
+ * looks.
+ */
+static float cam_view_sphere(const struct camera *cam, const struct frustum *frust, vec3_t *out_centre)
+{
+    vec3_t cam_pos = Camera_GetPos(cam);
+    vec3_t cam_dir = Camera_GetDir(cam);
+    vec3_t from = frust->ntl, to = frust->ftl, corner;
+    PFM_Vec3_Sub(&to, &from, &corner);
+    PFM_Vec3_Normal(&corner, &corner);
+
+    const float dist = shadow_dist(cam);
+    const float cosine = PFM_Vec3_Dot(&corner, &cam_dir);
+    float ahead, radius;
+
+    if(cosine * cosine > 0.5f) {
+        /* Through the camera and the far corners */
+        ahead = radius = dist / (2.0f * cosine);
+    }else{
+        ahead = dist * cosine;
+        radius = dist * sqrt(1.0f - cosine * cosine);
+    }
+
+    PFM_Vec3_Scale(&cam_dir, ahead, &cam_dir);
+    PFM_Vec3_Add(&cam_pos, &cam_dir, out_centre);
+    return radius;
+}
+
+static void light_view(const vec3_t *origin, const vec3_t *dir, const vec3_t *up, mat4x4_t *out)
+{
+    vec3_t from = *origin, along = *dir, upward = *up, target;
+    PFM_Vec3_Add(&from, &along, &target);
+    PFM_Mat4x4_MakeLookAt(&from, &target, &upward, out);
+}
+
+/* Hold the map's texels to the same spots of the world as the camera moves, or
+ * shadow edges shimmer. The extents are stepped so that the size of a texel
+ * does not drift with them, and the light then moves sideways by under a texel
+ * to put the world's origin on a texel corner.
+ */
+static void fit_hold_texels(struct light_frustum_fit *fit)
+{
+    fit->half_x = ceil(fit->half_x / SHADOW_EXTENT_STEP) * SHADOW_EXTENT_STEP;
+    fit->half_y = ceil(fit->half_y / SHADOW_EXTENT_STEP) * SHADOW_EXTENT_STEP;
+
+    vec3_t side, upward, delta;
+    PFM_Vec3_Cross(&fit->dir, &fit->up, &side);
+    PFM_Vec3_Normal(&side, &side);
+    PFM_Vec3_Cross(&side, &fit->dir, &upward);
+
+    float texel_x = 2.0f * fit->half_x / CONFIG_SHADOW_MAP_RES;
+    float texel_y = 2.0f * fit->half_y / CONFIG_SHADOW_MAP_RES;
+    float along_x = PFM_Vec3_Dot(&fit->origin, &side);
+    float along_y = PFM_Vec3_Dot(&fit->origin, &upward);
+
+    PFM_Vec3_Scale(&side, roundf(along_x / texel_x) * texel_x - along_x, &delta);
+    PFM_Vec3_Add(&fit->origin, &delta, &fit->origin);
+    PFM_Vec3_Scale(&upward, roundf(along_y / texel_y) * texel_y - along_y, &delta);
+    PFM_Vec3_Add(&fit->origin, &delta, &fit->origin);
+
+    light_view(&fit->origin, &fit->dir, &fit->up, &fit->view);
+}
+
+/* Fitted to the ground in view, as a camera that looks down on it sees little
+ * of it and gets the sharpest shadows so.
+ */
+static void fit_to_ground(const struct camera *cam, const vec3_t footprint[4], struct light_frustum_fit *fit)
 {
     vec3_t cam_pos = Camera_GetPos(cam);
     vec3_t cam_dir = Camera_GetDir(cam);
@@ -158,89 +249,81 @@ static struct light_frustum_fit make_light_fit(vec3_t light_pos, const struct ca
     float t = cam_pos.y / cam_dir.y;
     vec3_t cam_ray_ground_isec = (vec3_t){cam_pos.x - t * cam_dir.x, 0.0f, cam_pos.z - t * cam_dir.z};
 
-    vec3_t light_dir = light_pos;
-    PFM_Vec3_Normal(&light_dir, &light_dir);
-    PFM_Vec3_Scale(&light_dir, -1.0f, &light_dir);
-
-    vec3_t right = (vec3_t){-1.0f, 0.0f, 0.0f}, up;
-    PFM_Vec3_Cross(&light_dir, &right, &up);
-    PFM_Vec3_Normal(&up, &up);
-
-    t = fabs((cam_pos.y + LIGHT_EXTRA_HEIGHT) / light_dir.y);
-    vec3_t light_origin, delta;
-    PFM_Vec3_Scale(&light_dir, -t, &delta);
-    PFM_Vec3_Add(&cam_ray_ground_isec, &delta, &light_origin);
-
     /* Since, for shadow mapping, we treat our light source as a directional light,
      * we only care about direction of the light rays, not the absolute position of
      * the light source. Thus, we render the shadow map from a fixed height, looking
      * at the position where the camera ray intersects the ground plane.
      */
-    vec3_t target;
-    PFM_Vec3_Add(&light_origin, &light_dir, &target);
-    mat4x4_t view;
-    PFM_Mat4x4_MakeLookAt(&light_origin, &target, &up, &view);
+    t = fabs((cam_pos.y + LIGHT_EXTRA_HEIGHT) / fit->dir.y);
+    vec3_t delta;
+    PFM_Vec3_Scale(&fit->dir, -t, &delta);
+    PFM_Vec3_Add(&cam_ray_ground_isec, &delta, &fit->origin);
+    light_view(&fit->origin, &fit->dir, &fit->up, &fit->view);
 
-    /* Fit the orthographic extents to the visible ground area (transformed into
-     * light space), plus a buffer, capped to a sane maximum. */
-    vec3_t footprint[4];
-    cam_ground_footprint(cam, footprint);
-
-    float half_x = 0.0f, half_y = 0.0f;
     float min_d = 1e30f, max_d = 0.0f;
+    fit->half_x = fit->half_y = 0.0f;
     for(int i = 0; i < 4; i++) {
         vec4_t world = (vec4_t){footprint[i].x, footprint[i].y, footprint[i].z, 1.0f};
         vec4_t ls;
-        PFM_Mat4x4_Mult4x1(&view, &world, &ls);
-        half_x = fmax(half_x, fabs(ls.x));
-        half_y = fmax(half_y, fabs(ls.y));
+        PFM_Mat4x4_Mult4x1(&fit->view, &world, &ls);
+        fit->half_x = fmax(fit->half_x, fabs(ls.x));
+        fit->half_y = fmax(fit->half_y, fabs(ls.y));
         /* The light looks down -Z in view space, so distance along the light
          * direction is -ls.z. */
         min_d = fmin(min_d, -ls.z);
         max_d = fmax(max_d, -ls.z);
     }
-    half_x = fmin(half_x + SHADOW_XY_BUFFER, CONFIG_SHADOW_MAX_EXTENT);
-    half_y = fmin(half_y + SHADOW_XY_BUFFER, CONFIG_SHADOW_MAX_EXTENT);
+    fit->half_x = fmin(fit->half_x + SHADOW_XY_BUFFER, CONFIG_SHADOW_MAX_EXTENT);
+    fit->half_y = fmin(fit->half_y + SHADOW_XY_BUFFER, CONFIG_SHADOW_MAX_EXTENT);
+    fit->near_d = fmax(1.0f, min_d - SHADOW_DEPTH_BUFFER);
+    fit->far_d  = fmin(max_d + SHADOW_DEPTH_BUFFER, CONFIG_SHADOW_DRAWDIST);
+}
 
-    /* Hold the map's texels to the same spots of the world as the camera pans, 
-     * or shadow edges shimmer. The extents are stepped so that the size of a 
-     * texel does not drift with them, and the light then moves sideways by 
-     * under a texel to put the world's origin on a texel corner.
-     */
-    half_x = ceil(half_x / SHADOW_EXTENT_STEP) * SHADOW_EXTENT_STEP;
-    half_y = ceil(half_y / SHADOW_EXTENT_STEP) * SHADOW_EXTENT_STEP;
+static void fit_to_sphere(vec3_t centre, float radius, struct light_frustum_fit *fit)
+{
+    vec3_t delta;
+    PFM_Vec3_Scale(&fit->dir, -(radius + SHADOW_CASTER_DEPTH), &delta);
+    PFM_Vec3_Add(&centre, &delta, &fit->origin);
 
-    vec3_t side, upward;
-    PFM_Vec3_Cross(&light_dir, &up, &side);
-    PFM_Vec3_Normal(&side, &side);
-    PFM_Vec3_Cross(&side, &light_dir, &upward);
+    fit->half_x = fit->half_y = radius;
+    fit->near_d = 1.0f;
+    fit->far_d = (2.0f * radius + SHADOW_CASTER_DEPTH) / SHADOW_USED_DEPTH;
+}
 
-    float texel_x = 2.0f * half_x / CONFIG_SHADOW_MAP_RES;
-    float texel_y = 2.0f * half_y / CONFIG_SHADOW_MAP_RES;
-    float along_x = PFM_Vec3_Dot(&light_origin, &side);
-    float along_y = PFM_Vec3_Dot(&light_origin, &upward);
+static struct light_frustum_fit make_light_fit(vec3_t light_pos, const struct camera *cam)
+{
+    struct light_frustum_fit ret = {0};
+    PFM_Vec3_Normal(&light_pos, &ret.dir);
+    PFM_Vec3_Scale(&ret.dir, -1.0f, &ret.dir);
 
-    PFM_Vec3_Scale(&side, roundf(along_x / texel_x) * texel_x - along_x, &delta);
-    PFM_Vec3_Add(&light_origin, &delta, &light_origin);
-    PFM_Vec3_Scale(&upward, roundf(along_y / texel_y) * texel_y - along_y, &delta);
-    PFM_Vec3_Add(&light_origin, &delta, &light_origin);
+    vec3_t right = (vec3_t){-1.0f, 0.0f, 0.0f};
+    PFM_Vec3_Cross(&ret.dir, &right, &ret.up);
+    PFM_Vec3_Normal(&ret.up, &ret.up);
 
-    PFM_Vec3_Add(&light_origin, &light_dir, &target);
-    PFM_Mat4x4_MakeLookAt(&light_origin, &target, &up, &view);
+    struct frustum frust;
+    Camera_MakeFrustum(cam, &frust);
 
-    float near_d = fmax(1.0f, min_d - SHADOW_DEPTH_BUFFER);
-    float far_d  = fmin(max_d + SHADOW_DEPTH_BUFFER, CONFIG_SHADOW_DRAWDIST);
+    vec3_t footprint[4];
+    const float farthest = cam_ground_footprint(cam, &frust, footprint);
 
-    return (struct light_frustum_fit){
-        .origin = light_origin,
-        .up     = up,
-        .dir    = light_dir,
-        .view   = view,
-        .half_x = half_x,
-        .half_y = half_y,
-        .near_d = near_d,
-        .far_d  = far_d,
-    };
+    if(Camera_GetProjection(cam) == CAM_PROJ_ORTHOGRAPHIC) {
+        fit_to_ground(cam, footprint, &ret);
+    }else{
+        vec3_t centre;
+        const float radius = cam_view_sphere(cam, &frust, &centre);
+        const bool looks_down = (farthest <= shadow_dist(cam));
+        if(looks_down) {
+            fit_to_ground(cam, footprint, &ret);
+        }
+        /* Towards the horizon the ground in view has no end, and what it is
+         * fitted to runs off with the smallest turn of the camera
+         */
+        if(!looks_down || fmax(ret.half_x, ret.half_y) > radius) {
+            fit_to_sphere(centre, radius, &ret);
+        }
+    }
+    fit_hold_texels(&ret);
+    return ret;
 }
 
 static void make_depth_target(GLuint *out_fbo, GLuint *out_tex)
@@ -309,6 +392,18 @@ void R_GL_DepthPassBegin(const vec3_t *light_pos, const struct camera *cam)
     mat4x4_t light_space_trans;
     PFM_Mat4x4_Mult4x4(&light_proj, &fit.view, &light_space_trans);
     R_GL_SetLightSpaceTrans(&light_space_trans);
+
+    R_GL_StateSet(GL_U_SHADOW_BIAS, (struct uval){
+        .type = UTYPE_FLOAT,
+        .val.as_float = SHADOW_BIAS / (fit.far_d - fit.near_d)
+    });
+    /* An orthographic camera's distance from the ground says nothing of how
+     * large it shows */
+    const float fade_end = (Camera_GetProjection(cam) == CAM_PROJ_ORTHOGRAPHIC) ? 1e8f : shadow_dist(cam);
+    R_GL_StateSet(GL_U_SHADOW_FADE, (struct uval){
+        .type = UTYPE_VEC2,
+        .val.as_vec2 = (vec2_t){fade_end * SHADOW_FADE_START, fade_end}
+    });
 
     glViewport(0, 0, CONFIG_SHADOW_MAP_RES, CONFIG_SHADOW_MAP_RES);
     glBindFramebuffer(GL_FRAMEBUFFER, s_depth_map_FBO);
