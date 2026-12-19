@@ -93,6 +93,9 @@
  */
 enum engine_state{
     ENGINE_STATE_RUNNING,
+    /* Running a session from a replay: the frames are the recorded ones, and the
+     * player's input reaches the viewer's controls alone. */
+    ENGINE_STATE_VIEWING,
     ENGINE_STATE_WAITING,
     /* A transient state for making sure there is no more work to be done 
      * by the rendering thread. */
@@ -176,6 +179,16 @@ static int frame_ticks(void)
     return ret;
 }
 
+/* A viewed replay's own quit ends the viewing, not the engine */
+static void session_quit(void)
+{
+    if(Input_Viewing()) {
+        Input_ViewEnd("The recording quit here.");
+    }else{
+        s_quit = true;
+    }
+}
+
 static void process_sdl_events(void)
 {
     PERF_ENTER();
@@ -195,10 +208,7 @@ static void process_sdl_events(void)
 
         case SDL_KEYDOWN:
             if(event.key.keysym.sym == SDLK_q && (event.key.keysym.mod & KMOD_LALT)) {
-                if(Input_Viewing())
-                    Input_ViewEnd("The recording quit here.");
-                else
-                    s_quit = true; 
+                session_quit();
             }
             break;
 
@@ -237,12 +247,7 @@ static void clear_sdl_events(void)
 
 static void on_user_quit(void *user, void *event)
 {
-    /* A viewed replay's own quit ends the viewing, not the engine */
-    if(Input_Viewing()) {
-        Input_ViewEnd("The recording quit here.");
-        return;
-    }
-    s_quit = true;
+    session_quit();
 }
 
 static bool rstate_init(struct render_sync_state *rstate)
@@ -473,6 +478,53 @@ static void frame_prof_report(bool enabled)
         (unsigned long)s_rstate.t_cmds_us, (unsigned long)s_rstate.t_present_us,
         (unsigned long)s_rstate.t_swap_us, (unsigned long)s_rstate.t_gpu_us,
         ncands, nvis, ninterp, interp_us, (unsigned long)rt_us);
+}
+
+/* One frame of the session, its input taken and its picture handed to the render thread */
+static void frame_run(bool prof)
+{
+    process_sdl_events();
+    E_ServiceQueue(frame_ticks());
+    /* The script thread's turn at the frame's events and at its view
+     * tasks, against the world as the events left it
+     */
+    if(Sched_ViewBacklog() || UI_ScriptFrameAsked() || E_ScriptEventsWaiting()) {
+        G_ScriptView_Publish();
+    }else{
+        G_ScriptView_Skip();
+    }
+    E_PostScriptEvents();
+    frame_stamp(FT_EVENTS_DONE);
+    S_Thread_ServeParked();
+
+    G_Update();
+    frame_stamp(FT_UPDATE_DONE);
+    S_Thread_ServeParked();
+    G_Render();
+    frame_stamp(FT_RENDER_DONE);
+    S_Thread_ServeParked();
+    Sched_Tick();
+    frame_stamp(FT_SCHED_DONE);
+
+    render_thread_wait_done();
+    frame_stamp(FT_RENDER_WAIT_DONE);
+    Sched_QuiesceWorkers();
+    G_SwapBuffers();
+    frame_stamp(FT_SWAP_DONE);
+    Input_FrameEnd();
+
+    frame_prof_report(prof);
+}
+
+/* The world is drawn again as it stands, and nothing of it runs */
+static void frame_redraw(void)
+{
+    E_SetEngineOnly(true);
+    G_RenderStill();
+    E_SetEngineOnly(false);
+    render_thread_wait_done();
+    Sched_QuiesceWorkers();
+    G_SwapBuffers();
 }
 
 static bool engine_init(void)
@@ -910,7 +962,9 @@ void Engine_ClearPendingEvents(void)
 
 bool Engine_InRunningState(void)
 {
-    return (s_state == ENGINE_STATE_RUNNING);
+    /* Read once, as other threads ask while the main thread changes it */
+    const enum engine_state state = s_state;
+    return (state == ENGINE_STATE_RUNNING || state == ENGINE_STATE_VIEWING);
 }
 
 bool Engine_ShuttingDown(void)
@@ -988,7 +1042,7 @@ int main(int argc, char **argv)
             G_SetSimState(G_RUNNING);
         }
 
-        if(s_state != ENGINE_STATE_RUNNING) {
+        if(!Engine_InRunningState()) {
             UI_LoadingScreen_Tick();
         }
 
@@ -1018,59 +1072,31 @@ int main(int argc, char **argv)
         switch(s_state) {
         case ENGINE_STATE_RUNNING:
 
-        {
             frame_stamp(FT_EVENTS);
             Input_FrameBegin();
-            if(Input_ViewQuit())
-                s_quit = true;
-            /* A viewed replay that stands still: the world is drawn again as
-             * it is, and nothing of it runs
-             */
-            if(Input_ViewStill()) {
-                still = true;
-                E_SetEngineOnly(true);
-                G_RenderStill();
-                E_SetEngineOnly(false);
-                render_status = render_thread_wait_done();
-                Sched_QuiesceWorkers();
-                G_SwapBuffers();
-                break;
-            }
-            /* A viewed replay behind its pace draws the frame and does not wait to show it */
-            s_prev_drawn = !Input_ViewSkipsRender();
-            process_sdl_events();
-            E_ServiceQueue(frame_ticks());
-            /* The script thread's turn at the frame's events and at its view
-             * tasks, against the world as the events left it
-             */
-            if(Sched_ViewBacklog() || UI_ScriptFrameAsked() || E_ScriptEventsWaiting()) {
-                G_ScriptView_Publish();
-            }else{
-                G_ScriptView_Skip();
-            }
-            E_PostScriptEvents();
-            frame_stamp(FT_EVENTS_DONE);
-            S_Thread_ServeParked();
-
-            G_Update();
-            frame_stamp(FT_UPDATE_DONE);
-            S_Thread_ServeParked();
-            G_Render();
-            frame_stamp(FT_RENDER_DONE);
-            S_Thread_ServeParked();
-            Sched_Tick();
-            frame_stamp(FT_SCHED_DONE);
-
-            render_status = render_thread_wait_done();
-            frame_stamp(FT_RENDER_WAIT_DONE);
-            Sched_QuiesceWorkers();
-            G_SwapBuffers();
-            frame_stamp(FT_SWAP_DONE);
-            Input_FrameEnd();
-
-            frame_prof_report(frame_prof);
+            frame_run(frame_prof);
             break;
-        }
+
+        case ENGINE_STATE_VIEWING:
+
+            frame_stamp(FT_EVENTS);
+            Input_FrameBegin();
+            if(Input_ViewQuit()) {
+                s_quit = true;
+            }
+            still = Input_ViewStill();
+            if(still) {
+                frame_redraw();
+            }else{
+                /* Behind its pace, it runs the frame and does not wait to show it */
+                s_prev_drawn = !Input_ViewSkipsRender();
+                frame_run(frame_prof);
+            }
+            /* The session may go on with live input where the replay ended */
+            if(!Input_Viewing()) {
+                s_state = ENGINE_STATE_RUNNING;
+            }
+            break;
 
         case ENGINE_STATE_WAITING:
 
@@ -1104,7 +1130,7 @@ int main(int argc, char **argv)
                 Input_SegmentBegin();
                 Input_ReplayFrameIdx(&g_frame_idx);
                 s_resume_tick = g_frame_idx;
-                s_state = ENGINE_STATE_RUNNING;
+                s_state = Input_Viewing() ? ENGINE_STATE_VIEWING : ENGINE_STATE_RUNNING;
                 SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
             }
             break;
