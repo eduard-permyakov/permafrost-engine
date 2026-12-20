@@ -664,6 +664,17 @@ static int draw_reserve(struct ss_state *ss, const char *rname)
     return MAX(working - (stock - curr), 0);
 }
 
+/* The stock of the good itself that the site is let keep: of goods eaten in
+ * one another's stead, enough of each to work from it alone */
+static int draw_hold(struct ss_state *ss, const char *rname)
+{
+    int stock;
+    int working = draw_working_of(ss, rname, &stock);
+    int cap = 0;
+    ss_state_get_key(ss, SS_COL_CAPACITY, rname, &cap);
+    return MIN(working, cap);
+}
+
 static int compare_keys(const void *a, const void *b)
 {
     char *stra = *(char**)a;
@@ -2893,8 +2904,9 @@ static int surplus_beyond(uint32_t uid, const char *rname, bool laid_up_held)
     int curr = 0, desired = 0;
     ss_state_get_key(ss, SS_COL_CURR, rname, &curr);
     ss_state_get_key(ss, SS_COL_DESIRED, rname, &desired);
-    /* What the site works from stays, like what it was told to keep */
-    int working = draw_reserve(ss, rname);
+    /* What the site works from stays, like what it was told to keep. One in need
+     * may have what another holds of a good beyond what all its goods make up */
+    int working = laid_up_held ? draw_hold(ss, rname) : draw_reserve(ss, rname);
 
     int held = held_of(ss, rname) + (laid_up_held ? laid_up_of(ss, rname) : 0);
     switch(chip_of(ss, rname)) {
@@ -2920,9 +2932,9 @@ bool G_StorageSite_RunningDry(uint32_t uid, const char *rname)
         return false;
     if(draw_rate(ss, rname) <= 0.0f)
         return false;
-    int curr = 0;
-    ss_state_get_key(ss, SS_COL_CURR, rname, &curr);
-    return curr < low_mark(ss, rname);
+    int stock;
+    draw_working_of(ss, rname, &stock);
+    return stock < low_mark(ss, rname);
 }
 
 int G_StorageSite_Surplus(uint32_t uid, const char *rname)

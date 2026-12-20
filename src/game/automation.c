@@ -301,6 +301,13 @@ struct job_request{
     int         tier;
     /* Minutes of stock left, less the wait: the least first within a tier */
     float       key;
+    /* What the site has to work from, with what is on its way */
+    int         held;
+    /* What gathering is to make good: goods eaten in one another's stead are
+     * each asked for, but want gatherers as one */
+    int         gather;
+    /* Asked for beside enough of the goods eaten in its stead */
+    bool        fed;
 };
 
 /* Where a request stands on the carriers' ladder: a store set to Upkeep short
@@ -1887,6 +1894,105 @@ static bool hub_stock_awaited(uint32_t site, const char *rname)
     return hub_stock_wait(site, rname) == SITE_WAIT_BUILDERS;
 }
 
+/* The request's record, kept as one still asked for, its wait begun anew if it had been met */
+static struct pending *pending_touch(uint32_t site, const char *rname)
+{
+    struct pending *pend = pending_get(site, rname, true);
+    if(!pend)
+        return NULL;
+    pend->touched = true;
+    if(pend->met_tick) {
+        pend->met_tick = 0;
+        pend->since_tick = s_tick;
+        pend->reason = REQUEST_OK;
+    }
+    return pend;
+}
+
+/* What keeps people alive comes before all else, a Low request lets the
+ * others go first, but not for ever */
+static int request_tier_for(uint32_t site, const char *rname, int priority, int tier, float waited_s,
+                            const struct pending *pend, int upkeep_short)
+{
+    if(priority == SS_PRIORITY_UPKEEP && tier < TIER_TOPPING) {
+        tier = TIER_UPKEEP;
+        if(pend->reason == REQUEST_OK && upkeep_short > 0) {
+            note_upkeep_short(G_GetFactionID(site), rname, upkeep_short);
+        }
+    }else if(priority >= SS_PRIORITY_URGENT) {
+        tier = MAX(tier - 1, TIER_STARVING);
+    }else if(priority == SS_PRIORITY_LOW && waited_s < LOW_PATIENCE_S) {
+        tier++;
+    }
+    if(tier < TIER_TOPPING) {
+        tier = MAX(tier - (int)(waited_s / REQUEST_PATIENCE_S), TIER_UPKEEP);
+    }
+    return tier;
+}
+
+/* Asks for every one of the goods the site eats in one another's stead that
+ * the realm can spare any of, each up to what would keep the site at work by
+ * itself: no store of one is left standing while the site waits on another.
+ * False where none can be spared.
+ */
+static bool collect_group(vec_request_t *out, const vec_entity_t *sites, khash_t(en_route) *memo, uint32_t site,
+                          size_t nmembers, const char **members, const char *gathered)
+{
+    int faction = G_GetFactionID(site);
+    int priority = G_StorageSite_GetPriority(site);
+    int have[MAX_RESOURCES];
+    int stock = 0, held = 0;
+    for(size_t m = 0; m < nmembers; m++) {
+        int curr = G_StorageSite_GetCurr(site, members[m]);
+        have[m] = curr + pool_en_route_in(memo, site, members[m]);
+        stock += curr;
+        held += have[m];
+    }
+    int working = G_StorageSite_WorkingStock(site, gathered);
+    bool fed = (held >= working);
+    bool ret = false;
+
+    for(size_t m = 0; m < nmembers; m++) {
+        const char *rname = members[m];
+        if(G_StorageSite_GetChip(site, rname) == SS_CHIP_OFF || faction_spare(sites, faction, rname) <= 0)
+            continue;
+        ret = true;
+
+        int cap = G_StorageSite_GetCapacity(site, rname);
+        int want = MAX(G_StorageSite_Request(site, rname), MIN(working, cap));
+        int shortfall = want - have[m];
+        int tier = (stock < G_StorageSite_LowMark(site, rname)) ? TIER_STARVING : TIER_BUFFERING;
+        if(shortfall <= 0) {
+            shortfall = cap - have[m];
+            tier = TIER_TOPPING;
+            if(shortfall < MIN_LOAD)
+                continue;
+        }else if(!worth_asking(site, rname, want, shortfall)) {
+            continue;
+        }
+        struct pending *pend = pending_touch(site, rname);
+        if(!pend)
+            continue;
+        float waited_s = (s_tick - pend->since_tick) * TICK_MS / 1000.0f;
+        int gather = !strcmp(rname, gathered) ? (fed ? shortfall : MIN(shortfall, working - held)) : 0;
+        if(!fed || tier == TIER_TOPPING) {
+            tier = request_tier_for(site, rname, priority, tier, waited_s, pend, gather);
+        }
+        pend->tier = tier;
+        vec_request_push(out, (struct job_request){
+            .site = site,
+            .rname = rname,
+            .shortfall = shortfall,
+            .tier = tier,
+            .key = G_StorageSite_MinutesOfStock(site, rname) - waited_s / 60.0f,
+            .held = held,
+            .gather = gather,
+            .fed = fed
+        });
+    }
+    return ret;
+}
+
 static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
 {
     for(khint_t k = kh_begin(s_pending); k != kh_end(s_pending); k++) {
@@ -1932,6 +2038,9 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
                     on_way += pool_en_route_in(memo, site, members[m]);
                 }
                 rname = asked_member_once(asked, &nasked, ARR_SIZE(asked), G_GetFactionID(site), nmembers, members, sites);
+                if(!G_StorageSite_GetUseAlt(site)
+                && collect_group(out, sites, memo, site, nmembers, members, rname))
+                    continue;
             }
 
             int want = G_StorageSite_Request(site, rname);
@@ -1966,33 +2075,12 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
             }else{
                 continue;
             }
-            struct pending *pend = pending_get(site, rname, true);
+            struct pending *pend = pending_touch(site, rname);
             if(!pend)
                 continue;
-            pend->touched = true;
-            if(pend->met_tick) {
-                pend->met_tick = 0;
-                pend->since_tick = s_tick;
-                pend->reason = REQUEST_OK;
-            }
             float waited_s = (s_tick - pend->since_tick) * TICK_MS / 1000.0f;
 
-            /* What keeps people alive comes before all else, a Low request
-             * lets the others go first, but not for ever
-             */
-            if(priority == SS_PRIORITY_UPKEEP && tier < TIER_TOPPING) {
-                tier = TIER_UPKEEP;
-                if(pend->reason == REQUEST_OK) {
-                    note_upkeep_short(G_GetFactionID(site), rname, shortfall);
-                }
-            }else if(priority >= SS_PRIORITY_URGENT) {
-                tier = MAX(tier - 1, TIER_STARVING);
-            }else if(priority == SS_PRIORITY_LOW && waited_s < LOW_PATIENCE_S) {
-                tier++;
-            }
-            if(tier < TIER_TOPPING) {
-                tier = MAX(tier - (int)(waited_s / REQUEST_PATIENCE_S), TIER_UPKEEP);
-            }
+            tier = request_tier_for(site, rname, priority, tier, waited_s, pend, shortfall);
             pend->tier = tier;
 
             vec_request_push(out, (struct job_request){
@@ -2000,7 +2088,9 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
                 .rname = rname,
                 .shortfall = shortfall,
                 .tier = tier,
-                .key = key - waited_s / 60.0f
+                .key = key - waited_s / 60.0f,
+                .held = have,
+                .gather = shortfall
             });
         }
     }
@@ -2845,7 +2935,7 @@ static void plan_carts(struct cart_fleet *fleet, const struct job_request *req, 
         }
     }
 
-    int held = MAX(0, G_StorageSite_Request(req->site, req->rname) - req->shortfall) + (req->shortfall - MAX(left, 0));
+    int held = req->held + (req->shortfall - MAX(left, 0));
     /* Each cart's load of the good, -1 until read, and whether it was found to
      * serve the source from where it stands, until it is laid a load */
     int max_carry[MAX_FLEET_CARTS];
@@ -3847,6 +3937,12 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
     }
     if(!judge || req->tier >= TIER_TOPPING)
         return;
+    if(req->fed) {
+        if(req_pend) {
+            req_pend->reason = REQUEST_OK;
+        }
+        return;
+    }
 
     /* Waiting for a load worth the trip, or for one on its way, is not being blocked */
     const char *feed = fed_as(req, &pass->sites);
@@ -3856,7 +3952,7 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
         /* A good gathered on the site's own island comes from its nodes,
          * by a worker sent to gather for it once it has waited
          */
-        if((none || seen.district_bar) && gatherable_near(req->site, feed)) {
+        if((none || seen.district_bar) && req->gather > 0 && gatherable_near(req->site, feed)) {
             struct pending *pend = pending_get(req->site, req->rname, false);
             enum request_status why = REQUEST_OK;
             if(waited_s * 1000.0f >= BLOCKED_AFTER_MS) {
@@ -4490,7 +4586,7 @@ static int resource_need(int faction, const char *rname, const vec_request_t *re
             continue;
         if(strcmp(req->rname, rname))
             continue;
-        ret += req->shortfall;
+        ret += req->gather;
     }
     return ret;
 }
@@ -8295,6 +8391,9 @@ uint64_t G_Automation_DetHash(const char *dump)
         h = h64_mix(h, (uint32_t)req->shortfall);
         h = h64_mix(h, (uint32_t)req->tier);
         h = h64_mix_f(h, req->key);
+        h = h64_mix(h, (uint32_t)req->held);
+        h = h64_mix(h, (uint32_t)req->gather);
+        h = h64_mix(h, req->fed);
     }
     for(int i = 0; i < MAX_FACTIONS; i++) {
         h = det_fleet(h, &s_judging.fleets[i], "judging_fleet", i, dump);
