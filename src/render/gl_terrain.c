@@ -629,6 +629,9 @@ void R_GL_TerrainBakeSlice(const struct terrain_bake_slice *slice)
     for(int i = 0; i < slice->num_chunks; i++) {
         R_GL_DrawChunkTops(slice->chunk_rprivates[i], &slice->chunk_models[i], s_bake.prog_src);
     }
+    for(int i = 0; i < slice->num_border_sections; i++) {
+        R_GL_Borders_DrawTops(slice->border_sections[i], s_bake.prog_src);
+    }
     R_GL_MapEnd();
 
     glDisable(GL_SCISSOR_TEST);

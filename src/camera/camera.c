@@ -85,6 +85,7 @@ struct camera {
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define EPSILON (1.0f/1024)
+#define MIN_GROUND_PITCH (5.0f)
 
 /*****************************************************************************/
 /* GLOBAL VARIABLES                                                          */
@@ -99,6 +100,8 @@ const unsigned g_sizeof_camera = sizeof(struct camera);
 /* The pixel grid orthographic views are held to, or zero for none */
 static int s_grid_width;
 static int s_grid_height;
+/* How far perspective views reach at the least, or zero for their draw distance */
+static float s_min_far;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -426,7 +429,7 @@ void Camera_TickFinishPerspective(struct camera *cam)
     /* Set the projection matrix for the vertex shader */
     int w, h;
     Engine_WinDrawableSize(&w, &h);
-    PFM_Mat4x4_MakePerspective(DEG_TO_RAD(45.0f), ((GLfloat)w)/h, CAM_Z_NEAR_DIST, cam->draw_distance, &proj);
+    PFM_Mat4x4_MakePerspective(DEG_TO_RAD(45.0f), ((GLfloat)w)/h, CAM_Z_NEAR_DIST, Camera_GetFarDistance(cam), &proj);
 
     R_PushCmd((struct rcmd){
         .func = R_GL_SetProj,
@@ -459,7 +462,7 @@ void Camera_TickFinishPerspectiveUpsideDown(struct camera *cam)
     /* Set the projection matrix for the vertex shader */
     int w, h;
     Engine_WinDrawableSize(&w, &h);
-    PFM_Mat4x4_MakePerspective(DEG_TO_RAD(45.0f), ((GLfloat)w)/h, CAM_Z_NEAR_DIST, cam->draw_distance, &proj);
+    PFM_Mat4x4_MakePerspective(DEG_TO_RAD(45.0f), ((GLfloat)w)/h, CAM_Z_NEAR_DIST, Camera_GetFarDistance(cam), &proj);
 
     vec3_t scale = (vec3_t){1.0f, -1.0f, 1.0f};
     mat4x4_t scale_mat;
@@ -529,6 +532,18 @@ void Camera_SetDrawDistance(struct camera *cam, float distance)
     cam->draw_distance = distance;
 }
 
+float Camera_GetFarDistance(const struct camera *cam)
+{
+    if(cam->projection == CAM_PROJ_ORTHOGRAPHIC)
+        return cam->draw_distance;
+    return MAX(cam->draw_distance, s_min_far);
+}
+
+void Camera_SetMinFarDistance(float distance)
+{
+    s_min_far = distance;
+}
+
 void Camera_GetOrthoExtents(const struct camera *cam, vec2_t *out_bot_left, vec2_t *out_top_right)
 {
     int w, h;
@@ -550,10 +565,18 @@ void Camera_TickFinish(struct camera *cam)
     }
 }
 
+float Camera_GetGroundOffset(const struct camera *cam)
+{
+    /* A camera that looks near the horizon or above it has no such point */
+    float down = MAX(-cam->pitch, MIN_GROUND_PITCH);
+    return cam->pos.y / tan(DEG_TO_RAD(down));
+}
+
 void Camera_RestrictPosWithBox(struct camera *cam, struct bound_box box)
 {
     cam->bounded = true;
     cam->bounds = box;
+    camera_move_within_bounds(cam);
 
     assert(!cam->bounded || camera_pos_in_bounds(cam));
 }

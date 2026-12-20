@@ -47,8 +47,30 @@ uniform sampler2D   haze_horizon;
 uniform vec2        haze_range;
 uniform float       haze_strength;
 
+uniform vec3        haze_view_pos;
+/* The map's lowest X and Z, then its highest */
+uniform vec4        border_box;
+uniform float       border_mist;
+
 /* How far up from the horizon the sky takes over from the haze */
 #define HAZE_SKY_HEIGHT 0.12
+
+/* Around the map there is mist over low ground, which the mountains stand out
+ * of: over it they can be seen from far past where the haze ends for the rest.
+ * On dry ground it starts with a thin veil close to the map, where the player
+ * has to see the map end. Water carries on, and the mist over it starts later.
+ */
+#define MIST_VEIL       28.0
+#define MIST_VEIL_SHARE 0.35
+#define MIST_WATER      40.0
+#define MIST_END        380.0
+#define MIST_RIM        1180.0
+#define MIST_LOW        12.0
+#define MIST_HIGH       170.0
+/* The distances that high ground fades over, as multiples of the haze's */
+#define FAR_START       0.9
+#define FAR_END         3.4
+#define FAR_STRENGTH    0.9
 
 vec3 sky_colour(vec3 dir)
 {
@@ -83,6 +105,25 @@ void main()
     float dist = length(delta);
 
     float haze = haze_strength * smoothstep(haze_range.x, haze_range.y, dist);
+    if(border_mist > 0.0) {
+        vec3 ws_pos = haze_view_pos + delta;
+        vec2 past = max(max(border_box.xy - ws_pos.xz, ws_pos.xz - border_box.zw), vec2(0.0));
+        float out_dist = length(past);
+        if(out_dist > 0.0) {
+            float high = smoothstep(MIST_LOW, MIST_HIGH, ws_pos.y);
+            float far = haze_strength * FAR_STRENGTH
+                      * smoothstep(haze_range.x * FAR_START, haze_range.y * FAR_END, dist);
+            haze = mix(haze, far, high * smoothstep(0.0, 200.0, out_dist));
+
+            float dry = smoothstep(-2.0, 0.0, ws_pos.y);
+            float veil = MIST_VEIL_SHARE * dry;
+            float mist = veil * smoothstep(0.0, MIST_VEIL, out_dist)
+                       + (0.85 - veil) * smoothstep(MIST_WATER * (1.0 - dry), MIST_END, out_dist)
+                       + 0.15 * smoothstep(MIST_END, MIST_RIM, out_dist);
+            mist *= border_mist * mix(1.0, 0.12, high);
+            haze = 1.0 - (1.0 - haze) * (1.0 - mist);
+        }
+    }
     if(haze <= 0.0)
         discard;
 

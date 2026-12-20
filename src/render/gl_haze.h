@@ -40,19 +40,22 @@
 
 struct camera;
 struct scene_haze;
+struct scene_borders;
 
 void R_GL_Haze_Shutdown(void);
 
 /* Takes the frame's haze, ahead of anything that is drawn in it */
-void R_GL_Haze_Begin(const struct camera *cam, const struct scene_haze *haze);
+void R_GL_Haze_Begin(const struct camera *cam, const struct scene_haze *haze,
+                     const struct scene_borders *borders);
 
 /* Sets the haze uniforms of the programs that draw it themselves. Off, they
  * draw without any.
  */
 void R_GL_Haze_SetUniforms(bool on);
 
-/* Fades what has been drawn so far to the horizon by its distance. An 
- * orthographic view has no horizon, and is left as it is.
+/* Fades what has been drawn so far to the horizon by its distance, and what 
+ * is around the map by how far out it is. An orthographic view has no 
+ * horizon, and only has the latter.
  */
 void R_GL_Haze_Draw(void);
 

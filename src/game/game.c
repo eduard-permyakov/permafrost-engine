@@ -356,6 +356,7 @@ static void g_init_map(void)
     M_RestrictRTSCamToMap(s_gs.map, s_gs.active_cam);
     M_Raycast_Install(s_gs.map, s_gs.active_cam);
     M_InitMinimap(s_gs.map, g_default_minimap_pos());
+    M_Borders_Init(s_gs.map);
     M_FoliageInit(s_gs.map);
     M_Decal_Init(s_gs.map);
     M_AL_InitTileUpdateBuffer(s_gs.map);
@@ -959,7 +960,9 @@ static void cam_zoom_commit(const struct sval *new_val)
 
     struct camera *cam = G_GetActiveCamera();
     vec3_t pos = Camera_GetPos(cam);
+    Camera_UnrestrictPos(cam);
     Camera_SetPos(cam, (vec3_t){ pos.x, BASE_CAM_HEIGHT * multiplier, pos.z }); 
+    G_RestrictActiveCamera();
 }
 
 static bool move_hz_validate(const struct sval *new_val)
@@ -1350,6 +1353,7 @@ static void g_clear_map_state(void)
         Move_ClearPath_Shutdown();
         G_Pos_Shutdown();
         M_FoliageShutdown();
+        M_Borders_Shutdown();
         M_Decal_Shutdown();
         M_TerrainBake_Shutdown();
         M_AL_DestroyTileUpdateBuffer();
@@ -1686,6 +1690,18 @@ static void g_create_settings(void)
         .prio = 0,
         .validate = bool_val_validate,
         .commit = shadows_en_commit,
+    });
+    assert(status == SS_OKAY);
+
+    status = Settings_Create((struct setting){
+        .name = "pf.video.map_borders",
+        .val = (struct sval) {
+            .type = ST_TYPE_BOOL,
+            .as_bool = true
+        },
+        .prio = 0,
+        .validate = bool_val_validate,
+        .commit = NULL,
     });
     assert(status == SS_OKAY);
 
@@ -3755,6 +3771,7 @@ void G_Render(void)
     if(scene.map) {
         M_SceneTerrain(scene.map, s_gs.active_cam, terrain_layers, &scene.terrain);
         M_Decal_Scene(s_gs.active_cam, &scene.decals);
+        M_Borders_Scene(s_gs.active_cam, &scene.borders);
     }
     s_stage_us[4] = stage_us(st0);
 
@@ -4566,12 +4583,21 @@ enum cam_mode G_GetCameraMode(void)
     return s_gs.active_cam_mode;
 }
 
+void G_RestrictActiveCamera(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    if(!s_gs.map || s_gs.active_cam_mode != CAM_MODE_RTS)
+        return;
+    M_RestrictRTSCamToMap(s_gs.map, s_gs.active_cam);
+}
+
 void G_MoveActiveCamera(vec2_t xz_ground_pos)
 {
     ASSERT_IN_MAIN_THREAD();
 
     vec3_t old_pos = Camera_GetPos(s_gs.active_cam);
-    float offset_mag = cos(DEG_TO_RAD(Camera_GetPitch(s_gs.active_cam))) * Camera_GetHeight(s_gs.active_cam);
+    float offset_mag = Camera_GetGroundOffset(s_gs.active_cam);
 
     /* We position the camera such that the camera ray intersects the ground plane (Y=0)
      * at the specified xz position. */
@@ -4593,6 +4619,7 @@ bool G_UpdateTile(const struct tile_desc *desc, const struct tile *tile)
     if(!M_AL_UpdateTile(s_gs.map, desc, tile))
         return false;
     M_FoliageUpdateTile(*desc);
+    M_Borders_UpdateTile(*desc);
     M_Decal_UpdateTile(*desc);
     G_Fog_OnTileUpdated(desc->chunk_r, desc->chunk_c);
     return true;
@@ -5362,6 +5389,8 @@ bool G_LoadGlobalState(SDL_RWops *stream)
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_VEC3);
+    /* The bounds are still those of the new game's camera */
+    Camera_UnrestrictPos(s_gs.active_cam);
     Camera_SetPos(s_gs.active_cam, attr.val.as_vec3);
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));

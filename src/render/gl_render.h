@@ -64,6 +64,7 @@ struct terrain_vert;
 struct tile;
 struct tile_desc;
 struct map;
+struct scene_borders;
 
 /* General */
 
@@ -71,11 +72,23 @@ void   R_GL_InitChunk(struct render_private *priv, const char *shader, const str
 void   R_GL_InitObject(struct render_private *priv, const char *shader, const struct vertex *vbuff);
 void   R_GL_FreeChunk(const struct mesh *mesh);
 void   R_GL_DrawChunkTops(const struct render_private *priv, const mat4x4_t *model, GLuint prog);
+void   R_GL_DrawChunkWith(const struct render_private *priv, const mat4x4_t *model, GLuint prog);
 void   R_GL_GlobalConfig(void);
 void   R_GL_SetViewport(int *x, int *y, int *w, int *h);
 
+/* Borders */
+
+void   R_GL_Borders_Begin(const struct scene_borders *borders);
+void   R_GL_Borders_Draw(void);
+/* The top faces of a section of the strip next to the map */
+void   R_GL_Borders_DrawTops(int section, GLuint prog);
+/* How far the water goes on past the map */
+float  R_GL_Borders_WaterMargin(void);
+
 /* Tile */
 
+/* The vertices of a tile, blended with its neighbours. Relative to its chunk. */
+void   R_GL_TileBuildVerts(const struct map *map, const struct tile_desc *td, struct terrain_vert *out);
 void   R_GL_TileUpload(const struct render_private *priv, const struct terrain_vert *verts,
                        size_t first, size_t ntiles);
 

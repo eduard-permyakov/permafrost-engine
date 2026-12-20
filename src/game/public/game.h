@@ -260,6 +260,9 @@ void            G_SetActiveCamera(struct camera *cam, enum cam_mode mode);
 struct camera  *G_GetActiveCamera(void);
 enum cam_mode   G_GetCameraMode(void);
 void            G_MoveActiveCamera(vec2_t xz_ground_pos);
+/* Keeps the point that an RTS camera looks at on the map, after the camera's
+ * height or angles changed */
+void            G_RestrictActiveCamera(void);
 
 bool            G_UpdateTile(const struct tile_desc *desc, const struct tile *tile);
 bool            G_GetTile(const struct tile_desc *desc, struct tile *out);
@@ -855,6 +858,8 @@ uint32_t       G_Pos_NearestWithPred(vec2_t xz_point,
 /* GAME FOG-OF-WAR                                                           */
 /*###########################################################################*/
 
+/* Whether the fog is drawn: not when it is off, or left out of the picture */
+bool  G_Fog_InPicture(void);
 bool  G_Fog_ObjExplored(uint16_t fac_mask, uint32_t uid, const struct obb *obb);
 /* G_Fog_ObjExplored without memoizing a newly explored object: '*out_mark'
  * says that G_Fog_MarkExplored should, on the main thread */

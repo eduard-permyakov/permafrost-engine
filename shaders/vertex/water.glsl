@@ -61,6 +61,11 @@ uniform vec3 view_pos;
 uniform vec3 light_pos;
 
 uniform vec2 water_tiling;
+uniform ivec4 map_resolution;
+uniform vec2 map_pos;
+
+#define X_COORDS_PER_TILE  8 
+#define Z_COORDS_PER_TILE  8 
 
 /*****************************************************************************/
 /* PROGRAM
@@ -73,7 +78,9 @@ void main()
 
     to_fragment.clip_space_pos = clip_space_pos;
     to_fragment.world_pos = ws_pos.xyz;
-    to_fragment.uv = vec2(in_pos.x/2.0 + 0.5, in_pos.z/2.0 + 0.5) * water_tiling;
+    /* From 0 to 1 over the map, and on in the same way past it */
+    vec2 extent = vec2(map_resolution.xy * map_resolution.zw) * vec2(X_COORDS_PER_TILE, Z_COORDS_PER_TILE);
+    to_fragment.uv = vec2(ws_pos.x - (map_pos.x - extent.x), ws_pos.z - map_pos.y) / extent * water_tiling;
     to_fragment.view_dir = normalize(view_pos - ws_pos.xyz);
     to_fragment.light_dir = normalize(light_pos);
 

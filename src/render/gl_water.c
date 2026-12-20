@@ -556,7 +556,7 @@ static void setup_cam_uniforms(GLuint shader_prog, const struct camera *cam)
 
     R_GL_StateSet(GL_U_CAM_FAR, (struct uval){
         .type = UTYPE_FLOAT,
-        .val.as_float = Camera_GetDrawDistance(cam)
+        .val.as_float = Camera_GetFarDistance(cam)
     });
     R_GL_StateInstall(GL_U_CAM_FAR, shader_prog);
 
@@ -599,8 +599,8 @@ static void setup_model_mat(GLuint shader_prog, const struct map *map)
 
     struct map_resolution res;
     M_GetResolution(map, &res);
-    float half_x = (res.chunk_w * res.tile_w * X_COORDS_PER_TILE) / 2.0f;
-    float half_z = (res.chunk_h * res.tile_h * Z_COORDS_PER_TILE) / 2.0f;
+    float half_x = (res.chunk_w * res.tile_w * X_COORDS_PER_TILE) / 2.0f + R_GL_Borders_WaterMargin();
+    float half_z = (res.chunk_h * res.tile_h * Z_COORDS_PER_TILE) / 2.0f + R_GL_Borders_WaterMargin();
 
     mat4x4_t scale;
     PFM_Mat4x4_MakeScale(half_x, 1.0f, half_z, &scale);

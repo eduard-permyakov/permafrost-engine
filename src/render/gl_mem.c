@@ -292,6 +292,7 @@ const char *gpu_mem_sys_name(int sys)
         [GPU_MEM_SYS_GL_ANIM]        = "anim",
         [GPU_MEM_SYS_GL_BATCH]       = "batch",
         [GPU_MEM_SYS_GL_BILLBOARD]   = "billboard",
+        [GPU_MEM_SYS_GL_BORDERS]     = "borders",
         [GPU_MEM_SYS_GL_DECAL]       = "decal",
         [GPU_MEM_SYS_GL_FOLIAGE]     = "foliage",
         [GPU_MEM_SYS_GL_HAZE]        = "haze",

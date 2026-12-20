@@ -107,6 +107,7 @@ enum gpu_mem_sys{
     GPU_MEM_SYS_GL_ANIM,
     GPU_MEM_SYS_GL_BATCH,
     GPU_MEM_SYS_GL_BILLBOARD,
+    GPU_MEM_SYS_GL_BORDERS,
     GPU_MEM_SYS_GL_DECAL,
     GPU_MEM_SYS_GL_FOLIAGE,
     GPU_MEM_SYS_GL_HAZE,
@@ -657,6 +658,68 @@ void  R_GL_DecalBeginDraw(const struct camera *cam, const struct map_resolution 
                           const vec2_t *map_pos);
 void  R_GL_DecalDrawChunk(const size_t *chunk_idx);
 void  R_GL_DecalEndDraw(void);
+
+/*###########################################################################*/
+/* RENDER BORDERS                                                            */
+/*###########################################################################*/
+
+#define BORDER_CHUNKS          (5)
+#define BORDER_DEPTH           (BORDER_CHUNKS * TILES_PER_CHUNK_WIDTH * X_COORDS_PER_TILE)
+/* The side of the cells of the ground mesh */
+#define BORDER_CELL            (32)
+/* How many tiles out from the map the ground is made of tiles still */
+#define BORDER_STRIP_TILES     (8)
+
+struct border_vert{
+    vec3_t pos;
+    vec3_t normal;
+};
+
+struct border_edge_chunk{
+    void  *rprivate;
+    size_t count;
+};
+
+struct border_build{
+    vec2_t                    map_pos;
+    float                     width, height;
+    /* A grid of points over the borders and the map, then those of the walls 
+     * between the ground mesh and the strip
+     */
+    int                       nrows, ncols;
+    size_t                    nverts;
+    struct border_vert       *verts;
+    size_t                    nindices;
+    uint32_t                 *indices;
+    /* The map with a chunk more on each side, which the tiles are of */
+    struct map               *widened;
+    size_t                    nsections;
+    size_t                   *section_ntiles;
+    size_t                    ntiles;
+    struct tile_desc         *tiles;
+    /* The tiles along the inside of the edge, chunk by chunk */
+    size_t                    nedge_chunks;
+    struct border_edge_chunk *edge_chunks;
+    size_t                    nedge_tiles;
+    struct tile_desc         *edge_tiles;
+};
+
+/* As 'border_hash' in terrain-shadowed.glsl */
+static inline uint32_t Border_Hash(int a, int b)
+{
+    uint32_t ret = (uint32_t)a * 374761393u + (uint32_t)b * 668265263u;
+    ret = (ret ^ (ret >> 13)) * 1274126177u;
+    return ret ^ (ret >> 16);
+}
+
+/* ---------------------------------------------------------------------------
+ * Upload the meshes of the borders, and blend the map's own edge with them. 
+ * Frees the build.
+ * ---------------------------------------------------------------------------
+ */
+void R_GL_Borders_Build(struct border_build *build);
+void R_GL_Borders_SetModels(void **rprivates);
+void R_GL_Borders_Shutdown(void);
 
 /*###########################################################################*/
 /* RENDER SHADOWS                                                            */

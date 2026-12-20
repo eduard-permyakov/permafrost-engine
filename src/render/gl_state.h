@@ -143,6 +143,11 @@
 #define GL_U_HAZE_RANGE         "haze_range"
 #define GL_U_HAZE_STRENGTH      "haze_strength"
 #define GL_U_HAZE_FLOOR         "haze_floor"
+#define GL_U_HAZE_VIEW_POS      "haze_view_pos"
+#define GL_U_BORDER_BOX         "border_box"
+#define GL_U_BORDER_MIST        "border_mist"
+#define GL_U_BORDER_MATS        "border_mats"
+#define GL_U_BORDER_HIDDEN      "border_hidden"
 
 enum utype{
     UTYPE_FLOAT,

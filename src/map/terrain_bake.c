@@ -317,6 +317,12 @@ static void push_slice(int chunk, int slice)
         M_ModelMatrixForChunk(s_map, (struct chunkpos){nr, nc}, &args.chunk_models[n]);
     }}
 
+    vec2_t centre = chunk_centre(r, c);
+    args.num_border_sections = M_Borders_StripNear(&(struct aabb){
+        .x_min = centre.x - BAKE_HALF_EXTENT, .x_max = centre.x + BAKE_HALF_EXTENT,
+        .z_min = centre.z - BAKE_HALF_EXTENT, .z_max = centre.z + BAKE_HALF_EXTENT
+    }, MAX_BAKE_BORDER_SECTIONS, args.border_sections);
+
     R_PushCmd((struct rcmd){
         .func = R_GL_TerrainBakeSlice,
         .nargs = 1,

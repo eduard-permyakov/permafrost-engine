@@ -70,6 +70,10 @@ struct haze_ctx{
     bool              orthographic;
     /* From the window to the directions from the camera */
     mat4x4_t          unproject;
+    vec3_t            view_pos;
+    /* The map's lowest X and Z, then the highest. Mist lies around it. */
+    vec4_t            border_box;
+    float             border_mist;
 };
 
 /*****************************************************************************/
@@ -146,7 +150,8 @@ void R_GL_Haze_Shutdown(void)
     s_ctx = (struct haze_ctx){0};
 }
 
-void R_GL_Haze_Begin(const struct camera *cam, const struct scene_haze *haze)
+void R_GL_Haze_Begin(const struct camera *cam, const struct scene_haze *haze, 
+                     const struct scene_borders *borders)
 {
     ASSERT_IN_RENDER_THREAD();
 
@@ -159,13 +164,26 @@ void R_GL_Haze_Begin(const struct camera *cam, const struct scene_haze *haze)
         s_ctx.haze.strength = 0.0f;
     }
 
+    bool mist = borders->shown && !borders->hidden && R_GL_SkyboxHasHorizon();
+    s_ctx.border_mist = mist ? 1.0f : 0.0f;
+    s_ctx.border_box = (vec4_t){borders->map_min.x, borders->map_min.z, borders->map_max.x, borders->map_max.z};
+    s_ctx.view_pos = Camera_GetPos(cam);
+
     /* Without the camera's position, the depth's last bits are not spent on it */
     int w, h;
     Engine_WinDrawableSize(&w, &h);
     mat4x4_t view, proj, both;
     Camera_MakeViewMat(cam, &view);
     /* What the world is drawn with, where Camera_MakeProjMat has a nearer plane */
-    PFM_Mat4x4_MakePerspective(CAM_FOV_RAD, ((GLfloat)w)/h, CAM_Z_NEAR_DIST, Camera_GetDrawDistance(cam), &proj);
+    if(s_ctx.orthographic) {
+        vec2_t bot_left, top_right;
+        Camera_GetOrthoExtents(cam, &bot_left, &top_right);
+        PFM_Mat4x4_MakeOrthographic(bot_left.x, top_right.x, bot_left.y, top_right.y, 
+            CAM_Z_NEAR_DIST, Camera_GetDrawDistance(cam), &proj);
+    }else{
+        PFM_Mat4x4_MakePerspective(CAM_FOV_RAD, ((GLfloat)w)/h, CAM_Z_NEAR_DIST, 
+            Camera_GetFarDistance(cam), &proj);
+    }
     view.cols[3][0] = 0.0f;
     view.cols[3][1] = 0.0f;
     view.cols[3][2] = 0.0f;
@@ -209,7 +227,8 @@ void R_GL_Haze_Draw(void)
 {
     GL_PERF_ENTER();
     ASSERT_IN_RENDER_THREAD();
-    if(s_ctx.haze.strength <= 0.0f || s_ctx.orthographic)
+    bool distant = (s_ctx.haze.strength > 0.0f && !s_ctx.orthographic);
+    if(!distant && s_ctx.border_mist <= 0.0f)
         GL_PERF_RETURN_VOID();
 
     GL_PERF_PUSH_GROUP(0, "haze");
@@ -226,6 +245,18 @@ void R_GL_Haze_Draw(void)
     R_GL_StateSet(GL_U_HAZE_UNPROJECT, (struct uval){
         .type = UTYPE_MAT4,
         .val.as_mat4 = s_ctx.unproject
+    });
+    R_GL_StateSet(GL_U_HAZE_VIEW_POS, (struct uval){
+        .type = UTYPE_VEC3,
+        .val.as_vec3 = s_ctx.view_pos
+    });
+    R_GL_StateSet(GL_U_BORDER_BOX, (struct uval){
+        .type = UTYPE_VEC4,
+        .val.as_vec4 = s_ctx.border_box
+    });
+    R_GL_StateSet(GL_U_BORDER_MIST, (struct uval){
+        .type = UTYPE_FLOAT,
+        .val.as_float = s_ctx.border_mist
     });
 
     GLboolean blend = glIsEnabled(GL_BLEND);

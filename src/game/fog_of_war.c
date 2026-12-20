@@ -52,6 +52,7 @@
 #include "../lib/public/simd.h"
 #include "../map/public/map.h"
 #include "../map/public/tile.h"
+#include "../main.h"
 
 #include <stdint.h>
 #include <assert.h>
@@ -1337,6 +1338,12 @@ void G_Fog_Disable(void)
 void G_Fog_SetPictureReveal(bool on)
 {
     s_picture_reveal = on;
+}
+
+bool G_Fog_InPicture(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    return s_enabled && !s_picture_reveal;
 }
 
 bool G_Fog_Enabled(void)

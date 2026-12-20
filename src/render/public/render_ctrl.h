@@ -181,6 +181,41 @@ struct scene_haze{
     float floor;
 };
 
+#define BORDER_MOUNTAIN_MODELS (2)
+#define BORDER_ROCK_MODELS     (10)
+/* The mountains' come first */
+#define BORDER_MODELS          (BORDER_MOUNTAIN_MODELS + BORDER_ROCK_MODELS)
+
+struct border_doodad{
+    vec3_t pos;
+    float  turn;
+    float  scale_xz;
+    float  scale_y;
+    /* How much it rises per unit along X and Z, to follow the ground it is on */
+    vec2_t slope;
+};
+
+/* The ground, the mountains and the rocks around the map */
+struct scene_borders{
+    bool                    shown;
+    /* Under the fog of war, where they are black */
+    bool                    hidden;
+    bool                    edge_water;
+    vec2_t                  map_min;
+    vec2_t                  map_max;
+    /* The materials of the ground, of the patches on it, and of it under water */
+    int                     mats[3];
+    /* The ranges of the ground's indices */
+    size_t                  nblocks;
+    uint32_t               *block_first;
+    uint32_t               *block_count;
+    size_t                  nsections;
+    int                    *sections;
+    /* Model after model */
+    size_t                  ndoodads[BORDER_MODELS];
+    struct border_doodad   *doodads;
+};
+
 struct scene_minimap{
     bool    shown;
     /* The virtual resolution its position and size are given in */
@@ -219,6 +254,7 @@ struct render_scene{
 
     struct scene_terrain       terrain;
     struct scene_decals        decals;
+    struct scene_borders       borders;
     size_t                     nmarkers;
     struct scene_marker       *markers;
     struct scene_healthbars    healthbars;

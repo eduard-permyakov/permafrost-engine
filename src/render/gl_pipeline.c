@@ -76,9 +76,10 @@ static void terrain_depth(const struct render_scene *scene)
 }
 
 /* The baked top faces of the resident chunks go first, then the walls and
- * the chunks drawn whole, so each program is installed once per pass.
+ * the chunks drawn whole, so each program is installed once per pass. The
+ * water passes only take the chunks around the water.
  */
-static void terrain_colour(const struct render_scene *scene, bool shadows, bool near_water_only)
+static void terrain_colour(const struct render_scene *scene, bool shadows, bool water_pass)
 {
     const struct scene_terrain *terrain = &scene->terrain;
     const bool opaque = false;
@@ -87,7 +88,7 @@ static void terrain_colour(const struct render_scene *scene, bool shadows, bool 
     for(int i = 0; i < terrain->nchunks; i++) {
 
         struct scene_chunk *chunk = &terrain->chunks[i];
-        if(near_water_only && !chunk->near_water)
+        if(water_pass && !chunk->near_water)
             continue;
         if(chunk->bake_layer < 0)
             continue;
@@ -97,13 +98,16 @@ static void terrain_colour(const struct render_scene *scene, bool shadows, bool 
     for(int i = 0; i < terrain->nchunks; i++) {
 
         struct scene_chunk *chunk = &terrain->chunks[i];
-        if(near_water_only && !chunk->near_water)
+        if(water_pass && !chunk->near_water)
             continue;
         if(chunk->bake_layer >= 0) {
             R_GL_DrawChunkWalls(chunk->render_private, &chunk->model);
         }else{
             R_GL_Draw(chunk->render_private, &chunk->model, &opaque);
         }
+    }
+    if(!water_pass) {
+        R_GL_Borders_Draw();
     }
     R_GL_MapEnd();
 }
@@ -281,7 +285,8 @@ void R_GL_Pipeline_Render(struct render_scene *scene)
      * full size and in its colours.
      */
     bool late_billboards = redirected && R_GL_PostProcess_Graded();
-    R_GL_Haze_Begin(scene->cam, &scene->haze);
+    R_GL_Borders_Begin(&scene->borders);
+    R_GL_Haze_Begin(scene->cam, &scene->haze, &scene->borders);
     R_RunCmds(scene->pre_world);
     R_GL_MovePoll(false);
 

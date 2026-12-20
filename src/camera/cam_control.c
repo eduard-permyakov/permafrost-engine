@@ -463,6 +463,9 @@ static void rts_cam_on_update_end(void *unused1, void *unused2)
 
     Camera_MoveDirectionTick(cam, dir);
 
+    /* The bounds are those of the height and tilt before the zoom */
+    Camera_UnrestrictPos(cam);
+
     if(ctx->zoom_delta != 0) {
 
         vec3_t pos = Camera_GetPos(cam);
@@ -494,6 +497,7 @@ static void rts_cam_on_update_end(void *unused1, void *unused2)
         Camera_SetPitchAndYaw(cam, -(90.0f - tilt.as_int), Camera_GetYaw(cam));
     }
 
+    G_RestrictActiveCamera();
     Camera_TickFinish(cam);
 }
 

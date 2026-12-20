@@ -495,10 +495,9 @@ void M_RestrictRTSCamToMap(const struct map *map, struct camera *cam)
      * position bounding box by the XZ components of the difference between the camera position 
      * and where the camera ray intersects the ground. 
      *
-     * This assumes the camera pitch, yaw, and height will not change.
+     * This has to be called again when the camera pitch, yaw, or height change.
      */
-    
-    float offset_mag = cos(DEG_TO_RAD(Camera_GetPitch(cam))) * Camera_GetHeight(cam);
+    float offset_mag = Camera_GetGroundOffset(cam);
 
     bounds.x = map->pos.x - cos(DEG_TO_RAD(Camera_GetYaw(cam))) * offset_mag;
     bounds.z = map->pos.z + sin(DEG_TO_RAD(Camera_GetYaw(cam))) * offset_mag;
@@ -1161,7 +1160,7 @@ bool M_WaterMaybeVisible(const struct map *map, const struct camera *cam)
         if(chunk->has_water)
             PERF_RETURN(true);
     }}
-    PERF_RETURN(false);
+    PERF_RETURN(M_Borders_WaterMaybeVisible(cam));
 }
 
 bool M_AddSplat(struct map *map, int base_mat_idx, int accent_mat_idx)

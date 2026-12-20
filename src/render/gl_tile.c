@@ -1019,7 +1019,7 @@ static void tile_patch_verts_smooth(struct terrain_vert *tile_verts_base,
 
 }
 
-static void tile_build_verts(const struct map *map, const struct tile_desc *td, struct terrain_vert *out)
+void R_GL_TileBuildVerts(const struct map *map, const struct tile_desc *td, struct terrain_vert *out)
 {
     struct tile *tile;
     int ret = M_TileForDesc(map, *td, &tile);
@@ -1184,7 +1184,7 @@ void R_GL_TilePatchChunk(void *chunk_rprivate, const struct map *map, const int 
     for(int r = 0; r < TILES_PER_CHUNK_HEIGHT; r++) {
     for(int c = 0; c < TILES_PER_CHUNK_WIDTH;  c++) {
         struct tile_desc td = (struct tile_desc){*chunk_r, *chunk_c, r, c};
-        tile_build_verts(map, &td, vbuff + (r * TILES_PER_CHUNK_WIDTH + c) * VERTS_PER_TILE);
+        R_GL_TileBuildVerts(map, &td, vbuff + (r * TILES_PER_CHUNK_WIDTH + c) * VERTS_PER_TILE);
     }}
 
     R_GL_TileUpload(priv, vbuff, 0, TILES_PER_CHUNK_WIDTH * TILES_PER_CHUNK_HEIGHT);
@@ -1207,7 +1207,7 @@ void R_GL_TileUpdate(void *chunk_rprivate, const struct map *map,
         struct terrain_vert verts[VERTS_PER_TILE];
         size_t idx = descs[i].tile_r * TILES_PER_CHUNK_WIDTH + descs[i].tile_c;
 
-        tile_build_verts(map, &descs[i], verts);
+        R_GL_TileBuildVerts(map, &descs[i], verts);
         R_GL_TileUpload(priv, verts, idx, 1);
     }
 

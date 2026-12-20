@@ -509,6 +509,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
     };
     static const char *map_subs[] = {
         [MEM_SUB_MAP_ASSET_LOAD]   = "asset_load",
+        [MEM_SUB_MAP_BORDERS]      = "borders",
         [MEM_SUB_MAP_DECAL]        = "decal",
         [MEM_SUB_MAP_DISPATCH]     = "dispatch",
         [MEM_SUB_MAP_FOLIAGE]      = "foliage",
@@ -545,6 +546,7 @@ const char *Mem_SubName(uint16_t sys, uint16_t sub)
         [MEM_SUB_RENDER_GL_ANIM]         = "anim",
         [MEM_SUB_RENDER_GL_BATCH]        = "batch",
         [MEM_SUB_RENDER_GL_BILLBOARD]    = "billboard",
+        [MEM_SUB_RENDER_GL_BORDERS]      = "borders",
         [MEM_SUB_RENDER_GL_DECAL]        = "decal",
         [MEM_SUB_RENDER_GL_FOLIAGE]      = "foliage",
         [MEM_SUB_RENDER_GL_HAZE]         = "haze",

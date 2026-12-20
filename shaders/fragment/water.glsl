@@ -93,6 +93,11 @@ uniform int visbuff_offset;
 uniform ivec4 map_resolution;
 uniform vec2 map_pos;
 
+uniform int border_hidden;
+
+/* How far past the edge of the map the fog of war takes to close */
+#define BORDER_FOG_DEPTH   16.0
+
 /*****************************************************************************/
 /* PROGRAM                                                                   */
 /*****************************************************************************/
@@ -260,8 +265,16 @@ bool should_discard(vec2 ndc_pos)
 
 void main()
 {
-    ivec4 td = tile_desc_at(from_vertex.world_pos);
-    float tf = tint_factor(td, from_vertex.uv);
+    /* Past the map, the fog of war goes by the nearest tile of it */
+    vec2 extent = vec2(map_resolution.xy * map_resolution.zw) * vec2(X_COORDS_PER_TILE, Z_COORDS_PER_TILE);
+    vec2 low = vec2(map_pos.x - extent.x, map_pos.y), high = low + extent;
+    vec3 nearest = from_vertex.world_pos;
+    nearest.xz = clamp(nearest.xz, low + 0.01, high - 0.01);
+
+    ivec4 td = tile_desc_at(nearest);
+    float tf = tint_factor(td, (nearest.xz - low) / extent * water_tiling);
+    if(border_hidden != 0)
+        tf *= 1.0 - smoothstep(0.0, BORDER_FOG_DEPTH, distance(nearest.xz, from_vertex.world_pos.xz));
 
     if(tf == 0.0) {
         o_frag_color = vec4(0.0, 0.0, 0.0, 1.0);

@@ -374,6 +374,14 @@ void R_GL_DrawChunkTops(const struct render_private *priv, const mat4x4_t *model
     GL_ASSERT_OK();
 }
 
+void R_GL_DrawChunkWith(const struct render_private *priv, const mat4x4_t *model, GLuint prog)
+{
+    ASSERT_IN_RENDER_THREAD();
+    chunk_draw_tops(priv, model, prog);
+    glDrawElements(GL_TRIANGLES, CHUNK_WALL_INDICES, GL_UNSIGNED_SHORT, (void*)0);
+    GL_ASSERT_OK();
+}
+
 void R_GL_BeginFrame(void)
 {
     GL_PERF_ENTER();

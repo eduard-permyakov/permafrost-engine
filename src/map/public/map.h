@@ -835,6 +835,8 @@ struct terrain_bake_frame{
 /* One quadrant of a chunk bake: the chunk and its in-bounds neighbours drawn
  * top-down, with the map pass state the terrain shader needs.
  */
+#define MAX_BAKE_BORDER_SECTIONS (8)
+
 struct terrain_bake_slice{
     struct terrain_bake_frame frame;
     int                       slice;
@@ -845,6 +847,8 @@ struct terrain_bake_slice{
     size_t                    num_chunks;
     void                     *chunk_rprivates[9];
     mat4x4_t                  chunk_models[9];
+    size_t                    num_border_sections;
+    int                       border_sections[MAX_BAKE_BORDER_SECTIONS];
 };
 
 /* ------------------------------------------------------------------------
@@ -1081,6 +1085,29 @@ void M_FoliageShutdown(void);
 void M_FoliageUpdateTile(struct tile_desc td);
 /* Regenerate the foliage of the chunks overlapping the XZ box */
 void M_FoliageInvalidateArea(vec2_t xz_min, vec2_t xz_max);
+
+/*###########################################################################*/
+/* MAP BORDERS                                                               */
+/*###########################################################################*/
+
+struct aabb;
+struct scene_borders;
+struct border_build;
+
+/* ------------------------------------------------------------------------
+ * The ground and the mountains around the map. They are only there to be 
+ * seen: they carry the edge of the map on, and follow its edits.
+ * ------------------------------------------------------------------------
+ */
+bool   M_Borders_Init(const struct map *map);
+void   M_Borders_Shutdown(void);
+void   M_Borders_UpdateTile(struct tile_desc td);
+void   M_Borders_Scene(const struct camera *cam, struct scene_borders *out);
+bool   M_Borders_WaterMaybeVisible(const struct camera *cam);
+/* The sections of the strip next to the map that reach into the area */
+size_t M_Borders_StripNear(const struct aabb *area, size_t maxout, int out[]);
+/* May be called from any thread */
+void   M_Borders_FreeBuild(struct border_build *build);
 
 /*###########################################################################*/
 /* MAP DECALS                                                                */

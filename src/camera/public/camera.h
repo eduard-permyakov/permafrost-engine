@@ -85,6 +85,8 @@ void           Camera_SetPixelGrid (int width, int height);
 void           Camera_MakeProjMat  (const struct camera *cam, mat4x4_t *out);
 
 void           Camera_RestrictPosWithBox(struct camera *cam, struct bound_box box);
+/* How far along the XZ plane the camera's view ray meets the ground (Y=0) */
+float          Camera_GetGroundOffset   (const struct camera *cam);
 void           Camera_UnrestrictPos     (struct camera *cam);
 bool           Camera_PosIsRestricted   (const struct camera *cam);
 
@@ -113,6 +115,10 @@ void                Camera_SetProjection(struct camera *cam, enum cam_projection
  * are for that one, and scale with it. */
 float          Camera_GetDrawDistance(const struct camera *cam);
 void           Camera_SetDrawDistance(struct camera *cam, float distance);
+/* Where the view is cut off. Perspective views can be made to reach farther 
+ * than the draw distance, for what is drawn past it on its own account. */
+float          Camera_GetFarDistance(const struct camera *cam);
+void           Camera_SetMinFarDistance(float distance);
 
 /* The orthographic view-volume extents this camera would use, matching its
  * orthographic projection matrix. */

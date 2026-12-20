@@ -72,6 +72,27 @@
 #define TILESET_LAYERS    (9)   /* array layers per material: 8 Wang tiles + 1 edge-seam mask */
 #define TILESET_WANG      (8)
 
+/* The corner that the patterns repeated over every chunk are counted from: a 
+ * whole number of chunks off the map's, so that they go on around the map
+ */
+#define PATTERN_POS       (map_pos + vec2(8192.0, -8192.0))
+
+/* The ground of the map turns into that of the borders along a ragged line, which
+ * wanders between these distances from the map: never over it, and no farther, as
+ * the player has to see where the map ends
+ */
+#define BORDER_LINE_NEAR  2.5
+#define BORDER_LINE_FAR   13.0
+#define BORDER_LINE_SOFT  2.5
+/* Past the line there are patches of the map's ground still, fewer and smaller 
+ * the farther out, with the last of them this far
+ */
+#define BORDER_PATCH_FAR  58.0
+/* How far past the edge of the map the fog of war takes to close */
+#define BORDER_FOG_DEPTH  16.0
+/* The borders are high, and the light that heights are given more of is not for them */
+#define BORDER_LIT_HEIGHT 4.0
+
 /*****************************************************************************/
 /* INPUTS                                                                    */
 /*****************************************************************************/
@@ -144,6 +165,12 @@ uniform sampler2DArray bake_tex;
 uniform vec4 bake_xform;
 uniform int bake_layer;
 uniform vec3 bake_view_dir;
+
+/* The materials of the ground around the map, of the patches on it, and of it
+ * under water. The last is not used.
+ */
+uniform ivec4 border_mats;
+uniform int   border_hidden;
 
 /*****************************************************************************/
 /* PROGRAM                                                                   */
@@ -416,11 +443,11 @@ float splat_alpha_at_pos(vec3 ws_pos)
     int chunk_x_dist = tile_w * X_COORDS_PER_TILE;
     int chunk_z_dist = tile_h * Z_COORDS_PER_TILE;
 
-    int chunk_r = int(abs(map_pos.y - ws_pos.z) / chunk_z_dist);
-    int chunk_c = int(abs(map_pos.x - ws_pos.x) / chunk_x_dist);
+    int chunk_r = int(abs(PATTERN_POS.y - ws_pos.z) / chunk_z_dist);
+    int chunk_c = int(abs(PATTERN_POS.x - ws_pos.x) / chunk_x_dist);
 
-    float chunk_base_x = map_pos.x - (chunk_c * chunk_x_dist);
-    float chunk_base_z = map_pos.y + (chunk_r * chunk_z_dist);
+    float chunk_base_x = PATTERN_POS.x - (chunk_c * chunk_x_dist);
+    float chunk_base_z = PATTERN_POS.y + (chunk_r * chunk_z_dist);
 
     float percentu = clamp((chunk_base_x - ws_pos.x) / chunk_x_dist, 0, 1.0);
     float percentv = clamp((ws_pos.z - chunk_base_z) / chunk_z_dist, 0, 1.0);
@@ -589,11 +616,11 @@ float height_at_pos(vec3 ws_pos)
     int chunk_x_dist = tile_w * X_COORDS_PER_TILE;
     int chunk_z_dist = tile_h * Z_COORDS_PER_TILE;
 
-    int chunk_r = int(abs(map_pos.y - ws_pos.z) / chunk_z_dist);
-    int chunk_c = int(abs(map_pos.x - ws_pos.x) / chunk_x_dist);
+    int chunk_r = int(abs(PATTERN_POS.y - ws_pos.z) / chunk_z_dist);
+    int chunk_c = int(abs(PATTERN_POS.x - ws_pos.x) / chunk_x_dist);
 
-    float chunk_base_x = map_pos.x - (chunk_c * chunk_x_dist);
-    float chunk_base_z = map_pos.y + (chunk_r * chunk_z_dist);
+    float chunk_base_x = PATTERN_POS.x - (chunk_c * chunk_x_dist);
+    float chunk_base_z = PATTERN_POS.y + (chunk_r * chunk_z_dist);
 
     float percentu = clamp((chunk_base_x - ws_pos.x) / chunk_x_dist, 0, 1.0);
     float percentv = clamp((ws_pos.z - chunk_base_z) / chunk_z_dist, 0, 1.0);
@@ -617,11 +644,11 @@ vec3 normal_at_pos(vec3 ws_pos)
     int chunk_x_dist = tile_w * X_COORDS_PER_TILE;
     int chunk_z_dist = tile_h * Z_COORDS_PER_TILE;
 
-    int chunk_r = int(abs(map_pos.y - ws_pos.z) / chunk_z_dist);
-    int chunk_c = int(abs(map_pos.x - ws_pos.x) / chunk_x_dist);
+    int chunk_r = int(abs(PATTERN_POS.y - ws_pos.z) / chunk_z_dist);
+    int chunk_c = int(abs(PATTERN_POS.x - ws_pos.x) / chunk_x_dist);
 
-    float chunk_base_x = map_pos.x - (chunk_c * chunk_x_dist);
-    float chunk_base_z = map_pos.y + (chunk_r * chunk_z_dist);
+    float chunk_base_x = PATTERN_POS.x - (chunk_c * chunk_x_dist);
+    float chunk_base_z = PATTERN_POS.y + (chunk_r * chunk_z_dist);
 
     float percentu = clamp((chunk_base_x - ws_pos.x) / chunk_x_dist, 0, 1.0);
     float percentv = clamp((ws_pos.z - chunk_base_z) / chunk_z_dist, 0, 1.0);
@@ -831,7 +858,6 @@ vec4 shadowed_output(vec4 final_color, float tf)
 }
 
 #if defined(TERRAIN_BAKED)
-
 void main()
 {
     ivec4 td = tile_desc_at(from_vertex.world_pos);
@@ -852,25 +878,170 @@ void main()
 
 #else
 
-void main()
-{
-#if !defined(TERRAIN_BAKE_SRC)
-    ivec4 td = tile_desc_at(from_vertex.world_pos);
-    float tf = tint_factor(td, from_vertex.uv);
+#if defined(TERRAIN_BORDER)
 
-    if(tf == 0.0) {
-        o_frag_color = vec4(0.0, 0.0, 0.0, 1.0);
-        return;
+/* As Border_Hash in src/render/public/render.h */
+uint border_hash(ivec2 pos)
+{
+    uint ret = uint(pos.x) * 374761393u + uint(pos.y) * 668265263u;
+    ret = (ret ^ (ret >> 13)) * 1274126177u;
+    return ret ^ (ret >> 16);
+}
+
+vec2 map_extent()
+{
+    return vec2(map_resolution.xy * map_resolution.zw) * vec2(X_COORDS_PER_TILE, Z_COORDS_PER_TILE);
+}
+
+/* The nearest position over the map */
+vec3 clamped_to_map(vec3 ws_pos)
+{
+    vec2 extent = map_extent();
+    return vec3(
+        clamp(ws_pos.x, map_pos.x - extent.x + 0.01, map_pos.x - 0.01),
+        ws_pos.y,
+        clamp(ws_pos.z, map_pos.y + 0.01, map_pos.y + extent.y - 0.01)
+    );
+}
+
+/* The fog of war goes by the nearest tile of the map, and closes from there */
+float border_tint(vec3 ws_pos)
+{
+    if(border_hidden == 0)
+        return 1.0;
+    vec3 pos = clamped_to_map(ws_pos);
+    float open = 1.0 - smoothstep(0.0, BORDER_FOG_DEPTH, distance(pos.xz, ws_pos.xz));
+    if(open <= 0.0)
+        return 0.0;
+    vec2 tiles = vec2(map_pos.x - pos.x, pos.z - map_pos.y) / vec2(X_COORDS_PER_TILE, Z_COORDS_PER_TILE);
+    return open * tint_factor(tile_desc_at(pos), vec2(fract(tiles.x), 1.0 - fract(tiles.y)));
+}
+
+/* The wang tile at a position: see wang_idx_for_corners in src/map/borders.c */
+int border_wang_idx(ivec2 tile)
+{
+    const int indices[8] = int[8](1, 7, 6, 0, 3, 5, 4, 2);
+    uint nw = border_hash(tile) & 1u;
+    uint ne = border_hash(tile + ivec2(0, 1)) & 1u;
+    uint sw = border_hash(tile + ivec2(1, 0)) & 1u;
+    uint se = border_hash(tile + ivec2(1, 1)) & 1u;
+    return indices[int((nw ^ sw) * 4u + (nw ^ ne) * 2u + (ne ^ se))];
+}
+
+/* The layer of a material's tileset in the array that holds it, with the 
+ * gradients of a position that does not jump from tile to tile
+ */
+#define BORDER_FETCH(_arrays, _mat, _wang, _st, _ddx, _ddy, _none, _out)                        \
+    do{                                                                                         \
+        int idx = (_mat) * TILESET_LAYERS;                                                      \
+        int size0 = textureSize(_arrays##0, 0).z, size1 = textureSize(_arrays##1, 0).z;         \
+        int size2 = textureSize(_arrays##2, 0).z, size3 = textureSize(_arrays##3, 0).z;         \
+        if(idx < size0)                                                                         \
+            _out = textureGrad(_arrays##0, vec3(_st, idx + _wang), _ddx, _ddy);                 \
+        else if((idx -= size0) < size1)                                                         \
+            _out = textureGrad(_arrays##1, vec3(_st, idx + _wang), _ddx, _ddy);                 \
+        else if((idx -= size1) < size2)                                                         \
+            _out = textureGrad(_arrays##2, vec3(_st, idx + _wang), _ddx, _ddy);                 \
+        else if((idx -= size2) < size3)                                                         \
+            _out = textureGrad(_arrays##3, vec3(_st, idx + _wang), _ddx, _ddy);                 \
+        else                                                                                    \
+            _out = _none;                                                                       \
+    }while(false)
+
+float border_noise(vec2 pos)
+{
+    vec2 cell = floor(pos), part = smoothstep(0.0, 1.0, pos - cell);
+    ivec2 base = ivec2(cell);
+    vec4 corners = vec4(
+        border_hash(base) & 0xffffu, border_hash(base + ivec2(1, 0)) & 0xffffu,
+        border_hash(base + ivec2(0, 1)) & 0xffffu, border_hash(base + ivec2(1, 1)) & 0xffffu
+    ) / 65535.0;
+    return mix(mix(corners.x, corners.y, part.x), mix(corners.z, corners.w, part.x), part.y);
+}
+
+/* From 0 to 1, changing over some tens of units */
+float border_patches(vec2 pos)
+{
+    return border_noise(pos / 70.0) * 0.6 + border_noise(pos / 27.0 + 40.0) * 0.25 
+         + border_noise(pos / 9.0 + 80.0) * 0.15;
+}
+
+/* How much of the ground of the borders there is to see: none at the edge of 
+ * the map, and nothing else past the line that runs along it
+ */
+float border_share(vec3 ws_pos)
+{
+    if(from_vertex.mat_idx < 0)
+        return 1.0;
+    float dist = distance(clamped_to_map(ws_pos).xz, ws_pos.xz);
+    if(dist >= BORDER_PATCH_FAR)
+        return 1.0;
+    float relief = height_at_pos(ws_pos);
+
+    float share = 1.0;
+    if(dist < BORDER_LINE_FAR + BORDER_LINE_SOFT) {
+        float ragged = border_noise(ws_pos.xz / 19.0) * 0.5 + border_noise(ws_pos.zx / 6.5 + 70.0) * 0.3
+                     + relief * 0.2;
+        float line = mix(BORDER_LINE_NEAR, BORDER_LINE_FAR, smoothstep(0.2, 0.8, ragged));
+        share = smoothstep(line - BORDER_LINE_SOFT, line + BORDER_LINE_SOFT, dist);
+        if(share <= 0.0)
+            return 0.0;
     }
+
+    /* The fine noise only where it can still make a patch */
+    float rare = mix(0.46, 0.80, dist / BORDER_PATCH_FAR);
+    float patches = border_noise(ws_pos.xz / 12.0 + 30.0) * 0.55 + relief * 0.15;
+    if(patches + 0.3 <= rare - 0.07)
+        return share;
+    patches += border_noise(ws_pos.zx / 4.5 + 110.0) * 0.3;
+    float bare = 1.0 - smoothstep(rare - 0.07, rare + 0.07, patches);
+    return min(share, max(bare, smoothstep(BORDER_PATCH_FAR - 10.0, BORDER_PATCH_FAR, dist)));
+}
+
+vec4 border_material(int mat, int wang, vec2 st, vec2 ddx, vec2 ddy, float splat_alpha, inout vec3 tn, float weight)
+{
+    vec4 color, relief;
+    BORDER_FETCH(tex_array, mat, wang, st, ddx, ddy, vec4(0.0), color);
+    BORDER_FETCH(norm_array, mat, wang, st, ddx, ddy, vec4(0.5, 0.5, 1.0, 0.5), relief);
+    tn = mix(tn, relief.rgb * 2.0 - 1.0, weight);
+
+    int splat = splats[mat];
+    if(splat != SPLAT_NONE) {
+        vec4 accent;
+        BORDER_FETCH(tex_array, splat, wang, st, ddx, ddy, vec4(0.0), accent);
+        color = mix(color, accent, splat_alpha);
+    }
+    return color;
+}
+
+vec4 border_texture_val(vec3 ws_pos, vec2 ddx, vec2 ddy, out vec3 tn)
+{
+    vec2 pos = vec2(map_pos.x - ws_pos.x, ws_pos.z - map_pos.y) / vec2(X_COORDS_PER_TILE, Z_COORDS_PER_TILE);
+    vec2 tile = floor(pos);
+    vec2 st = pos - tile;
+    int wang = border_wang_idx(ivec2(tile.yx));
+
+    float ragged = height_at_pos(ws_pos) - 0.5;
+    float splat_alpha = splat_alpha_at_pos(ws_pos);
+    float bed = 1.0 - smoothstep(-3.0, -0.5, ws_pos.y);
+
+    tn = vec3(0.0, 0.0, 1.0);
+    vec4 color = vec4(0.0);
+    float patches = smoothstep(0.60, 0.66, border_patches(ws_pos.zx + 500.0) + ragged * 0.06);
+    if(patches < 1.0)
+        color = border_material(border_mats[0], wang, st, ddx, ddy, splat_alpha, tn, 1.0);
+    if(patches > 0.0)
+        color = mix(color, border_material(border_mats[1], wang, st, ddx, ddy, splat_alpha, tn, patches), patches);
+    if(bed > 0.0)
+        color = mix(color, border_material(border_mats[2], wang, st, ddx, ddy, splat_alpha, tn, bed), bed);
+    return color;
+}
+
 #endif
 
-    /* Parallax: offset the sampling UV along the tangent-space view by the alpha height,
-     * so raised relief occludes recessed. The terrain UV maps to world XZ (normal = +Y),
-     * so the tangent-space view is a swizzle of the world view direction. */
-    vec3 pview = to_viewer(from_vertex.world_pos);
-    float pheight = normal_val_raw(from_vertex.mat_idx, from_vertex.wang_index, from_vertex.uv).a;
-    vec2 puv = from_vertex.uv - (vec2(pview.x, pview.z) / max(pview.y, 0.3)) * (pheight - 0.5) * PARALLAX_SCALE;
-
+/* The colour of the tile, as its blend modes have it. 'puv' is the UV moved by the parallax. */
+vec4 tile_texture_val(vec2 puv)
+{
     vec4 tex_color;
 
     switch(from_vertex.blend_mode & 0x3) {
@@ -886,8 +1057,7 @@ void main()
         tex_color = texture_val(from_vertex.mat_idx, from_vertex.wang_index, puv);
         break;
     default:
-        o_frag_color = vec4(1.0, 0.0, 1.0, 1.0);
-        return;
+        return vec4(1.0, 0.0, 1.0, 1.0);
     }
 
     /* Noisy hard edge: where the cardinally-adjacent tile across this side has EDGE
@@ -922,6 +1092,53 @@ void main()
         if(seam > 0.5 && nbr_mat > from_vertex.mat_idx)
             tex_color = texture_val(nbr_mat, from_vertex.wang_index, puv);
     }
+    return tex_color;
+}
+
+void main()
+{
+#if !defined(TERRAIN_BAKE_SRC)
+#if defined(TERRAIN_BORDER)
+    float tf = border_tint(from_vertex.world_pos);
+#else
+    ivec4 td = tile_desc_at(from_vertex.world_pos);
+    float tf = tint_factor(td, from_vertex.uv);
+#endif
+
+    if(tf == 0.0) {
+        o_frag_color = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+#endif
+
+#if defined(TERRAIN_BORDER)
+    vec2 ddx = dFdx(from_vertex.world_pos.xz) * vec2(-1.0 / X_COORDS_PER_TILE, 1.0 / Z_COORDS_PER_TILE);
+    vec2 ddy = dFdy(from_vertex.world_pos.xz) * vec2(-1.0 / X_COORDS_PER_TILE, 1.0 / Z_COORDS_PER_TILE);
+    float share = border_share(from_vertex.world_pos);
+#else
+    const float share = 0.0;
+#endif
+
+    vec4 tex_color = vec4(0.0);
+    vec3 tn = vec3(0.0, 0.0, 1.0);
+    if(share < 1.0) {
+        /* Parallax: offset the sampling UV along the tangent-space view by the alpha height,
+         * so raised relief occludes recessed. The terrain UV maps to world XZ (normal = +Y),
+         * so the tangent-space view is a swizzle of the world view direction. */
+        vec3 pview = to_viewer(from_vertex.world_pos);
+        float pheight = normal_val_raw(from_vertex.mat_idx, from_vertex.wang_index, from_vertex.uv).a;
+        vec2 puv = from_vertex.uv - (vec2(pview.x, pview.z) / max(pview.y, 0.3)) * (pheight - 0.5) * PARALLAX_SCALE;
+        tex_color = tile_texture_val(puv);
+        tn = normal_val_raw(from_vertex.mat_idx, from_vertex.wang_index, puv).rgb * 2.0 - 1.0;
+    }
+#if defined(TERRAIN_BORDER)
+    if(share > 0.0) {
+        vec3 border_tn;
+        vec4 color = border_texture_val(from_vertex.world_pos, ddx, ddy, border_tn);
+        tex_color = mix(tex_color, color, share);
+        tn = mix(tn, border_tn, share);
+    }
+#endif
 
     /* Simple alpha test to reject transparent pixels (with mipmapping) */
     tex_color.rgb *= tex_color.a;
@@ -931,6 +1148,9 @@ void main()
     /* We increase the amount of ambient light that taller tiles get, in order to make
      * them not blend with lower terrain. */
     float height = from_vertex.world_pos.y / Y_COORDS_PER_TILE;
+#if defined(TERRAIN_BORDER)
+    height = mix(height, min(height, BORDER_LIT_HEIGHT), share);
+#endif
 
     /* Ambient calculations */
     vec3 ambient = (TERRAIN_AMBIENT + height * EXTRA_AMBIENT_PER_LEVEL) * ambient_color;
@@ -938,12 +1158,15 @@ void main()
     /* Perturb the geometric normal with the heightmap slope (gated by no_bump_map); the
      * per-texture relief is blended in below. A flat (0,0,1) sample is a no-op. */
     vec3 normal = from_vertex.normal;
-    if(from_vertex.no_bump_map == 0) {
+    float bump = (from_vertex.no_bump_map == 0) ? 1.0 : 0.0;
+#if defined(TERRAIN_BORDER)
+    bump = max(bump, share);
+#endif
+    if(bump > 0.0) {
         vec3 heightmap_normal = normal_at_pos(from_vertex.world_pos);
-        normal = normalize(normal + heightmap_normal * HEIGHT_MAP_WEIGHT);
+        normal = normalize(normal + heightmap_normal * HEIGHT_MAP_WEIGHT * bump);
     }
 
-    vec3 tn = normal_val_raw(from_vertex.mat_idx, from_vertex.wang_index, puv).rgb * 2.0 - 1.0;
     /* Tangent frame for the Y-up terrain surface (uv maps to world XZ), built from the
      * current normal so it also works on ramps. */
     vec3 tangent = normalize(cross(vec3(0.0, 0.0, 1.0), normal));
