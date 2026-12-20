@@ -122,6 +122,16 @@ VEC_IMPL(static inline, run, struct anchor_run)
 VEC_TYPE(win, struct nk_window*)
 VEC_IMPL(static inline, win, struct nk_window*)
 
+/* What the engine drew in the last frame of a viewed replay that ran */
+struct engine_frame{
+    struct nk_draw_list list;
+    struct nk_buffer    cmds;
+    struct nk_buffer    verts;
+    struct nk_buffer    elems;
+    unsigned long       frame;
+    bool                filled;
+};
+
 /* A frame of the scripts' windows as the script thread drew it: the draw
  * list it was converted into, and the style it was drawn in. The script
  * thread fills the one that is not shown and then shows it; the main thread
@@ -206,6 +216,7 @@ static SDL_mutex                   *s_lock;
 static SDL_mutex                   *s_script_lock;
 static vec_sdlev_t                  s_script_input;
 static vec_sdlev_t                  s_script_events;
+static struct engine_frame          s_engine_kept;
 static struct script_frame          s_script_frames[2];
 static int                          s_script_shown = -1;
 static vec_td_t                     s_script_labels;
@@ -437,6 +448,21 @@ static int bot_y_point(struct rect from_bounds, vec2_t from_res, vec2_t to_res, 
     }
     default:
         return (assert(0),0);
+    }
+}
+
+/* The render thread frees what each command carries once it is drawn: a list
+ * shown more than once is given copies */
+static void draw_list_copy_userdata(struct nk_draw_list *dl)
+{
+    const struct nk_draw_command *cmd;
+    nk_draw_list_foreach(cmd, dl, dl->buffer) {
+        if(!cmd->userdata.ptr)
+            continue;
+        void *copy = malloc(sizeof(struct nk_command_userdata));
+        if(copy)
+            memcpy(copy, cmd->userdata.ptr, sizeof(struct nk_command_userdata));
+        ((struct nk_draw_command*)cmd)->userdata.ptr = copy;
     }
 }
 
@@ -793,6 +819,64 @@ static struct nk_convert_config ui_convert_config(void)
     return config;
 }
 
+static void engine_frame_clear(void)
+{
+    struct engine_frame *ef = &s_engine_kept;
+    if(ef->filled) {
+        const struct nk_draw_command *cmd;
+        nk_draw_list_foreach(cmd, &ef->list, &ef->cmds) {
+            free(cmd->userdata.ptr);
+        }
+    }
+    PF_FREE(ef->cmds.memory.ptr);
+    PF_FREE(ef->verts.memory.ptr);
+    PF_FREE(ef->elems.memory.ptr);
+    memset(ef, 0, sizeof(*ef));
+}
+
+static bool buffer_copy(struct nk_buffer *dst, const struct nk_buffer *src, size_t size)
+{
+    *dst = *src;
+    if(!(dst->memory.ptr = PF_MALLOC(size ? size : 1)))
+        return false;
+    memcpy(dst->memory.ptr, src->memory.ptr, size);
+    return true;
+}
+
+/* Keeps a copy of what the engine drew this frame */
+static void engine_frame_keep(const struct nk_draw_list *dl)
+{
+    struct engine_frame *ef = &s_engine_kept;
+    engine_frame_clear();
+    if(dl->element_count == 0)
+        return;
+    /* The commands are laid out from the end of their buffer, so it is copied whole */
+    bool copied = buffer_copy(&ef->cmds, dl->buffer, dl->buffer->memory.size);
+    copied = buffer_copy(&ef->verts, dl->vertices, dl->vertices->allocated) && copied;
+    copied = buffer_copy(&ef->elems, dl->elements, dl->elements->allocated) && copied;
+    if(!copied) {
+        engine_frame_clear();
+        return;
+    }
+    ef->list = *dl;
+    ef->list.buffer = &ef->cmds;
+    ef->list.vertices = &ef->verts;
+    ef->list.elements = &ef->elems;
+    draw_list_copy_userdata(&ef->list);
+    ef->frame = g_frame_idx;
+    ef->filled = true;
+}
+
+static void *engine_frame_push(void)
+{
+    const struct engine_frame *ef = &s_engine_kept;
+    if(!ef->filled || g_frame_idx - ef->frame > 1)
+        return NULL;
+    struct nk_draw_list *dl = push_draw_list(&ef->list);
+    draw_list_copy_userdata(dl);
+    return dl;
+}
+
 /* Turns what was drawn into a context this frame into a draw list for the
  * render thread, or returns NULL if nothing was
  */
@@ -811,6 +895,9 @@ static void *ui_convert(struct nk_context *ctx)
 
     nk_convert(ctx, &cmds, &vbuf, &ebuf, &config);
 
+    /* A replay's frame may be held, and is drawn again with nothing of it run */
+    if(ctx == &s_ctx && Input_Viewing())
+        engine_frame_keep(&ctx->draw_list);
     void *ret = (ctx->draw_list.element_count > 0) ? push_draw_list(&ctx->draw_list) : NULL;
     nk_buffer_free(&cmds);
     nk_clear(ctx);
@@ -1137,15 +1224,7 @@ static void *script_frame_push(bool hud_only)
         struct nk_draw_list *dl = push_draw_list(list);
         if(!hud_only)
             anchor_runs_apply(dl, &sf->runs);
-        const struct nk_draw_command *cmd;
-        nk_draw_list_foreach(cmd, dl, dl->buffer) {
-            if(!cmd->userdata.ptr)
-                continue;
-            void *copy = malloc(sizeof(struct nk_command_userdata));
-            if(copy)
-                memcpy(copy, cmd->userdata.ptr, sizeof(struct nk_command_userdata));
-            ((struct nk_draw_command*)cmd)->userdata.ptr = copy;
-        }
+        draw_list_copy_userdata(dl);
         ret = dl;
     }
     SDL_UnlockMutex(s_script_lock);
@@ -1155,7 +1234,8 @@ static void *script_frame_push(bool hud_only)
 static void ui_render(void *user, void *event)
 {
     enum ui_render_mode mode = (enum ui_render_mode)((uintptr_t)user);
-    void *engine = ui_convert(&s_ctx);
+    bool held = (mode == UI_RENDER_MODE_NORMAL) && Input_ViewStill();
+    void *engine = held ? engine_frame_push() : ui_convert(&s_ctx);
     /* Nothing draws the scripts' windows while a session loads */
     bool hud_only = Input_ViewHidesUI();
     void *script = (mode == UI_RENDER_MODE_NORMAL) ? script_frame_push(hud_only) : NULL;
@@ -1291,6 +1371,7 @@ void UI_Shutdown(void)
     memset(&s_ctx, 0, sizeof(s_ctx));
     nk_free(&s_script_ctx);
     memset(&s_script_ctx, 0, sizeof(s_script_ctx));
+    engine_frame_clear();
     nk_free(&s_view_ctx);
     memset(&s_view_ctx, 0, sizeof(s_view_ctx));
     for(int i = 0; i < ARR_SIZE(s_script_frames); i++) {

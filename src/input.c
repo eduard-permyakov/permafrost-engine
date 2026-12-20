@@ -77,6 +77,8 @@
 #define VIEW_SKIP_MAX_MS    (50)
 /* How far a viewer may fall behind the pace asked and still catch up, in ms of real time */
 #define VIEW_BEHIND_MAX_MS  (100)
+/* The longest the viewer sleeps between its own frames, which take its controls' input */
+#define VIEW_HOLD_MS        (30)
 #define MAX_TREE_DEPTH      (8)
 /* What ends a saved session that carries its replay: the replay's size and this */
 #define SAVE_REPLAY_MAGIC   "PFRPSAV"
@@ -163,6 +165,8 @@ struct scan{
     uint32_t                 save_len;
     uint64_t                 tree_hash;
     char                     engine[64];
+    /* How long it takes to watch at speed 1 */
+    uint32_t                 watch_ms;
     /* Later parts are from another engine or other scripts than the first */
     bool                     mixed;
     /* The session stack's depth where the recording began */
@@ -319,9 +323,9 @@ static struct{
     uint64_t            shown;
     uint64_t            diverged_tick;
     uint32_t            duration_ms;
-    uint32_t            first_ms;
-    /* The frame's time since the replay's start, the loading between its segments left out */
-    uint32_t            rel_ms;
+    uint32_t            last_frame_ms;
+    /* How long the frames so far take to watch at speed 1, see frame_watch_ms() */
+    double              rel_ms;
     bool                new_segment;
     /* The session is being loaded where the recorded one was */
     bool                loading;
@@ -516,6 +520,15 @@ static void live_poll(struct poll_state *out)
 static uint32_t live_ticks(void)
 {
     return SDL_GetTicks() + s_live_ticks_offset;
+}
+
+/* How long a frame takes to watch at speed 1: the game time of its ticks,
+ * whatever speed the game was recorded at, or the frame's own time where the
+ * game stood still
+ */
+static double frame_watch_ms(int32_t nticks, uint32_t elapsed_ms)
+{
+    return (nticks > 0) ? nticks * 1000.0 / SIM_TICK_HZ : elapsed_ms;
 }
 
 static void live_clock(struct frame_clock *out)
@@ -1238,6 +1251,7 @@ static bool scan_journal(const struct bytes *in, struct scan *out, char *err, si
 
     /* The time is the frames' own: each segment's clock starts anywhere */
     uint32_t first_ms = 0, last_ms = 0;
+    double watch_ms = 0.0;
     bool seg_begins = true;
     out->end = pos;
     while(get_tlv(in->data, in->size, &pos, &tag, &len)) {
@@ -1256,11 +1270,12 @@ static bool scan_journal(const struct bytes *in, struct scan *out, char *err, si
             size_t cpos = 0;
             uint8_t ctag;
             uint32_t clen;
+            int32_t nticks = 0;
+            uint32_t elapsed_ms = 0;
             while(get_tlv(data, len, &cpos, &ctag, &clen)) {
                 const uint8_t *val = data + cpos;
                 cpos += clen;
                 if(ctag == CH_SCHED && clen == sizeof(int32_t) + sizeof(float)) {
-                    int32_t nticks;
                     memcpy(&nticks, val, sizeof(nticks));
                     out->info.ticks += (nticks > 0) ? nticks : 0;
                 }else if(ctag == CH_CLOCK && clen == sizeof(struct frame_clock)) {
@@ -1269,11 +1284,14 @@ static bool scan_journal(const struct bytes *in, struct scan *out, char *err, si
                     if(seg_begins) {
                         out->info.duration_ms += last_ms - first_ms;
                         first_ms = clock.ticks_ms;
+                        last_ms = first_ms;
                         seg_begins = false;
                     }
+                    elapsed_ms = clock.ticks_ms - last_ms;
                     last_ms = clock.ticks_ms;
                 }
             }
+            watch_ms += frame_watch_ms(nticks, elapsed_ms);
             out->info.frames++;
         }else if(tag == REC_HEADER) {
             seg_begins = true;
@@ -1297,6 +1315,7 @@ static bool scan_journal(const struct bytes *in, struct scan *out, char *err, si
     pf_strlcpy(out->info.script, out->start.script, sizeof(out->info.script));
     out->info.from_save = (out->start.kind == INPUT_START_SAVE);
     out->info.duration_ms += last_ms - first_ms;
+    out->watch_ms = (uint32_t)watch_ms;
     out->info.width = out->window[0];
     out->info.height = out->window[1];
     return true;
@@ -1803,8 +1822,8 @@ static void view_controls(void)
     s_view.shown++;
 }
 
-/* The next recorded frame's time since the first, or false at the journal's end */
-static bool view_peek_frame_ms(uint32_t *out)
+/* How long the next recorded frame takes to watch, or false at the journal's end */
+static bool view_peek_frame_ms(double *out)
 {
     size_t pos = s_in_pos;
     uint8_t tag;
@@ -1815,16 +1834,22 @@ static bool view_peek_frame_ms(uint32_t *out)
     size_t cpos = 0;
     uint8_t ctag;
     uint32_t clen;
+    int32_t nticks = 0;
+    bool has_clock = false;
+    struct frame_clock clock;
     while(get_tlv(data, len, &cpos, &ctag, &clen)) {
-        if(ctag == CH_CLOCK && clen == sizeof(struct frame_clock)) {
-            struct frame_clock clock;
+        if(ctag == CH_CLOCK && clen == sizeof(clock)) {
             memcpy(&clock, data + cpos, sizeof(clock));
-            *out = clock.ticks_ms - s_view.first_ms;
-            return true;
+            has_clock = true;
+        }else if(ctag == CH_SCHED && clen == sizeof(int32_t) + sizeof(float)) {
+            memcpy(&nticks, data + cpos, sizeof(nticks));
         }
         cpos += clen;
     }
-    return false;
+    if(!has_clock)
+        return false;
+    *out = frame_watch_ms(nticks, clock.ticks_ms - s_view.last_frame_ms);
+    return true;
 }
 
 /* Starts the viewing asked for: false with the reason when it cannot */
@@ -1875,7 +1900,7 @@ static bool view_start(const char *path, int speed, enum input_view_end at_end, 
     s_view.automatic = scan.start.automatic;
     s_view.total_frames = scan.info.frames;
     s_view.total_ticks = scan.info.ticks;
-    s_view.duration_ms = scan.info.duration_ms;
+    s_view.duration_ms = scan.watch_ms;
     s_view.base_depth = scan.depth;
     s_view.rec_w = scan.window[0];
     s_view.rec_h = scan.window[1];
@@ -1908,6 +1933,17 @@ static void view_frame_begin(void)
     s_view.last_live_ms = now;
     s_view.skip_render = false;
     s_view.still = (s_view.paused || s_view.ended || s_view.returning);
+
+    /* A frame recorded with many ticks is held for as long as they take, the controls at work meanwhile */
+    float held_speed = s_view_speeds[s_view.speed];
+    if(!s_view.still && s_view.has_first && held_speed > 0.0f && s_view.rel_ms > s_view.play_ms) {
+        s_view.play_ms = MIN(s_view.play_ms + live_dt * held_speed, s_view.rel_ms);
+        if(s_view.rel_ms > s_view.play_ms) {
+            SDL_Delay(MIN((uint32_t)((s_view.rel_ms - s_view.play_ms) / held_speed), VIEW_HOLD_MS));
+            s_view.still = true;
+        }
+        live_dt = 0;
+    }
 
     if(!s_view.still) {
         uint8_t end;
@@ -1945,13 +1981,15 @@ static void view_frame_begin(void)
         }
         if(s_view.new_segment) {
             s_view.new_segment = false;
-            s_view.first_ms = s_clock.ticks_ms - s_view.rel_ms;
+            s_view.last_frame_ms = s_clock.ticks_ms;
         }
         float speed = s_view_speeds[s_view.speed];
-        uint32_t rel = s_clock.ticks_ms - s_view.first_ms;
-        s_view.rel_ms = rel;
-        uint32_t next_rel;
-        bool has_next = view_peek_frame_ms(&next_rel);
+        s_view.rel_ms += frame_watch_ms(s_rframe.has_sched ? s_rframe.nticks : 0,
+            s_clock.ticks_ms - s_view.last_frame_ms);
+        s_view.last_frame_ms = s_clock.ticks_ms;
+        double rel = s_view.rel_ms;
+        double next_ms;
+        bool has_next = view_peek_frame_ms(&next_ms);
         bool shown_lately = (now - s_view.last_shown_ms < VIEW_SKIP_MAX_MS);
 
         if(speed == 0.0f) {
@@ -1965,13 +2003,14 @@ static void view_frame_begin(void)
             s_view.play_ms = MIN(s_view.play_ms, rel + VIEW_BEHIND_MAX_MS * speed);
             if(rel > s_view.play_ms) {
                 uint32_t wait = (uint32_t)((rel - s_view.play_ms) / speed);
-                if(wait > 0)
-                    SDL_Delay(MIN(wait, 250));
-                s_view.play_ms = rel;
-                s_view.last_live_ms = SDL_GetTicks();
+                if(wait <= VIEW_HOLD_MS) {
+                    SDL_Delay(wait);
+                    s_view.play_ms = rel;
+                    s_view.last_live_ms = SDL_GetTicks();
+                }
             }else{
                 /* Behind the pace: the frame is run and the next one shown instead */
-                s_view.skip_render = has_next && shown_lately && (next_rel <= s_view.play_ms);
+                s_view.skip_render = has_next && shown_lately && (rel + next_ms <= s_view.play_ms);
             }
         }
     }
