@@ -3896,6 +3896,19 @@ static void lanes_publish(void)
 /* Judges the next 'n' requests of the judging pass, those met since it began passed over */
 static void judging_run(size_t n)
 {
+    /* A cart may have been lost since the pass began */
+    for(int f = 0; f < MAX_FACTIONS; f++) {
+        struct cart_fleet *fleet = &s_judging.fleets[f];
+        int kept = 0;
+        for(int c = 0; c < fleet->ncarts; c++) {
+            uint32_t uid = fleet->carts[c].uid;
+            if(G_EntityExists(uid) && !G_EntityIsZombie(uid)) {
+                fleet->carts[kept++] = fleet->carts[c];
+            }
+        }
+        fleet->ncarts = kept;
+    }
+
     spare_hold();
     vec_entity_t none;
     vec_entity_init(&none);
