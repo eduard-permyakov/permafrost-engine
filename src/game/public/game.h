@@ -1377,6 +1377,7 @@ bool   G_Region_Explored(const char *name, uint16_t player_mask, bool *out);
 enum road_kind{
     ROAD_KIND_DIRT,
     ROAD_KIND_PLANK,
+    ROAD_NUM_KINDS,
 };
 
 /* The neighbours a road tile leads to, named by the direction on the road grid 
@@ -1431,10 +1432,11 @@ bool   G_Roads_Buildable(struct road_desc rd, int faction_id);
 void   G_Roads_SetRefused(size_t ntiles, const struct road_desc tiles[]);
 void   G_Roads_SetRender(bool on);
 
-/* NULL removes the decals from the roads 
+/* The images of one kind of road. NULL removes them: plank roads are then drawn as 
+ * dirt ones, and those not at all.
  */
-bool   G_Roads_SetTileset(const struct road_tileset *tileset);
-bool   G_Roads_GetTileset(struct road_tileset *out);
+bool   G_Roads_SetTileset(enum road_kind kind, const struct road_tileset *tileset);
+bool   G_Roads_GetTileset(enum road_kind kind, struct road_tileset *out);
 bool   G_Roads_GetRender(void);
 
 /* Draws the lines between road tiles about the cursor, or about the point

@@ -122,8 +122,8 @@ static uint32_t            *s_decal_ids;
 static vec_road_idx_t       s_stale;
 
 /* Kept across maps, as it is set up by the scripts */
-static struct road_tileset  s_tileset;
-static bool                 s_has_tileset;
+static struct road_tileset  s_tilesets[ROAD_NUM_KINDS];
+static bool                 s_has_tileset[ROAD_NUM_KINDS];
 /* Whether the map's decals keep the tileset's images loaded, so that a tile 
  * taking on a new shape never has to wait for its image */
 static bool                 s_tileset_retained;
@@ -221,9 +221,11 @@ static void mark_all_stale(void)
 /* A stable pick among the variants, so a tile keeps its look across saves */
 static const char *tile_image(struct road_desc rd, uint8_t links)
 {
-    int nvariants = s_tileset.nvariants[links];
+    bool plank = (*tile_at(rd) & ROAD_PLANK) && s_has_tileset[ROAD_KIND_PLANK];
+    const struct road_tileset *tileset = &s_tilesets[plank ? ROAD_KIND_PLANK : ROAD_KIND_DIRT];
+    int nvariants = tileset->nvariants[links];
     uint32_t hash = ((uint32_t)rd.r * 73856093u) ^ ((uint32_t)rd.c * 19349663u);
-    return s_tileset.paths[links][(hash >> 4) % nvariants];
+    return tileset->paths[links][(hash >> 4) % nvariants];
 }
 
 static void refresh_decal(int idx)
@@ -231,7 +233,7 @@ static void refresh_decal(int idx)
     struct road_desc rd = (struct road_desc){idx / s_cols, idx % s_cols};
     uint32_t *id = &s_decal_ids[idx];
 
-    if(!present(rd) || !s_has_tileset) {
+    if(!present(rd) || !s_has_tileset[ROAD_KIND_DIRT]) {
         if(*id != NULL_DECAL_ID)
             M_Decal_RemoveInternal(*id);
         *id = NULL_DECAL_ID;
@@ -598,15 +600,16 @@ static void retain_tileset(bool retain)
 {
     if(s_tileset_retained == retain)
         return;
-    for(int m = 0; s_has_tileset && m < ROAD_NUM_MASKS; m++) {
-        for(int v = 0; v < s_tileset.nvariants[m]; v++) {
+    for(int k = 0; k < ROAD_NUM_KINDS; k++) {
+    for(int m = 0; s_has_tileset[k] && m < ROAD_NUM_MASKS; m++) {
+        for(int v = 0; v < s_tilesets[k].nvariants[m]; v++) {
             if(retain) {
-                M_Decal_RetainImage(s_tileset.paths[m][v]);
+                M_Decal_RetainImage(s_tilesets[k].paths[m][v]);
             }else{
-                M_Decal_ReleaseImage(s_tileset.paths[m][v]);
+                M_Decal_ReleaseImage(s_tilesets[k].paths[m][v]);
             }
         }
-    }
+    }}
     s_tileset_retained = retain;
 }
 
@@ -705,8 +708,7 @@ bool G_Roads_Init(const struct map *map)
 
     E_Global_Register(EVENT_RENDER_3D_POST, on_render_3d, NULL, G_ALL);
     E_Global_Register(EVENT_UPDATE_START, on_update_start, NULL, G_ALL);
-    if(s_has_tileset)
-        retain_tileset(true);
+    retain_tileset(true);
     return true;
 
 fail:
@@ -877,6 +879,7 @@ bool G_Roads_SetKind(struct road_desc rd, enum road_kind kind)
     }else{
         *tile_at(rd) &= ~ROAD_PLANK;
     }
+    mark_stale(rd);
     return true;
 }
 
@@ -1022,7 +1025,7 @@ void G_Roads_SetPlacementGrid(bool on, const vec2_t *centre)
     s_grid_built = false;
 }
 
-bool G_Roads_SetTileset(const struct road_tileset *tileset)
+bool G_Roads_SetTileset(enum road_kind kind, const struct road_tileset *tileset)
 {
     if(tileset) {
         for(int m = 0; m < ROAD_NUM_MASKS; m++) {
@@ -1038,47 +1041,52 @@ bool G_Roads_SetTileset(const struct road_tileset *tileset)
     if(s_map)
         retain_tileset(false);
     if(tileset)
-        s_tileset = *tileset;
-    s_has_tileset = (tileset != NULL);
+        s_tilesets[kind] = *tileset;
+    s_has_tileset[kind] = (tileset != NULL);
 
     if(s_map) {
-        if(s_has_tileset)
-            retain_tileset(true);
+        retain_tileset(true);
         mark_all_stale();
     }
     return true;
 }
 
-bool G_Roads_GetTileset(struct road_tileset *out)
+bool G_Roads_GetTileset(enum road_kind kind, struct road_tileset *out)
 {
-    if(!s_has_tileset)
+    if(!s_has_tileset[kind])
         return false;
-    *out = s_tileset;
+    *out = s_tilesets[kind];
+    return true;
+}
+
+static bool save_tileset(struct SDL_RWops *stream, enum road_kind kind, const char *key)
+{
+    struct attr has_tileset = (struct attr){
+        .type = TYPE_BOOL,
+        .val.as_bool = s_has_tileset[kind]
+    };
+    CHK_TRUE_RET(Attr_Write(stream, &has_tileset, key));
+
+    for(int m = 0; s_has_tileset[kind] && m < ROAD_NUM_MASKS; m++) {
+
+        struct attr nvariants = (struct attr){
+            .type = TYPE_INT,
+            .val.as_int = s_tilesets[kind].nvariants[m]
+        };
+        CHK_TRUE_RET(Attr_Write(stream, &nvariants, "nvariants"));
+
+        for(int v = 0; v < s_tilesets[kind].nvariants[m]; v++) {
+            struct attr path = (struct attr){ .type = TYPE_STRING };
+            pf_strlcpy(path.val.as_string, s_tilesets[kind].paths[m][v], sizeof(path.val.as_string));
+            CHK_TRUE_RET(Attr_Write(stream, &path, "path"));
+        }
+    }
     return true;
 }
 
 bool G_Roads_SaveState(struct SDL_RWops *stream)
 {
-    struct attr has_tileset = (struct attr){
-        .type = TYPE_BOOL,
-        .val.as_bool = s_has_tileset
-    };
-    CHK_TRUE_RET(Attr_Write(stream, &has_tileset, "has_tileset"));
-
-    for(int m = 0; s_has_tileset && m < ROAD_NUM_MASKS; m++) {
-
-        struct attr nvariants = (struct attr){
-            .type = TYPE_INT,
-            .val.as_int = s_tileset.nvariants[m]
-        };
-        CHK_TRUE_RET(Attr_Write(stream, &nvariants, "nvariants"));
-
-        for(int v = 0; v < s_tileset.nvariants[m]; v++) {
-            struct attr path = (struct attr){ .type = TYPE_STRING };
-            pf_strlcpy(path.val.as_string, s_tileset.paths[m][v], sizeof(path.val.as_string));
-            CHK_TRUE_RET(Attr_Write(stream, &path, "path"));
-        }
-    }
+    CHK_TRUE_RET(save_tileset(stream, ROAD_KIND_DIRT, "has_tileset"));
 
     struct attr num_roads = (struct attr){
         .type = TYPE_INT,
@@ -1123,14 +1131,13 @@ bool G_Roads_SaveState(struct SDL_RWops *stream)
         .val.as_float = s_plank_bonus
     };
     CHK_TRUE_RET(Attr_Write(stream, &plank_bonus, "plank_bonus"));
+    CHK_TRUE_RET(save_tileset(stream, ROAD_KIND_PLANK, "has_plank_tileset"));
     return true;
 }
 
-bool G_Roads_LoadState(struct SDL_RWops *stream)
+static bool load_tileset(struct SDL_RWops *stream, enum road_kind kind)
 {
     struct attr attr;
-    G_Roads_Clear();
-
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_BOOL);
     const bool has_tileset = attr.val.as_bool;
@@ -1152,9 +1159,18 @@ bool G_Roads_LoadState(struct SDL_RWops *stream)
     }
 
     /* Images missing since the save leave the roads undrawn */
-    if(!G_Roads_SetTileset(has_tileset ? tileset : NULL)) {
-        G_Roads_SetTileset(NULL);
+    if(!G_Roads_SetTileset(kind, has_tileset ? tileset : NULL)) {
+        G_Roads_SetTileset(kind, NULL);
     }
+    return true;
+}
+
+bool G_Roads_LoadState(struct SDL_RWops *stream)
+{
+    struct attr attr;
+    G_Roads_Clear();
+
+    CHK_TRUE_RET(load_tileset(stream, ROAD_KIND_DIRT));
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
@@ -1191,6 +1207,10 @@ bool G_Roads_LoadState(struct SDL_RWops *stream)
         CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
         CHK_TRUE_RET(attr.type == TYPE_FLOAT);
         s_plank_bonus = attr.val.as_float;
+    }
+
+    if(Attr_NextKeyIs(stream, "has_plank_tileset")) {
+        CHK_TRUE_RET(load_tileset(stream, ROAD_KIND_PLANK));
     }
 
     drop_one_sided_links();

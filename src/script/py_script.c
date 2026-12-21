@@ -165,7 +165,7 @@ static PyObject *PyPf_hide_roads(PyObject *self);
 static PyObject *PyPf_show_placement_grid(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_cluster_preview(PyObject *self, PyObject *args);
 static PyObject *PyPf_set_road_tileset(PyObject *self, PyObject *args);
-static PyObject *PyPf_get_road_tileset(PyObject *self);
+static PyObject *PyPf_get_road_tileset(PyObject *self, PyObject *args);
 static PyObject *PyPf_load_scene(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_open_url(PyObject *self, PyObject *args);
 static PyObject *PyPf_preload_pfobj(PyObject *self, PyObject *args);
@@ -661,11 +661,11 @@ static PyMethodDef pf_module_methods[] = {
     "ROAD_LINK_* flags of a tile, each an image path (relative to the base directory) or a list "
     "of up to 4 variant image paths. Each image covers a whole road tile, with its top edge "
     "towards ROAD_LINK_UP and its right edge towards ROAD_LINK_RIGHT. None stops drawing the "
-    "roads."},
+    "roads. A ROAD_KIND_* may follow: plank roads without images of their own are drawn as dirt ones."},
 
     {"get_road_tileset", 
-    (PyCFunction)PyPf_get_road_tileset, METH_NOARGS,
-    "Returns the road tileset as a list of 16 lists of image paths, or None when there is none."},
+    (PyCFunction)PyPf_get_road_tileset, METH_VARARGS,
+    "Returns the tileset of a ROAD_KIND_* (the dirt roads' by default) as a list of 16 lists of image paths, or None when there is none."},
 
     {"load_scene", 
     (PyCFunction)PyPf_load_scene, METH_VARARGS | METH_KEYWORDS,
@@ -2983,13 +2983,15 @@ static bool parse_tileset_entry(PyObject *entry, struct road_tileset *ts, int ma
 static PyObject *PyPf_set_road_tileset(PyObject *self, PyObject *args)
 {
     PyObject *list;
-    if(!PyArg_ParseTuple(args, "O", &list)) {
-        PyErr_SetString(PyExc_TypeError, "Argument must be a list of 16 entries or None.");
+    int kind = ROAD_KIND_DIRT;
+    if(!PyArg_ParseTuple(args, "O|i", &list, &kind) || kind < 0 || kind >= ROAD_NUM_KINDS) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be a list of 16 entries or None, and "
+            "optionally a ROAD_KIND_* value.");
         return NULL;
     }
 
     if(list == Py_None) {
-        G_Roads_SetTileset(NULL);
+        G_Roads_SetTileset(kind, NULL);
         Py_RETURN_NONE;
     }
 
@@ -3014,7 +3016,7 @@ static PyObject *PyPf_set_road_tileset(PyObject *self, PyObject *args)
         }
     }
 
-    bool ok = G_Roads_SetTileset(ts);
+    bool ok = G_Roads_SetTileset(kind, ts);
     PF_FREE(ts);
     if(!ok) {
         PyErr_SetString(PyExc_RuntimeError, "Could not set the road tileset. Every path must be "
@@ -3024,13 +3026,19 @@ static PyObject *PyPf_set_road_tileset(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
-static PyObject *PyPf_get_road_tileset(PyObject *self)
+static PyObject *PyPf_get_road_tileset(PyObject *self, PyObject *args)
 {
+    int kind = ROAD_KIND_DIRT;
+    if(!PyArg_ParseTuple(args, "|i", &kind) || kind < 0 || kind >= ROAD_NUM_KINDS) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a ROAD_KIND_* value.");
+        return NULL;
+    }
+
     struct road_tileset *ts = PF_MALLOC(sizeof(struct road_tileset));
     if(!ts)
         return PyErr_NoMemory();
 
-    if(!G_Roads_GetTileset(ts)) {
+    if(!G_Roads_GetTileset(kind, ts)) {
         PF_FREE(ts);
         Py_RETURN_NONE;
     }
