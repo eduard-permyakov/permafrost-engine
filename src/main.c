@@ -1102,7 +1102,12 @@ int main(int argc, char **argv)
         render_thread_start_work();
         Sched_StartBackgroundTasks();
 
-        bool request = Session_ServiceRequests(&s_request_done);
+        /* One asked for while a session is being saved or loaded, as by a script
+         * run on its way, waits for it to finish: a second session task would
+         * share the first's request and tear down what it builds
+         */
+        bool request = (s_state == ENGINE_STATE_RUNNING || s_state == ENGINE_STATE_VIEWING)
+                    && Session_ServiceRequests(&s_request_done);
         if(request) {
             Input_SegmentEnd(false);
             s_state = ENGINE_STATE_WAITING;

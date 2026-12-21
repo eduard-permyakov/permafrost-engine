@@ -361,7 +361,9 @@ static bool session_load(const char *file, char *errstr, size_t errlen)
     PFSDL_VectorRWOpsReserve(current, 64 * 1024 * 1024);
 
     bool result = subsession_save(current);
-    assert(result);
+    if(!result) {
+        fprintf(stderr, "[session] the running session could not be kept to go back to\n");
+    }
     SDL_RWseek(current, 0, RW_SEEK_SET);
 
     SDL_RWops *stream = SDL_RWFromFile(file, "r");
@@ -391,6 +393,8 @@ static bool session_load(const char *file, char *errstr, size_t errlen)
 
         if(!subsession_load(stream, errstr, errlen)) {
 
+            fprintf(stderr, "[session] loading part %d of %s failed: %s; going back to the session before\n",
+                i, file, errstr);
             char rollback_err[512];
             if(!subsession_load(current, rollback_err, sizeof(rollback_err))) {
                 /* Left with no map, nothing is simulated until a session is loaded */
@@ -639,6 +643,8 @@ static struct result session_task(void* arg)
 {
     ASSERT_IN_MAIN_THREAD();
     bool result = false;
+    static const char *names[] = {"none", "save", "load", "push", "pop", "pop to root", "exec", "view", "return"};
+    fprintf(stderr, "[session] %s %s at frame %lu\n", names[s_current], s_req_path, (unsigned long)g_frame_idx);
 
     switch(s_current) {
     case SESH_REQ_SAVE:
@@ -720,6 +726,8 @@ static struct result session_task(void* arg)
         }
         E_Global_Notify(success_event, NULL, ES_ENGINE);
     }else {
+        fprintf(stderr, "[session] could not %s %s: %s\n", s_current == SESH_REQ_SAVE ? "save" : "load",
+            s_req_path, s_errbuff[0] ? s_errbuff : "(no reason given)");
         E_Global_Notify(failure_event, s_errbuff, ES_ENGINE);
     }
 
