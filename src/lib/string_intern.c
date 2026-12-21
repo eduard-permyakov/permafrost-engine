@@ -82,6 +82,9 @@ fail_stringpool:
 
 const char *si_intern(const char *str, mp_strbuff_t *pool, khash_t(stridx) *index)
 {
+    if(!str)
+        return NULL;
+
     khint_t hash = kh_str_hash_func(str);
     khiter_t k = kh_get(stridx, index, hash);
 

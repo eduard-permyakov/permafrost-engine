@@ -3444,8 +3444,14 @@ static PyObject *PyEntity_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
         goto fail_unpickle_atts;
     }
 
+    /* One that was inside a building is made as any other, and marked as inside at the end: its
+     * references must follow its faction and its sight until it is hidden again */
+    CHK_TRUE(PyInt_Check(flags), fail_unpickle_atts);
+    const uint32_t saved_flags = PyInt_AS_LONG(flags);
+
     PyObject *ent_args = Py_BuildValue("(OOO)", basedir, filename, name);
-    PyObject *ent_kwargs = Py_BuildValue("{s:O, s:O}", "__uid__", uid, "__extra_flags__", flags);
+    PyObject *ent_kwargs = Py_BuildValue("{s:O, s:l}", "__uid__", uid,
+        "__extra_flags__", (long)(saved_flags & ~ENTITY_FLAG_GARRISONED));
 
     /* Use the 'plain' (i.e. direct successor with no extra overrides) as the arugment
      * to avoid calling any magic that might be risiding in the user-implemented __new__ 
@@ -3502,6 +3508,10 @@ static PyObject *PyEntity_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
             iconstrings[i] = PyString_AS_STRING(icon);
         }
         Entity_SetIcons(ent, nicons, iconstrings);
+    }
+
+    if(saved_flags & ENTITY_FLAG_GARRISONED) {
+        G_FlagsSet(ent, G_FlagsGet(ent) | ENTITY_FLAG_GARRISONED);
     }
 
     Py_ssize_t nread = SDL_RWseek(stream, 0, RW_SEEK_CUR);

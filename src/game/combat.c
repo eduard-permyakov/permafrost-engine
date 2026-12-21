@@ -2205,9 +2205,14 @@ static void attack_anim_pending_remove(uint32_t uid)
 
 static void attack_anim_tick(uint32_t self)
 {
-    int curr_frame = A_GetCurrFrameIndex(self);
     struct combatstate *cs = combatstate_get(self);
-    assert(cs);
+    /* The attacker can have left since: its animation goes at once, and its 
+     * combat state with the commands */
+    if(!cs || !G_EntityExists(self)) {
+        attack_anim_pending_remove(self);
+        return;
+    }
+    int curr_frame = A_GetCurrFrameIndex(self);
 
     if(curr_frame != cs->fd.frame_offset && !A_FramePassed(self, cs->fd.frame_offset))
         return;

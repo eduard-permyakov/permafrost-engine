@@ -88,6 +88,12 @@ struct dis_arg{
     const struct map *map;
     void (*on_finish)(void*);
     void *arg;
+    /* The entity as it was when it began to disappear */
+    uint32_t start;
+    vec3_t start_pos;
+    int faction_id;
+    uint32_t flags;
+    struct obb obb;
 };
 
 struct iconlist{
@@ -269,6 +275,8 @@ static struct iconlist *entity_iconlist(uint32_t uid)
 static struct result ping_task(void *arg)
 {
     uint32_t uid = (uintptr_t)arg;
+    if(!G_EntityExists(uid))
+        return NULL_RESULT;
 
     /* Cache all the params - the entity can die on us */
     vec2_t pos = G_Pos_GetXZ(uid);
@@ -345,29 +353,17 @@ static vec2_t disappear_shake(uint32_t uid, uint32_t period)
 static struct result disappear_task(void *arg)
 {
     struct dis_arg darg = *(struct dis_arg*)arg;
-    vec3_t start_pos = G_Pos_Get(darg.uid);
-    int faction_id = G_GetFactionID(darg.uid);
-    uint32_t flags = G_FlagsGet(darg.uid);
+    PF_FREE(arg);
 
-    struct obb obb;
-    Entity_CurrentOBB(darg.uid, &obb, false);
-
-    if(darg.map) {
-        M_NavBlockersIncrefOBB(darg.map, faction_id, flags, &obb);
-    }
-
-    int height = obb.half_lengths[1] * 2.0f;
+    vec3_t start_pos = darg.start_pos;
+    int height = darg.obb.half_lengths[1] * 2.0f;
 
     vec2_t curr_shift = (vec2_t){0, 0};
     vec2_t prev_shift = (vec2_t){0, 0};
 
-    uint32_t newflags = G_FlagsGet(darg.uid);
-    newflags |= ENTITY_FLAG_TRANSLUCENT;
-    G_FlagsSet(darg.uid, newflags);
-
     const float duration = 2500.0f;
     uint32_t elapsed = 0;
-    uint32_t start = G_ClockTicks();
+    uint32_t start = darg.start;
 
     while(elapsed < duration) {
     
@@ -379,7 +375,7 @@ static struct result disappear_task(void *arg)
          */
         if(!G_EntityExists(darg.uid)) {
             if(darg.map) {
-                M_NavBlockersDecrefOBB(darg.map, faction_id, flags, &obb);
+                M_NavBlockersDecrefOBB(darg.map, darg.faction_id, darg.flags, &darg.obb);
             }
             return NULL_RESULT;
         }
@@ -404,7 +400,7 @@ static struct result disappear_task(void *arg)
     }
 
     if(darg.map) {
-        M_NavBlockersDecrefOBB(darg.map, faction_id, flags, &obb);
+        M_NavBlockersDecrefOBB(darg.map, darg.faction_id, darg.flags, &darg.obb);
     }
 
     if(darg.on_finish) {
@@ -778,18 +774,45 @@ size_t Entity_TagsForEnt(uint32_t uid, size_t maxout, const char *out[])
 
 void Entity_DisappearAnimated(uint32_t uid, const struct map *map, void (*on_finish)(void*), void *arg)
 {
-    /* It's safe to pass a pointer to stack data here due to the 'Shced_RunSync' 
-     * call later - by the time we return from it, we will have copied the data.
+    /* The task may start only after we have returned, as when the session is 
+     * being saved: it has a copy of its own of all it needs.
      */
-    struct dis_arg darg = (struct dis_arg){
+    struct dis_arg *darg = PF_MALLOC(sizeof(struct dis_arg));
+    if(!darg)
+        goto fail_alloc;
+
+    *darg = (struct dis_arg){
         .uid = uid,
         .map = map,
         .on_finish = on_finish,
         .arg = arg,
+        .start = G_ClockTicks(),
+        .start_pos = G_Pos_Get(uid),
+        .faction_id = G_GetFactionID(uid),
+        .flags = G_FlagsGet(uid),
     };
-    uint32_t tid = Sched_Create(1, disappear_task, &darg, "disappear_task", NULL, 
+    Entity_CurrentOBB(uid, &darg->obb, false);
+    struct dis_arg copy = *darg;
+
+    uint32_t tid = Sched_Create(1, disappear_task, darg, "disappear_task", NULL, 
         TASK_MAIN_THREAD_PINNED | TASK_BIG_STACK);
+    if(tid == NULL_TID)
+        goto fail_task;
+
+    if(map) {
+        M_NavBlockersIncrefOBB(map, copy.faction_id, copy.flags, &copy.obb);
+    }
+    G_FlagsSet(uid, copy.flags | ENTITY_FLAG_TRANSLUCENT);
     Sched_RunSync(tid);
+    return;
+
+fail_task:
+    PF_FREE(darg);
+fail_alloc:
+    /* It is gone at once */
+    if(on_finish) {
+        on_finish(arg);
+    }
 }
 
 int Entity_NavLayer(uint32_t uid)
