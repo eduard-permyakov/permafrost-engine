@@ -246,6 +246,14 @@ VEC_IMPL(static inline, char, char)
 
 KHASH_MAP_INIT_INT64(memo, struct memo_entry)
 
+/* See type_data_names */
+struct type_names{
+    unsigned int version;
+    PyObject    *names;
+};
+
+KHASH_MAP_INIT_INT64(names, struct type_names)
+
 struct pickle_ctx{
     khash_t(memo) *memo;
     /* Any objects newly created during serialization must 
@@ -469,6 +477,7 @@ static int op_ext_alloc     (struct unpickle_ctx *, SDL_RWops *);
 /*****************************************************************************/
 
 static khash_t(str) *s_id_qualname_map;
+static khash_t(names) *s_data_names;
 
 static struct pickle_entry s_type_dispatch_table[] = {
     /* The Python 2.7 public built-in types. Some of these types may be 
@@ -1712,11 +1721,121 @@ static bool attr_is_property(PyObject *obj, PyObject *name)
     return descr && PyObject_TypeCheck(descr, &PyProperty_Type);
 }
 
+/* The values of these types hold nothing that can be set */
+static bool type_is_plain(const PyTypeObject *type)
+{
+    return type == &PyString_Type || type == &PyInt_Type   || type == &PyFloat_Type
+        || type == &PyTuple_Type  || type == &PyDict_Type  || type == &PyList_Type
+        || type == &PyBool_Type   || type == &PyLong_Type  || type == &PyUnicode_Type
+        || type == &PySet_Type    || type == &PyFrozenSet_Type || type == Py_None->ob_type;
+}
+
+/* Whether 'dir' of the type's instances is their own dict and the names of 
+ * their type, with nothing the type has a say in */
+static bool type_has_plain_dir(PyTypeObject *type)
+{
+    static const char *special[] = {"__dir__", "__members__", "__methods__", "__getattr__"};
+    if(!(type->tp_flags & Py_TPFLAGS_HEAPTYPE) 
+    || ((PyObject*)type)->ob_type != &PyType_Type
+    || type->tp_getattro != PyObject_GenericGetAttr)
+        return false;
+
+    for(int i = 0; i < ARR_SIZE(special); i++) {
+        PyObject *name = PyString_InternFromString(special[i]);
+        PyObject *found = _PyType_Lookup(type, name);
+        Py_DECREF(name);
+        if(found)
+            return false;
+    }
+    PyObject *name = PyString_InternFromString("__class__");
+    bool ret = (_PyType_Lookup(type, name) == _PyType_Lookup(&PyBaseObject_Type, name));
+    Py_DECREF(name);
+    return ret;
+}
+
+/* The names of the type that an instance can have set without holding them in 
+ * its own dict, or NULL where its instances must be asked one by one. Borrowed. */
+static PyObject *type_data_names(PyTypeObject *type)
+{
+    PyObject *probe = PyString_InternFromString("__class__");
+    _PyType_Lookup(type, probe); /* gives the type its version */
+    Py_DECREF(probe);
+    if(!PyType_HasFeature(type, Py_TPFLAGS_VALID_VERSION_TAG))
+        return NULL;
+
+    khiter_t k = kh_get(names, s_data_names, (uintptr_t)type);
+    if(k != kh_end(s_data_names) && kh_value(s_data_names, k).version == type->tp_version_tag)
+        return kh_value(s_data_names, k).names;
+
+    PyObject *names = NULL;
+    if(type_has_plain_dir(type)) {
+
+        PyObject *all = PyObject_Dir((PyObject*)type);
+        assert(all);
+        names = PyList_New(0);
+        assert(names);
+        for(int i = 0; i < PyList_GET_SIZE(all); i++) {
+            PyObject *name = PyList_GET_ITEM(all, i);
+            PyObject *descr = _PyType_Lookup(type, name);
+            if(descr && PyType_HasFeature(descr->ob_type, Py_TPFLAGS_HAVE_CLASS) && descr->ob_type->tp_descr_set)
+                PyList_Append(names, name);
+        }
+        Py_DECREF(all);
+    }
+
+    if(k == kh_end(s_data_names)) {
+        int status;
+        k = kh_put(names, s_data_names, (uintptr_t)type, &status);
+        assert(status != -1);
+    }else{
+        Py_XDECREF(kh_value(s_data_names, k).names);
+    }
+    kh_value(s_data_names, k) = (struct type_names){type->tp_version_tag, names};
+    return names;
+}
+
+static void clear_data_names(void)
+{
+    for(khiter_t k = kh_begin(s_data_names); k != kh_end(s_data_names); k++) {
+        if(kh_exist(s_data_names, k))
+            Py_XDECREF(kh_value(s_data_names, k).names);
+    }
+    kh_clear(names, s_data_names);
+}
+
+/* 'dir' of the object, sorted, less the names that are certain to be of no 
+ * use: a session holds millions of objects, and a class hundreds of names. 
+ * This function returns a new reference. */
+static PyObject *attr_names(PyObject *obj)
+{
+    if(type_is_plain(obj->ob_type))
+        return PyList_New(0);
+
+    PyObject **dictptr = _PyObject_GetDictPtr(obj);
+    if(!dictptr || !*dictptr || !PyDict_CheckExact(*dictptr) || PyType_Check(obj) || PyModule_Check(obj))
+        return PyObject_Dir(obj);
+
+    PyObject *names = type_data_names(obj->ob_type);
+    if(!names)
+        return PyObject_Dir(obj);
+
+    PyObject *ret = PyDict_Keys(*dictptr);
+    for(int i = 0; ret && i < PyList_GET_SIZE(names); i++) {
+        PyObject *name = PyList_GET_ITEM(names, i);
+        if(!PyDict_GetItem(*dictptr, name))
+            PyList_Append(ret, name);
+    }
+    if(ret)
+        PyList_Sort(ret);
+    return ret;
+}
 
 /* Non-derived attributes are those that don't return a new 
  * object on attribute lookup. 
  * This function returns a new reference.
  */
+static PyObject *nonderived_attrs_of(PyObject *obj, PyObject *attrs);
+
 static PyObject *nonderived_writable_attrs(PyObject *obj)
 {
     /* Calling 'dir' on a proxy object will get the attributes of 
@@ -1725,7 +1844,30 @@ static PyObject *nonderived_writable_attrs(PyObject *obj)
         return PyDict_New();
     }
 
-    PyObject *attrs = PyObject_Dir(obj);
+    PyObject *ret = nonderived_attrs_of(obj, attr_names(obj));
+#ifdef PF_CHECK_ATTR_NAMES
+    PyObject *slow = nonderived_attrs_of(obj, PyObject_Dir(obj));
+    Py_ssize_t i = 0, j = 0;
+    PyObject *ka, *va, *kb, *vb;
+    static long nchecked;
+    nchecked++;
+    if(nchecked % 500000 == 0)
+        printf("[names] %ld objects checked\n", nchecked);
+    bool same = PyDict_Size(ret) == PyDict_Size(slow);
+    while(same && PyDict_Next(ret, &i, &ka, &va)) {
+        same = PyDict_Next(slow, &j, &kb, &vb) && va == vb 
+            && 0 == strcmp(PyString_AS_STRING(ka), PyString_AS_STRING(kb));
+    }
+    if(!same)
+        printf("[names] DIFFERENT for a %s: %d against %d\n", obj->ob_type->tp_name, (int)PyDict_Size(ret), (int)PyDict_Size(slow));
+    Py_DECREF(slow);
+#endif
+    return ret;
+}
+
+/* Takes over the reference to 'attrs', the names to go through */
+static PyObject *nonderived_attrs_of(PyObject *obj, PyObject *attrs)
+{
     assert(attrs);
     PyObject *ret = PyDict_New();
     assert(ret);
@@ -7487,6 +7629,7 @@ fail_memo:
 
 static void pickle_ctx_destroy(struct pickle_ctx *ctx)
 {
+    clear_data_names();
     for(int i = 0; i < vec_size(&ctx->to_free); i++) {
         Py_DECREF(vec_AT(&ctx->to_free, i));    
     }
@@ -7513,6 +7656,7 @@ static bool unpickle_ctx_init(struct unpickle_ctx *ctx)
 
 static void unpickle_ctx_destroy(struct unpickle_ctx *ctx)
 {
+    clear_data_names();
     for(int i = 0; i < vec_size(&ctx->memo); i++) {
         Py_DECREF(vec_AT(&ctx->memo, i));
     }
@@ -7701,6 +7845,9 @@ bool S_Pickle_Init(PyObject *module)
     s_id_qualname_map = kh_init(str);
     if(!s_id_qualname_map)
         goto fail_id_qualname;
+    s_data_names = kh_init(names);
+    if(!s_data_names)
+        goto fail_data_names;
 
     Py_INCREF(Py_False);
     PyModule_AddObject(module, "trace_pickling", Py_False);
@@ -7730,6 +7877,8 @@ bool S_Pickle_Init(PyObject *module)
     return true;
 
 fail_traverse:
+    kh_destroy(names, s_data_names);
+fail_data_names:
     kh_destroy(str, s_id_qualname_map);
 fail_id_qualname:
     return false;
@@ -7754,6 +7903,7 @@ void S_Pickle_Shutdown(void)
         PF_FREE(curr);
     });
     kh_destroy(str, s_id_qualname_map);
+    kh_destroy(names, s_data_names);
 }
 
 PyObject *S_Pickle_PlainHeapSubtype(PyTypeObject *type)
