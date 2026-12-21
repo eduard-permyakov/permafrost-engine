@@ -81,6 +81,9 @@
 
 
 #define EPSILON                     (1.0f/1024)
+/* The points about a selection ring, and the vertices of its strip */
+#define RING_SAMPLES                (24)
+#define RING_VERTS                  (RING_SAMPLES * 2 + 2)
 #define ARR_SIZE(a)                 (sizeof(a)/sizeof(a[0]))
 #define MAX(a, b)                   ((a) > (b) ? (a) : (b))
 #define MIN(a, b)                   ((a) < (b) ? (a) : (b))
@@ -1156,75 +1159,97 @@ void R_GL_DumpFBDepth_PPM(const char *filename, const int *width, const int *hei
     PF_FREE(data);
 }
 
-void R_GL_DrawSelectionCircle(const vec2_t *xz, const float *radius, const float *width, 
-                              const vec3_t *color, const struct map *map)
+/* The ring about 'xz' laid on the ground, as a triangle strip */
+static void selection_ring(vec2_t xz, float radius, float width, const struct map *map, vec3_t out[RING_VERTS])
+{
+    for(int i = 0; i < RING_SAMPLES; i++) {
+
+        float theta = (2.0f * M_PI) * ((float)i/RING_SAMPLES);
+        float c = cos(theta), s = sin(theta);
+        vec2_t inner = (vec2_t){xz.x + radius * c, xz.z - radius * s};
+        vec2_t outer = (vec2_t){xz.x + (radius + width) * c, xz.z - (radius + width) * s};
+
+        float y_inner = M_HeightAtPoint(map, M_ClampedMapCoordinate(map, inner));
+        float y_outer = M_HeightAtPoint(map, M_ClampedMapCoordinate(map, outer));
+        out[i * 2]     = (vec3_t){inner.x, y_inner + 0.1f, inner.z};
+        out[i * 2 + 1] = (vec3_t){outer.x, y_outer + 0.1f, outer.z};
+    }
+    out[RING_SAMPLES * 2]     = out[0];
+    out[RING_SAMPLES * 2 + 1] = out[1];
+}
+
+void R_GL_DrawSelectionCircles(const struct scene_marker *markers, size_t n, const struct map *map)
 {
     GL_PERF_ENTER();
     ASSERT_IN_RENDER_THREAD();
 
-    GLuint VAO, VBO;
+    if(n == 0)
+        GL_PERF_RETURN_VOID();
 
-    const int NUM_SAMPLES = 48;
-    const int nverts = NUM_SAMPLES * 2 + 2;
-    STALLOC(vec3_t, vbuff, nverts);
+    vec3_t *vbuff = PF_MALLOC(n * RING_VERTS * sizeof(vec3_t));
+    GLint *firsts = PF_MALLOC(n * sizeof(GLint));
+    GLsizei *counts = PF_MALLOC(n * sizeof(GLsizei));
+    if(!vbuff || !firsts || !counts)
+        goto out;
 
-    for(int i = 0; i < NUM_SAMPLES * 2; i += 2) {
-
-        float theta = (2.0f * M_PI) * ((float)i/NUM_SAMPLES);
-
-        float x_near = xz->x + (*radius) * cos(theta);
-        float z_near = xz->z - (*radius) * sin(theta);
-
-        float x_far = xz->x + (*radius + *width) * cos(theta);
-        float z_far = xz->z - (*radius + *width) * sin(theta);
-    
-        float height_near = M_HeightAtPoint(map, M_ClampedMapCoordinate(map, (vec2_t){x_near, z_near}));
-        float height_far  = M_HeightAtPoint(map, M_ClampedMapCoordinate(map, (vec2_t){x_far,  z_far }));
-
-        vbuff[i]     = (vec3_t){x_near, height_near + 0.1f, z_near};
-        vbuff[i + 1] = (vec3_t){x_far,  height_far + 0.1f,   z_far };
+    for(size_t i = 0; i < n; i++) {
+        selection_ring(markers[i].xz, markers[i].radius, markers[i].width, map, vbuff + i * RING_VERTS);
+        firsts[i] = i * RING_VERTS;
+        counts[i] = RING_VERTS;
     }
-    vbuff[NUM_SAMPLES * 2]     = vbuff[0];
-    vbuff[NUM_SAMPLES * 2 + 1] = vbuff[1];
 
-    mat4x4_t identity;
-    PFM_Mat4x4_Identity(&identity);
-
-    /* OpenGL setup */
+    GLuint VAO, VBO;
     glGenVertexArrays(1, &VAO);
     glBindVertexArray(VAO);
 
     glGenBuffers(1, &VBO);
     glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    glBufferData(GL_ARRAY_BUFFER, n * RING_VERTS * sizeof(vec3_t), vbuff, GL_STREAM_DRAW);
 
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vec3_t), (void*)0);
-    glEnableVertexAttribArray(0);  
+    glEnableVertexAttribArray(0);
 
-    /* Set uniforms */
+    mat4x4_t identity;
+    PFM_Mat4x4_Identity(&identity);
     R_GL_StateSet(GL_U_MODEL, (struct uval){
         .type = UTYPE_MAT4,
         .val.as_mat4 = identity
     });
 
-    vec4_t color4 = (vec4_t){color->x, color->y, color->z, 1.0f};
-    R_GL_StateSet(GL_U_COLOR, (struct uval){
-        .type = UTYPE_VEC4,
-        .val.as_vec4 = color4
-    });
+    /* One draw for each run of rings of one colour */
+    for(size_t begin = 0, end; begin < n; begin = end) {
 
-    R_GL_Shader_Install("mesh.static.colored");
+        const vec3_t color = markers[begin].color;
+        for(end = begin + 1; end < n; end++) {
+            if(0 != memcmp(&markers[end].color, &color, sizeof(color)))
+                break;
+        }
+        R_GL_StateSet(GL_U_COLOR, (struct uval){
+            .type = UTYPE_VEC4,
+            .val.as_vec4 = (vec4_t){color.x, color.y, color.z, 1.0f}
+        });
+        R_GL_Shader_Install("mesh.static.colored");
+        glMultiDrawArrays(GL_TRIANGLE_STRIP, firsts + begin, counts + begin, end - begin);
+    }
 
-    /* buffer & render */
-    glBufferData(GL_ARRAY_BUFFER, nverts * sizeof(vec3_t), vbuff, GL_STREAM_DRAW);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, nverts);
-
-    /* cleanup */
     glDeleteVertexArrays(1, &VAO);
     glDeleteBuffers(1, &VBO);
 
-    STFREE(vbuff);
+out:
+    PF_FREE(vbuff);
+    PF_FREE(firsts);
+    PF_FREE(counts);
     GL_ASSERT_OK();
     GL_PERF_RETURN_VOID();
+}
+
+void R_GL_DrawSelectionCircle(const vec2_t *xz, const float *radius, const float *width, 
+                              const vec3_t *color, const struct map *map)
+{
+    struct scene_marker marker = (struct scene_marker){
+        .xz = *xz, .radius = *radius, .width = *width, .color = *color
+    };
+    R_GL_DrawSelectionCircles(&marker, 1, map);
 }
 
 void R_GL_DrawSelectionRectangle(const struct obb *box, const float *width, 

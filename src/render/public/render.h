@@ -55,6 +55,7 @@ struct camera;
 struct frustum;
 struct render_input;
 struct render_scene;
+struct scene_marker;
 struct nk_draw_list;
 struct map_resolution;
 struct terrain_bake_slice;
@@ -302,6 +303,12 @@ void   R_GL_DumpFBDepth_PPM(const char *filename, const int *width, const int *h
  */
 void   R_GL_DrawSelectionCircle(const vec2_t *xz, const float *radius, const float *width, 
                                 const vec3_t *color, const struct map *map);
+
+/* ---------------------------------------------------------------------------
+ * Render a selection circle for each of the markers, all in one go.
+ * ---------------------------------------------------------------------------
+ */
+void   R_GL_DrawSelectionCircles(const struct scene_marker *markers, size_t n, const struct map *map);
 
 /* ---------------------------------------------------------------------------
  * Render a selection rectangle over the map surface.

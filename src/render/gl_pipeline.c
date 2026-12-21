@@ -224,15 +224,20 @@ static void stage_water(const struct render_scene *scene)
 static void stage_markers(const struct render_scene *scene)
 {
     GL_PERF_ENTER();
-    for(int i = 0; i < scene->nmarkers; i++) {
+    for(int i = 0; i < scene->nmarkers;) {
 
         const struct scene_marker *curr = &scene->markers[i];
         if(curr->box) {
             R_GL_DrawSelectionRectangle(curr->box, &curr->width, &curr->color, scene->map);
-        }else{
-            R_GL_DrawSelectionCircle(&curr->xz, &curr->radius, &curr->width, 
-                &curr->color, scene->map);
+            i++;
+            continue;
         }
+        int n = 1;
+        while(i + n < scene->nmarkers && !scene->markers[i + n].box) {
+            n++;
+        }
+        R_GL_DrawSelectionCircles(curr, n, scene->map);
+        i += n;
     }
     GL_PERF_RETURN_VOID();
 }
