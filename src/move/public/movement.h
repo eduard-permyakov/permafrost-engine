@@ -233,8 +233,8 @@ bool Move_IsFleeing(uint32_t uid);
 /*###########################################################################*/
 
 #define NULL_FID (~((uint32_t)0))
-/* Formation orders for more units than this get truncated to the first
- * MAX_FORMATION_UNITS entities, with the excess deselected.
+/* The most units one formation holds. An order for more is carried out by
+ * several, as Move_Formation_Split shares them out.
  */
 #define MAX_FORMATION_UNITS (512)
 

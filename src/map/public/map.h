@@ -431,12 +431,12 @@ bool   M_NavDesiredGroupArrivalVelocity(const struct map *map, enum nav_layer la
                                         vec2_t *out_vel, bool *out_at_slot);
 
 /* ------------------------------------------------------------------------
- * Target-based navigation queries: read-only test of whether the field a
- * unit needs is cached, a read-only cached read of the desired velocity, and
+ * Target-based navigation queries: read-only test of what the field a
+ * unit needs lacks, a read-only cached read of the desired velocity, and
  * a (cache-mutating, nav-task-only) build of the needed field.
  * ------------------------------------------------------------------------
  */
-bool   M_NavRequiresPathRequest(const struct map *map, struct target target, vec2_t xz);
+enum nav_path_need M_NavPathNeed(const struct map *map, struct target target, vec2_t xz);
 vec2_t M_NavDesiredVelocityForTargetCached(const struct map *map, struct target target, vec2_t xz);
 bool   M_NavFlowFieldPathLength(const struct map *map, struct target target, vec2_t xz,
                                 int max_steps, float *out_len, vec2_t *out_end_xz, bool *out_capped);

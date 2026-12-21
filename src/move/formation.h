@@ -63,8 +63,26 @@ struct box_shell{
     int hole;
 };
 
+/* A formation's share of an order for more units than one holds */
+struct formation_part{
+    vec_entity_t ents;
+    vec2_t       target;
+};
+
+/* Shares the units out in blocks of a kind, standing abreast in lines by the
+ * kinds' priorities, the foremost line's middle at the target. Units that fit
+ * one formation make a single part with the order's own target. Returns the
+ * number of parts, to be freed with Move_Formation_FreeParts.
+ */
+size_t         Move_Formation_Split(const vec_entity_t *ents, vec2_t target, vec2_t orientation,
+                                    enum formation_type type, struct formation_part **out);
+void           Move_Formation_FreeParts(struct formation_part *parts, size_t nparts);
+/* The pace of the slowest of the units */
+float          Move_Formation_SlowestSpeed(const vec_entity_t *ents);
+/* The formation goes no faster than 'max_speed' */
 void           Move_Formation_Create(vec2_t target, vec2_t orientation,
-                                     const vec_entity_t *ents, enum formation_type type);
+                                     const vec_entity_t *ents, enum formation_type type, 
+                                     float max_speed);
 void           Move_Formation_RemoveUnit(uint32_t uid);
 
 bool           Move_Formation_InRangeOfCell(uint32_t uid);

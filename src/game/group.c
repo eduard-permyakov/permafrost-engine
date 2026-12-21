@@ -462,12 +462,12 @@ static void on_mousedown(void *user, void *event)
     if(!members || vec_size(members) == 0)
         return;
 
-    uint32_t uids[MAX_FORMATION_UNITS];
-    size_t nuids = MIN(vec_size(members), MAX_FORMATION_UNITS);
-    for(int i = 0; i < nuids; i++) {
-        uids[i] = vec_AT(members, i);
-    }
-    G_Sel_Set(uids, nuids);
+    /* A copy, as what a selection sets off may change the group */
+    vec_entity_t uids;
+    vec_entity_init(&uids);
+    vec_entity_copy(&uids, (vec_entity_t*)members);
+    G_Sel_Set(uids.array, vec_size(&uids));
+    vec_entity_destroy(&uids);
 }
 
 static bool save_color(struct nk_color clr, SDL_RWops *stream)
@@ -674,7 +674,6 @@ int G_Group_Lock(const uint32_t *uids, size_t nuids)
 
     if(!s_groups)
         return 0;
-    nuids = MIN(nuids, MAX_FORMATION_UNITS);
 
     vec_entity_t members;
     vec_entity_init(&members);

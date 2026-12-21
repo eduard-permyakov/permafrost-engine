@@ -865,9 +865,9 @@ bool M_NavDesiredGroupArrivalVelocity(const struct map *map, enum nav_layer laye
         centre_pos, radius, out_vel, out_at_slot);
 }
 
-bool M_NavRequiresPathRequest(const struct map *map, struct target target, vec2_t xz)
+enum nav_path_need M_NavPathNeed(const struct map *map, struct target target, vec2_t xz)
 {
-    return N_RequiresPathRequest(map->nav_private, map->pos, target, xz);
+    return N_PathNeed(map->nav_private, map->pos, target, xz);
 }
 
 vec2_t M_NavDesiredVelocityForTargetCached(const struct map *map, struct target target, vec2_t xz)

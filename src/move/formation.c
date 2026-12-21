@@ -85,6 +85,11 @@
 #define FIELD_RES_LARGE          (143) /* Must be odd */
 #define FIELD_STEP_UP_UNITS      (160)
 #define MAX_CHILDREN             (16)
+/* The most units to a block of an order shared out among several formations, of a
+ * wide shape and of a deep one, and the gap between blocks and their lines in cells */
+#define WIDE_BLOCK_UNITS         (256)
+#define DEEP_BLOCK_UNITS         (128)
+#define BLOCK_GAP_CELLS          (2)
 #define CELL_IDX(_r, _c, _ncols) ((_r) * (_ncols) + (_c))
 #define ARR_SIZE(a)              (sizeof(a)/sizeof(a[0]))
 #define MIN(a, b)                ((a) < (b) ? (a) : (b))
@@ -5629,8 +5634,112 @@ static void release_cell(struct formation *formation, struct subformation *sub, 
     cell->state = CELL_NOT_USED;
 }
 
+static void push_part(struct formation_part *part, const uint32_t *ents, size_t nents, vec2_t target)
+{
+    vec_entity_init(&part->ents);
+    vec_entity_resize(&part->ents, nents);
+    for(size_t i = 0; i < nents; i++) {
+        vec_entity_push(&part->ents, ents[i]);
+    }
+    part->target = target;
+}
+
+static size_t block_ncols(enum formation_type type, size_t nunits)
+{
+    return (type == FORMATION_BOX) ? box_side(nunits) : shape_ncols(shape_ratio(type), nunits);
+}
+
+size_t Move_Formation_Split(const vec_entity_t *ents, vec2_t target, vec2_t orientation,
+                            enum formation_type type, struct formation_part **out)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    size_t nunits = vec_size(ents);
+    struct formation_part *parts = PF_MALLOC((nunits + 1) * sizeof(struct formation_part));
+    *out = parts;
+    if(!parts)
+        return 0;
+    if(type == FORMATION_NONE || nunits <= MAX_FORMATION_UNITS) {
+        push_part(&parts[0], ents->array, nunits, target);
+        return 1;
+    }
+
+    if(PFM_Vec2_Len(&orientation) < EPSILON) {
+        orientation = Move_Formation_AutoOrientation(target, ents);
+    }
+    PFM_Vec2_Normal(&orientation, &orientation);
+    vec2_t right = (vec2_t){-orientation.z, orientation.x};
+
+    uint32_t *sorted = PF_MALLOC(nunits * sizeof(uint32_t));
+    uint64_t *types = PF_MALLOC(nunits * sizeof(uint64_t));
+    size_t *offsets = PF_MALLOC(nunits * sizeof(size_t));
+    size_t *counts = PF_MALLOC(nunits * sizeof(size_t));
+    size_t ret = 0;
+    if(!sorted || !types || !offsets || !counts)
+        goto out;
+
+    for(size_t i = 0; i < nunits; i++) {
+        sorted[i] = vec_AT((vec_entity_t*)ents, i);
+        types[i] = Entity_TypeID(sorted[i]);
+    }
+    size_t ntypes = sort_by_type(nunits, sorted, types);
+    group_ranges(nunits, types, ntypes, offsets, counts);
+
+    size_t most = (type == FORMATION_RANK) ? WIDE_BLOCK_UNITS : DEEP_BLOCK_UNITS;
+    float depth = 0.0f;
+    for(size_t i = 0; i < ntypes; i++) {
+
+        size_t nblocks = (counts[i] + most - 1) / most;
+        size_t largest = (counts[i] + nblocks - 1) / nblocks;
+        size_t ncols = block_ncols(type, largest);
+        size_t nrows = shape_nrows(largest, ncols);
+
+        float radius = 0.0f;
+        for(size_t j = 0; j < counts[i]; j++) {
+            radius = MAX(radius, G_GetSelectionRadius(sorted[offsets[i] + j]));
+        }
+        vec2_t cell = target_direction_offsets(target, orientation, radius, FIELD_RES_LARGE);
+        float pitch = (ncols + BLOCK_GAP_CELLS) * cell.z;
+
+        size_t begin = 0;
+        for(size_t b = 0; b < nblocks; b++) {
+            size_t end = counts[i] * (b + 1) / nblocks;
+            float side = (b - (nblocks - 1) / 2.0f) * pitch;
+            vec2_t at = (vec2_t){
+                target.x + right.x * side - orientation.x * depth,
+                target.z + right.z * side - orientation.z * depth
+            };
+            push_part(&parts[ret++], sorted + offsets[i] + begin, end - begin,
+                M_ClampedMapCoordinate(s_map, at));
+            begin = end;
+        }
+        depth += (nrows + BLOCK_GAP_CELLS) * cell.x;
+    }
+
+out:
+    PF_FREE(sorted);
+    PF_FREE(types);
+    PF_FREE(offsets);
+    PF_FREE(counts);
+    return ret;
+}
+
+void Move_Formation_FreeParts(struct formation_part *parts, size_t nparts)
+{
+    for(size_t i = 0; i < nparts; i++) {
+        vec_entity_destroy(&parts[i].ents);
+    }
+    PF_FREE(parts);
+}
+
+float Move_Formation_SlowestSpeed(const vec_entity_t *ents)
+{
+    return formation_speed(ents);
+}
+
 void Move_Formation_Create(vec2_t target, vec2_t orientation, 
-                           const vec_entity_t *ents, enum formation_type type)
+                           const vec_entity_t *ents, enum formation_type type,
+                           float max_speed)
 {
     ASSERT_IN_MAIN_THREAD();
     if(type == FORMATION_NONE)
@@ -5661,7 +5770,7 @@ void Move_Formation_Create(vec2_t target, vec2_t orientation,
         .orientation = orientation,
         .center = field_center(target, orientation, field_res),
         .ents = copy_vector(ents),
-        .speed = formation_speed(ents),
+        .speed = MIN(formation_speed(ents), max_speed),
         .created_tick = G_ClockTicks(),
         .sub_assignment = kh_init(assignment),
         .field_res = field_res,
@@ -6382,22 +6491,9 @@ bool Move_Formation_SubmitStateGather(uint32_t uid, struct formation_submit_stat
     return submit_state(uid, out);
 }
 
-void Move_Formation_RenderPlacement(const vec_entity_t *ents, vec2_t target, vec2_t orientation)
+static void render_part_placement(const vec_entity_t *ents, vec2_t target, vec2_t orientation,
+                                  enum formation_type type)
 {
-    ASSERT_IN_MAIN_THREAD();
-
-    /* Preview only the units that the order will actually contain. The
-     * shallow copy shares the (read-only) backing array.
-     */
-    vec_entity_t capped = *ents;
-    capped.size = MIN(vec_size(ents), MAX_FORMATION_UNITS);
-    ents = &capped;
-
-    if(PFM_Vec2_Len(&orientation) < EPSILON) {
-        orientation = Move_Formation_AutoOrientation(target, ents);
-    }
-
-    enum formation_type type = Move_Formation_PreferredForSet(ents);
     int field_res = field_res_for_unit_count(vec_size(ents));
     struct formation formation = (struct formation){
         .refcount = vec_size(ents),
@@ -6455,6 +6551,23 @@ void Move_Formation_RenderPlacement(const vec_entity_t *ents, vec2_t target, vec
     }
     destroy_formation(&formation);
     M_AL_FreeCopyWithFields(map);
+}
+
+void Move_Formation_RenderPlacement(const vec_entity_t *ents, vec2_t target, vec2_t orientation)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    if(PFM_Vec2_Len(&orientation) < EPSILON) {
+        orientation = Move_Formation_AutoOrientation(target, ents);
+    }
+
+    enum formation_type type = Move_Formation_PreferredForSet(ents);
+    struct formation_part *parts;
+    size_t nparts = Move_Formation_Split(ents, target, orientation, type, &parts);
+    for(size_t i = 0; i < nparts; i++) {
+        render_part_placement(&parts[i].ents, parts[i].target, orientation, type);
+    }
+    Move_Formation_FreeParts(parts, nparts);
 }
 
 void Move_Formation_SaveBarrier(void)

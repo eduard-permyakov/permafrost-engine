@@ -95,6 +95,10 @@ static int hz_count(enum movement_hz hz);
 /* Stale-served LOS entries whose rebuild came due refresh at this rate, so a
  * melee's mark conveyor cannot fire dozens of chain floods on one tick. */
 #define MAX_LOS_STALE_REBUILDS_PER_TICK (16)
+/* Sight of the goal only straightens a walk that a path already leads, and for
+ * a goal the route stands in for it is asked for again every tick: it has a
+ * count of its own, so that it never takes the paths' turns. */
+#define MAX_LOS_REBUILDS_PER_TICK (16)
 
 #define MAX(a, b)    ((a) > (b) ? (a) : (b))
 #define MIN(a, b)    ((a) < (b) ? (a) : (b))
@@ -464,6 +468,8 @@ struct move_work_in{
     /* The rebuild budget ran out before this unit's field was serviced; a zero
      * desired velocity then means "not served yet", not "can't be routed". */
     bool           field_starved;
+    /* Walks by a field that is due a refresh */
+    bool           path_refresh;
     /* The seek pin held for this tick's desired velocity */
     bool           seek_pinned;
     int8_t         cp_side;
@@ -705,6 +711,7 @@ struct move_cmd{
             enum formation_type type;
             bool                attack;
             vec2_t              target_orientation;
+            float               max_speed;
         }make_flocks;
         struct{
             vec3_t pos;
@@ -1096,7 +1103,6 @@ static bool                    s_submit_gather_active;
  */
 static size_t                  s_rebuild_budget = 0;
 static size_t                  s_rebuild_start = 0;
-static size_t                  s_first_starved = (size_t)-1;
 
 static uint32_t                s_tick_task_tid = NULL_TID;
 /* Published by the navigation task onto itself at entry and cleared at exit, */
@@ -2193,7 +2199,7 @@ static void request_flock_arrival_fields(void)
 }
 
 static void make_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target_orientation,
-                        enum formation_type type, bool attack)
+                        enum formation_type type, bool attack, float max_speed)
 {
     ASSERT_IN_MAIN_THREAD();
 
@@ -2202,12 +2208,6 @@ static void make_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target
 
     if(vec_size(&fsel) == 0)
         return;
-
-    if(type != FORMATION_NONE && vec_size(&fsel) > MAX_FORMATION_UNITS) {
-        G_Sel_RemoveMany(&vec_AT(&fsel, MAX_FORMATION_UNITS),
-            vec_size(&fsel) - MAX_FORMATION_UNITS);
-        fsel.size = MAX_FORMATION_UNITS;
-    }
 
     vec_entity_t layer_flocks[NAV_LAYER_MAX];
     split_into_layers(&fsel, layer_flocks);
@@ -2235,7 +2235,7 @@ static void make_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target
         vec_entity_destroy(layer_flocks + i);
     }
 
-    Move_Formation_Create(target_xz, target_orientation, &fsel, type);
+    Move_Formation_Create(target_xz, target_orientation, &fsel, type, max_speed);
     vec_entity_destroy(&fsel);
 }
 
@@ -4070,7 +4070,8 @@ static void entity_compute_update(enum movement_hz hz, uint32_t uid, vec2_t new_
             break;
         }
 
-        if(PFM_Vec2_Len(&vdes) < EPSILON) {
+        /* One whose path has yet to be built stays on its way, as above */
+        if(PFM_Vec2_Len(&vdes) < EPSILON && !in->field_starved) {
             out->flags |= UPDATE_SET_STATE;
             out->next_state = STATE_WAITING;
             out->next_block = true;
@@ -5394,7 +5395,7 @@ static void move_process_cmds(void)
             vec_entity_t *sel = cmd.u.make_flocks.sel;
             make_flocks(sel, cmd.u.make_flocks.target_xz,
                 cmd.u.make_flocks.target_orientation, cmd.u.make_flocks.type,
-                cmd.u.make_flocks.attack);
+                cmd.u.make_flocks.attack, cmd.u.make_flocks.max_speed);
             vec_entity_destroy(sel);
             PF_FREE(sel);
             break;
@@ -6649,6 +6650,7 @@ static void move_los_peek_work(int begin_idx, int end_idx)
         in->los_built = false;
         in->los_deferred = false;
         in->field_starved = false;
+        in->path_refresh = false;
         bool field_led = (ms->state == STATE_SURROUND_ENTITY && ms->using_surround_field)
                       || (ms->state == STATE_ENTER_ENTITY_RANGE
                           && movestate_aux_get(in->ent_uid)->range_latched);
@@ -6712,9 +6714,12 @@ static void compute_los_state(void)
     unsigned checked = 0, misses = 0, stale_rebuilds = 0, flagged = 0;
     uint64_t ensure_ticks = 0;
     size_t nwork = s_move_work.nwork;
+    int budget = MAX_LOS_REBUILDS_PER_TICK;
+    /* Every unit comes first in its turn, with no more to save than the tick */
+    size_t start = nwork ? ((size_t)move_ticks_hence(0) * MAX_LOS_REBUILDS_PER_TICK) % nwork : 0;
     for(size_t k = 0; k < nwork; k++) {
 
-        size_t idx = (s_rebuild_start + k) % nwork;
+        size_t idx = (start + k) % nwork;
         struct move_work_in *in = &s_move_work.in[idx];
         if(in->los_queried)
             checked++;
@@ -6751,12 +6756,9 @@ static void compute_los_state(void)
         }
         misses++;
 
-        if(s_rebuild_budget == 0) {
-            if(s_first_starved == (size_t)-1)
-                s_first_starved = idx;
+        if(budget == 0)
             continue;
-        }
-        s_rebuild_budget--;
+        budget--;
 
         uint64_t ensure_t0 = SDL_GetPerformanceCounter();
         enum los_ensure_result ensured =
@@ -6833,6 +6835,36 @@ static uint64_t dispatch_async_fields(void)
     return SDL_GetPerformanceCounter() - phase_start;
 }
 
+/* Builds the field a unit lacks while the budget lasts. With 'put_off' one only
+ * due a refresh is marked for what is left of it: whoever has no way to go comes
+ * before whoever walks by a field some ticks old. Returns whether it built.
+ */
+static bool service_path(struct move_work_in *in, size_t idx, struct target target, vec2_t pos,
+                         bool put_off, size_t *first_missing)
+{
+    const struct map *map = s_move_work.gamestate.map;
+    enum nav_path_need need = M_NavPathNeed(map, target, pos);
+    if(need == PATH_NEED_REFRESH && !put_off)
+        need = PATH_NEED_FIELD;
+    switch(need) {
+    case PATH_NEED_FIELD:
+        if(s_rebuild_budget == 0) {
+            in->field_starved = true;
+            if(*first_missing == (size_t)-1)
+                *first_missing = idx;
+            return false;
+        }
+        s_rebuild_budget--;
+        M_NavServicePathRequest(map, target, pos);
+        return true;
+    case PATH_NEED_REFRESH:
+        in->path_refresh = true;
+        return false;
+    default:
+        return false;
+    }
+}
+
 static void compute_path_requests(uint64_t dispatch_ticks)
 {
     PERF_ENTER();
@@ -6854,6 +6886,7 @@ static void compute_path_requests(uint64_t dispatch_ticks)
     uint64_t last_yield = SDL_GetPerformanceCounter();
     const uint64_t yield_ticks = SDL_GetPerformanceFrequency() / 500; /* ~2ms */
     unsigned checked = 0, rebuilds = 0;
+    size_t first_missing = (size_t)-1;
     size_t nwork = s_move_work.nwork;
     for(size_t k = 0; k < nwork; k++) {
 
@@ -6871,17 +6904,7 @@ static void compute_path_requests(uint64_t dispatch_ticks)
         checked++;
         /* Built this tick, by the LOS phase or a request here, counts as a miss. */
         bool rebuilt = in->los_built;
-        if(M_NavRequiresPathRequest(map, t, pos)) {
-            if(s_rebuild_budget > 0) {
-                s_rebuild_budget--;
-                M_NavServicePathRequest(map, t, pos);
-                rebuilt = true;
-            }else{
-                in->field_starved = true;
-                if(s_first_starved == (size_t)-1)
-                    s_first_starved = idx;
-            }
-        }
+        rebuilt |= service_path(in, idx, t, pos, true, &first_missing);
         if(rebuilt)
             rebuilds++;
 
@@ -6891,16 +6914,7 @@ static void compute_path_requests(uint64_t dispatch_ticks)
         if(as && as->phase == ARRIVAL_PHASE_FILLING) {
             struct target tc = {.kind = TARGET_KIND_POINT_SEEK,
                                 .point_seek = {.dest_id = as->com_dest_id, .dest_xz = as->com}};
-            if(M_NavRequiresPathRequest(map, tc, pos)) {
-                if(s_rebuild_budget > 0) {
-                    s_rebuild_budget--;
-                    M_NavServicePathRequest(map, tc, pos);
-                }else{
-                    in->field_starved = true;
-                    if(s_first_starved == (size_t)-1)
-                        s_first_starved = idx;
-                }
-            }
+            service_path(in, idx, tc, pos, false, &first_missing);
         }
 
         if(SDL_GetPerformanceCounter() - last_yield > yield_ticks) {
@@ -6909,8 +6923,32 @@ static void compute_path_requests(uint64_t dispatch_ticks)
         }
     }
 
-    if(s_first_starved != (size_t)-1) {
-        s_rebuild_start = s_first_starved;
+    /* What is left goes to the paths still served from an older field */
+    for(size_t k = 0; k < nwork && s_rebuild_budget > 0; k++) {
+
+        size_t idx = (s_rebuild_start + k) % nwork;
+        struct move_work_in *in = &s_move_work.in[idx];
+        if(!in->path_refresh)
+            continue;
+
+        vec2_t pos = G_Pos_GetXZFrom(s_move_work.gamestate.positions, in->ent_uid);
+        struct target t = build_target(in->ent_uid, in->flock);
+        in->path_refresh = false;
+        /* One asked for earlier on may have seen to this unit's too */
+        if(M_NavPathNeed(map, t, pos) != PATH_NEED_REFRESH)
+            continue;
+        s_rebuild_budget--;
+        M_NavServicePathRequest(map, t, pos);
+        rebuilds++;
+
+        if(SDL_GetPerformanceCounter() - last_yield > yield_ticks) {
+            Task_Yield();
+            last_yield = SDL_GetPerformanceCounter();
+        }
+    }
+
+    if(first_missing != (size_t)-1) {
+        s_rebuild_start = first_missing;
     }
 
     /* Join the flow floods and LOS chains that the serviced path requests
@@ -7303,7 +7341,6 @@ static struct result navigation_tick_task(void *arg)
 
     Perf_NavParallelReset();
     s_rebuild_budget = MAX_REBUILDS_PER_TICK;
-    s_first_starved = (size_t)-1;
     N_ApplyDeferredInvalidations();
 
     s_last_nav_tick_stats.inval_us =
@@ -8528,44 +8565,47 @@ bool Move_GetEffectiveSpeed(uint32_t uid, float *out)
     return true;
 }
 
+/* Every part of an order for more units than one formation holds keeps the
+ * pace of the slowest of them all, so that they arrive together */
+static void order_in_formation(const vec_entity_t *ents, vec2_t target, vec2_t orientation, 
+                               enum formation_type type, bool attack)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    struct formation_part *parts;
+    size_t nparts = Move_Formation_Split(ents, target, orientation, type, &parts);
+    float max_speed = (nparts > 1) ? Move_Formation_SlowestSpeed(ents) : INFINITY;
+
+    for(size_t i = 0; i < nparts; i++) {
+        vec_entity_t *copy = PF_MALLOC(sizeof(vec_entity_t));
+        vec_entity_init(copy);
+        vec_entity_copy(copy, &parts[i].ents);
+
+        move_push_cmd((struct move_cmd){
+            .type = MOVE_CMD_MAKE_FLOCKS,
+            .u.make_flocks = {
+                .sel = copy,
+                .target_xz = parts[i].target,
+                .type = type,
+                .attack = attack,
+                .target_orientation = orientation,
+                .max_speed = max_speed
+            }
+        });
+    }
+    Move_Formation_FreeParts(parts, nparts);
+}
+
 void Move_ArrangeInFormation(vec_entity_t *ents, vec2_t target, 
                              vec2_t orientation, enum formation_type type)
 {
-    ASSERT_IN_MAIN_THREAD();
-    vec_entity_t *copy = PF_MALLOC(sizeof(vec_entity_t));
-    vec_entity_init(copy);
-    vec_entity_copy(copy, ents);
-
-    move_push_cmd((struct move_cmd){
-        .type = MOVE_CMD_MAKE_FLOCKS,
-        .u.make_flocks = {
-            .sel = copy,
-            .target_xz = target,
-            .type = type,
-            .attack = false,
-            .target_orientation = orientation
-        }
-    });
+    order_in_formation(ents, target, orientation, type, false);
 }
 
 void Move_AttackInFormation(vec_entity_t *ents, vec2_t target, 
                             vec2_t orientation, enum formation_type type)
 {
-    ASSERT_IN_MAIN_THREAD();
-    vec_entity_t *copy = PF_MALLOC(sizeof(vec_entity_t));
-    vec_entity_init(copy);
-    vec_entity_copy(copy, ents);
-
-    move_push_cmd((struct move_cmd){
-        .type = MOVE_CMD_MAKE_FLOCKS,
-        .u.make_flocks = {
-            .sel = copy,
-            .target_xz = target,
-            .type = type,
-            .attack = true,
-            .target_orientation = orientation
-        }
-    });
+    order_in_formation(ents, target, orientation, type, true);
 }
 
 void Move_FilterPathable(const vec_entity_t *ents, vec_entity_t *out)

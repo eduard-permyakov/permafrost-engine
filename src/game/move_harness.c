@@ -232,26 +232,15 @@ static void move_order(const vec_entity_t *sel, bool attack, vec3_t mouse_coord,
 {
     enum formation_type type = Move_Formation_PreferredForSet(sel);
 
-    /* Cap formation orders before any per-unit processing: the excess
-     * units are deselected and must not be stopped or notified. The
-     * capped copy also keeps the iteration safe from the deselection
-     * mutating the live selection vector. The deselection is batched,
-     * as G_Sel_Remove fires a selection-changed event for every
-     * removed unit.
-     */
-    vec_entity_t capped;
-    vec_entity_init(&capped);
-    vec_entity_copy(&capped, (vec_entity_t*)sel);
-    if(type != FORMATION_NONE && vec_size(&capped) > MAX_FORMATION_UNITS) {
-        G_Sel_RemoveMany(&vec_AT(&capped, MAX_FORMATION_UNITS),
-            vec_size(&capped) - MAX_FORMATION_UNITS);
-        capped.size = MAX_FORMATION_UNITS;
-    }
+    /* A copy, as what an order sets off may change the selection */
+    vec_entity_t ordered;
+    vec_entity_init(&ordered);
+    vec_entity_copy(&ordered, (vec_entity_t*)sel);
 
     size_t nmoved = 0;
-    for(int i = 0; i < vec_size(&capped); i++) {
+    for(int i = 0; i < vec_size(&ordered); i++) {
 
-        uint32_t curr = vec_AT(&capped, i);
+        uint32_t curr = vec_AT(&ordered, i);
         uint32_t flags = G_FlagsGet(curr);
         if(!(flags & ENTITY_FLAG_MOVABLE))
             continue;
@@ -272,11 +261,11 @@ static void move_order(const vec_entity_t *sel, bool attack, vec3_t mouse_coord,
         move_marker_add(mouse_coord, attack);
         vec2_t target = (vec2_t){mouse_coord.x, mouse_coord.z};
         if(attack)
-            Move_AttackInFormation(&capped, target, orientation, type);
+            Move_AttackInFormation(&ordered, target, orientation, type);
         else
-            Move_ArrangeInFormation(&capped, target, orientation, type);
+            Move_ArrangeInFormation(&ordered, target, orientation, type);
     }
-    vec_entity_destroy(&capped);
+    vec_entity_destroy(&ordered);
 }
 
 /* The units that may not target a unit attack-move to the clicked enemy's

@@ -361,6 +361,7 @@ static PyObject *PyPf_replay_result(PyObject *self);
 
 static PyObject *PyPf_nearest_ent(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_ents_in_circle(PyObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *PyPf_by_walk(PyObject *self, PyObject *args);
 static PyObject *PyPf_ents_in_rect(PyObject *self, PyObject *args, PyObject *kwargs);
 
 static PyObject *PyPf_play_music(PyObject *self, PyObject *args);
@@ -1484,6 +1485,12 @@ static PyMethodDef pf_module_methods[] = {
     (PyCFunction)PyPf_ents_in_circle, METH_VARARGS | METH_KEYWORDS,
     "Returns a list of entities in the specified circle (defined by (X, Z) 'position' and 'radius'). "
     "Takes an optional 'predicate' callable argument to filter the results."},
+
+    {"by_walk",
+    (PyCFunction)PyPf_by_walk, METH_VARARGS,
+    "Takes a sequence of entities and an (X, Z) position. Returns a list of (milliseconds, entity) of those "
+    "that can move, the shortest walk there over straight ground first, at the speed each moves at now; "
+    "equal ones keep their order. Zombies are left out."},
 
     {"ents_in_rect",
     (PyCFunction)PyPf_ents_in_rect, METH_VARARGS | METH_KEYWORDS,
@@ -6339,6 +6346,76 @@ static PyObject *PyPf_nearest_ent(PyObject *self, PyObject *args, PyObject *kwar
         return ret;
     }
     Py_RETURN_NONE;
+}
+
+struct walk{
+    float    ms;
+    uint32_t order;
+};
+
+static int compare_walks(const void *a, const void *b)
+{
+    const struct walk *wa = a, *wb = b;
+    if(wa->ms != wb->ms)
+        return (wa->ms < wb->ms) ? -1 : 1;
+    return (wa->order < wb->order) ? -1 : (wa->order > wb->order);
+}
+
+static PyObject *PyPf_by_walk(PyObject *self, PyObject *args)
+{
+    PyObject *ents, *ret = NULL;
+    vec2_t pos;
+    if(!PyArg_ParseTuple(args, "O(ff)", &ents, &pos.x, &pos.z)) {
+        PyErr_SetString(PyExc_TypeError, "Arguments must be a sequence of pf.Entity objects and an (X, Z) float tuple.");
+        return NULL;
+    }
+    PyObject *seq = PySequence_Fast(ents, "The first argument must be a sequence of pf.Entity objects.");
+    if(!seq)
+        return NULL;
+
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
+    struct walk *walks = PF_MALLOC(SDL_max(n, 1) * sizeof(struct walk));
+    if(!walks) {
+        PyErr_NoMemory();
+        goto fail_walks;
+    }
+
+    size_t nwalks = 0;
+    for(Py_ssize_t i = 0; i < n; i++) {
+        uint32_t uid;
+        if(!S_Entity_UIDForObj(PySequence_Fast_GET_ITEM(seq, i), &uid)) {
+            PyErr_SetString(PyExc_TypeError, "The first argument must be a sequence of pf.Entity objects.");
+            goto fail_list;
+        }
+        float speed;
+        if(!G_EntityExists(uid) || (G_FlagsGet(uid) & ENTITY_FLAG_ZOMBIE) || !Move_GetEffectiveSpeed(uid, &speed))
+            continue;
+        vec2_t at = G_Pos_GetXZ(uid);
+        float dx = at.x - pos.x, dz = at.z - pos.z;
+        walks[nwalks++] = (struct walk){
+            .ms = 1000.0f * sqrtf(dx * dx + dz * dz) / SDL_max(speed, 1.0f),
+            .order = i
+        };
+    }
+    qsort(walks, nwalks, sizeof(struct walk), compare_walks);
+
+    ret = PyList_New(nwalks);
+    if(!ret)
+        goto fail_list;
+    for(size_t i = 0; i < nwalks; i++) {
+        PyObject *item = Py_BuildValue("(fO)", walks[i].ms, PySequence_Fast_GET_ITEM(seq, walks[i].order));
+        if(!item) {
+            Py_CLEAR(ret);
+            goto fail_list;
+        }
+        PyList_SET_ITEM(ret, i, item);
+    }
+
+fail_list:
+    PF_FREE(walks);
+fail_walks:
+    Py_DECREF(seq);
+    return ret;
 }
 
 static PyObject *PyPf_ents_in_circle(PyObject *self, PyObject *args, PyObject *kwargs)

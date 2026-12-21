@@ -459,12 +459,19 @@ bool   N_DesiredGroupArrivalVelocity(vec2_t curr_pos, void *nav_private, enum na
                                      vec2_t *out_vel, bool *out_at_slot);
 
 /* ------------------------------------------------------------------------
- * Read-only test of whether the field 'target' needs (for the chunk holding
- * 'xz') is absent from the cache and must be built. Performs no cache
- * mutation and no building.
+ * Read-only test of what the field 'target' needs (for the chunk holding
+ * 'xz') lacks: nothing, a build that is under way and lands at this tick's
+ * join, a refresh of one still served, or the field itself. Performs no
+ * cache mutation and no building.
  * ------------------------------------------------------------------------
  */
-bool   N_RequiresPathRequest(void *nav_private, vec3_t map_pos, struct target target, vec2_t xz);
+enum nav_path_need{
+    PATH_NEED_NONE,
+    PATH_NEED_PENDING,
+    PATH_NEED_REFRESH,
+    PATH_NEED_FIELD
+};
+enum nav_path_need N_PathNeed(void *nav_private, vec3_t map_pos, struct target target, vec2_t xz);
 
 /* ------------------------------------------------------------------------
  * Returns the desired velocity for 'target' at 'xz', reading only the cached

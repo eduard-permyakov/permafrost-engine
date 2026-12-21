@@ -5930,7 +5930,7 @@ static vec2_t n_interpolated_flow_dir(struct nav_private *priv, struct target ta
     return acc;
 }
 
-bool N_RequiresPathRequest(void *nav_private, vec3_t map_pos, struct target target, vec2_t xz)
+enum nav_path_need N_PathNeed(void *nav_private, vec3_t map_pos, struct target target, vec2_t xz)
 {
     struct nav_private *priv = nav_private;
     struct map_resolution res;
@@ -5943,15 +5943,15 @@ bool N_RequiresPathRequest(void *nav_private, vec3_t map_pos, struct target targ
 
     enum nav_layer layer;
     ff_id_t ffid;
+    bool due = false;
     switch(target.kind) {
     case TARGET_KIND_POINT_SEEK:
         layer = N_DestLayer(target.point_seek.dest_id);
         if(!N_FC_PeekDestFFMapping(priv->fieldcache, target.point_seek.dest_id, chunk,
                                    n_lookup_island(priv, layer, tile), &ffid))
-            return true;
+            return PATH_NEED_FIELD;
         /* A due stale-served field is serviced via the budgeted loop. */
-        if(N_FC_FlowFieldRebuildDue(priv->fieldcache, ffid))
-            return true;
+        due = N_FC_FlowFieldRebuildDue(priv->fieldcache, ffid);
         break;
     case TARGET_KIND_ENEMY_SEEK:
         layer = target.enemy_seek.layer;
@@ -5975,12 +5975,15 @@ bool N_RequiresPathRequest(void *nav_private, vec3_t map_pos, struct target targ
         break;
     default:
         assert(0);
-        return true;
+        return PATH_NEED_FIELD;
     }
 
     const struct flow_field *ff = N_FC_PeekFlowField(priv->fieldcache, ffid);
+    if((!ff || due) && field_work_pending(ffid))
+        return PATH_NEED_PENDING;
     if(!ff)
-        return true;
+        return PATH_NEED_FIELD;
+    enum nav_path_need served = due ? PATH_NEED_REFRESH : PATH_NEED_NONE;
     if(ff->field[tile.tile_r][tile.tile_c].dir_idx == FD_NONE) {
         /* No flow here: an impassable tile (ISLAND_NONE) needs no build, since the
          * desired-velocity phase steers off it read-only; a passable tile cut off
@@ -5989,10 +5992,10 @@ bool N_RequiresPathRequest(void *nav_private, vec3_t map_pos, struct target targ
         const struct nav_chunk *nchunk =
             &priv->chunks[layer][IDX(tile.chunk_r, priv->width, tile.chunk_c)];
         if(nchunk->local_islands[tile.tile_r][tile.tile_c] == ISLAND_NONE)
-            return false;
-        return !ff->patched;
+            return served;
+        return ff->patched ? served : PATH_NEED_FIELD;
     }
-    return false;
+    return served;
 }
 
 vec2_t N_DesiredVelocityForTargetCached(void *nav_private, vec3_t map_pos, struct target target, vec2_t xz)
