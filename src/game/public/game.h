@@ -1066,6 +1066,7 @@ int   G_Harvester_PickupsPending(uint32_t src, const char *rname);
 size_t G_Harvester_GetGatherable(uint32_t uid, size_t maxout, const char *out[]);
 
 /* The nearest node of 'rname' within 'radius' of 'origin' that the harvester can gather 
+ * and that has a place left for it
  */
 uint32_t G_Harvester_NearestResource(uint32_t uid, vec2_t origin, const char *rname, float radius);
 
@@ -1223,10 +1224,22 @@ int  G_StorageSite_Request(uint32_t uid, const char *rname);
 /* How much of a resource the site can give away 
  */
 int  G_StorageSite_Surplus(uint32_t uid, const char *rname);
-/* Whether the site draws on the resource and holds less than its low mark */
-bool G_StorageSite_RunningDry(uint32_t uid, const char *rname);
-/* What it can give a store that is running dry: what it laid up too */
-int  G_StorageSite_SurplusInNeed(uint32_t uid, const char *rname);
+enum ss_need{
+    SS_NEED_NONE,
+    /* It draws on the resource and holds less than its low mark */
+    SS_NEED_DRY,
+    /* It has next to nothing left to work from */
+    SS_NEED_OUT,
+    /* The same of a site the player or an order made urgent */
+    SS_NEED_URGENT_DRY,
+    SS_NEED_URGENT_OUT,
+    SS_NUM_NEEDS
+};
+enum ss_need G_StorageSite_Need(uint32_t uid, const char *rname);
+/* What it can give a store in such need: to one running dry what it laid up
+ * too, to one that is out what it would not work through for a while, and to
+ * an urgent one all but its next cycles' worth, unless it is urgent itself */
+int  G_StorageSite_SurplusInNeed(uint32_t uid, const char *rname, enum ss_need need);
 int  G_StorageSite_SurplusForSite(uint32_t uid, const char *rname, uint32_t site);
 int  G_StorageSite_SurplusForSowing(uint32_t uid, const char *rname);
 

@@ -819,6 +819,8 @@ static const char *lookup_key(const char *name)
 /* The good's row: the name looked up is most often the interned one itself */
 static const struct ss_good *good_find(const struct ss_state *ss, const char *name)
 {
+    if(!name)
+        return NULL;
     const struct ss_good *ret = good_row(ss->goods, name);
     if(ret)
         return ret;
@@ -2893,7 +2895,7 @@ int G_StorageSite_Request(uint32_t uid, const char *rname)
     }
 }
 
-static int surplus_beyond(uint32_t uid, const char *rname, bool laid_up_held)
+static int surplus_beyond(uint32_t uid, const char *rname, enum ss_need need)
 {
     struct ss_state *ss = ss_view(uid);
     if(stateless_site(ss, rname))
@@ -2906,9 +2908,19 @@ static int surplus_beyond(uint32_t uid, const char *rname, bool laid_up_held)
     ss_state_get_key(ss, SS_COL_DESIRED, rname, &desired);
     /* What the site works from stays, like what it was told to keep. One in need
      * may have what another holds of a good beyond what all its goods make up */
-    int working = laid_up_held ? draw_hold(ss, rname) : draw_reserve(ss, rname);
+    int working = (need == SS_NEED_NONE) ? draw_hold(ss, rname) : draw_reserve(ss, rname);
+    if(ss->priority == SS_PRIORITY_URGENT) {
+        need = (need == SS_NEED_URGENT_OUT) ? SS_NEED_OUT
+             : (need == SS_NEED_NONE) ? SS_NEED_NONE : SS_NEED_DRY;
+    }
+    if(need == SS_NEED_OUT) {
+        /* More than one that is out may hold itself, or they would take it from each other by turns */
+        working = MIN(working, (low_mark(ss, rname) + 1) / 2);
+    }else if(need == SS_NEED_URGENT_DRY || need == SS_NEED_URGENT_OUT) {
+        working = MIN(working, (low_mark(ss, rname) + 7) / 8);
+    }
 
-    int held = held_of(ss, rname) + (laid_up_held ? laid_up_of(ss, rname) : 0);
+    int held = held_of(ss, rname) + (need == SS_NEED_NONE ? laid_up_of(ss, rname) : 0);
     switch(chip_of(ss, rname)) {
     case SS_CHIP_HOLD:
         return 0;
@@ -2923,28 +2935,34 @@ static int surplus_beyond(uint32_t uid, const char *rname, bool laid_up_held)
     }
 }
 
-bool G_StorageSite_RunningDry(uint32_t uid, const char *rname)
+enum ss_need G_StorageSite_Need(uint32_t uid, const char *rname)
 {
     if(G_StorageSite_GetUseAlt(uid))
-        return false;
+        return SS_NEED_NONE;
     struct ss_state *ss = ss_view(uid);
     if(stateless_site(ss, rname))
-        return false;
+        return SS_NEED_NONE;
     if(draw_rate(ss, rname) <= 0.0f)
-        return false;
+        return SS_NEED_NONE;
     int stock;
     draw_working_of(ss, rname, &stock);
-    return stock < low_mark(ss, rname);
+    int low = low_mark(ss, rname);
+    if(stock >= low)
+        return SS_NEED_NONE;
+    bool out = (stock * 4 < low);
+    if(ss->priority == SS_PRIORITY_URGENT)
+        return out ? SS_NEED_URGENT_OUT : SS_NEED_URGENT_DRY;
+    return out ? SS_NEED_OUT : SS_NEED_DRY;
 }
 
 int G_StorageSite_Surplus(uint32_t uid, const char *rname)
 {
-    return surplus_beyond(uid, rname, true);
+    return surplus_beyond(uid, rname, SS_NEED_NONE);
 }
 
-int G_StorageSite_SurplusInNeed(uint32_t uid, const char *rname)
+int G_StorageSite_SurplusInNeed(uint32_t uid, const char *rname, enum ss_need need)
 {
-    return surplus_beyond(uid, rname, false);
+    return surplus_beyond(uid, rname, need);
 }
 
 int G_StorageSite_GetReserve(uint32_t uid, const char *rname)

@@ -661,14 +661,17 @@ static void end_meal_trip(uint32_t uid, struct provision *p)
     }
 }
 
-/* A meal where the unit stands: from a store whose reach it is in, or,
- * billeted, from its district's stores; whether it ate */
+/* A meal where the unit stands: billeted, from its district's stores, or from
+ * a store whose reach it is in, whose load is for where there are no others;
+ * whether it ate */
 static bool meal_here(uint32_t uid, struct provision *p)
 {
-    float gap;
-    uint32_t site = nearest_server(uid, p->good, &gap);
-    if(site == NULL_UID || gap > 0.0f) {
-        site = (p->billet && p->automatic) ? billet_site(uid, p->good) : NULL_UID;
+    uint32_t site = billeted(uid) ? billet_site(uid, p->good) : NULL_UID;
+    if(site == NULL_UID) {
+        float gap;
+        site = nearest_server(uid, p->good, &gap);
+        if(gap > 0.0f)
+            return false;
     }
     if(site == NULL_UID)
         return false;
@@ -917,14 +920,16 @@ static void end_arms_trip(uint32_t uid, struct quiver *q)
     Move_SetDest(uid, q->post, true);
 }
 
-/* Shots where the unit stands: from a store whose reach it is in, or, billeted,
- * from its district's stores; whether it got any */
+/* Shots where the unit stands: billeted, from its district's stores, or from a
+ * store whose reach it is in; whether it got any */
 static bool arms_here(uint32_t uid, struct quiver *q)
 {
-    float gap;
-    uint32_t site = nearest_server(uid, q->good, &gap);
-    if(site == NULL_UID || gap > 0.0f) {
-        site = billeted(uid) ? billet_site(uid, q->good) : NULL_UID;
+    uint32_t site = billeted(uid) ? billet_site(uid, q->good) : NULL_UID;
+    if(site == NULL_UID) {
+        float gap;
+        site = nearest_server(uid, q->good, &gap);
+        if(gap > 0.0f)
+            return false;
     }
     if(site == NULL_UID)
         return false;

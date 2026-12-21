@@ -101,8 +101,9 @@
 /* A request goes unserved this long before it says why */
 #define BLOCKED_AFTER_MS             (20000)
 /* A Low request waits behind the others at most this long */
+#define URGENT_WEIGHT                (3.0f)
 #define LOW_PATIENCE_S               (60.0f)
-/* Each this long without a load, a request ranks a tier higher, up to the upkeep's */
+/* Each this long without a load, a request ranks a tier higher, short of the upkeep's */
 #define REQUEST_PATIENCE_S           (120.0f)
 /* A carrier is not sent for less than this while more could be had, until
  * the request has waited MIN_LOAD_WAIT_S */
@@ -116,11 +117,19 @@
 #define MIN_LOAD_WAIT_S              (30.0f)
 /* The most carts one faction's carrying between districts is planned over,
  * the loads of one request and the lanes kept for the scripts to read */
-#define MAX_FLEET_CARTS              (64)
+#define MAX_FLEET_CARTS              (256)
 #define MAX_PLAN_LOADS               (32)
 #define MAX_PLAN_SOURCES             (32)
 #define MAX_FEEDER_MISSES            (32)
 #define MAX_SHARED_SOURCES           (32)
+/* The stores a good may be fetched from that are looked over for one near a waiting carrier */
+#define MAX_PICKUPS                  (128)
+/* Districts whose larders are told apart, and the goods they are read of at once */
+#define MAX_LARDERS                  (256)
+#define MAX_UPKEEP_LARDERS           (8)
+/* Under this share of what a larder is to hold, its people's meals come before
+ * all else, and other districts' hubs give of what they keep */
+#define LARDER_LOW                   (0.5f)
 /* A haul this long waits for a full load */
 #define FULL_LOAD_TRAVEL             (400.0f)
 /* How long after its carts were last wanted between districts a faction's
@@ -561,14 +570,12 @@ struct post_worker{
     bool     taken;
 };
 
-/* What a store could give of a good to a drawer, in need or not, and the
+/* What a store could give of a good to a drawer, by its need, and the
  * pickups of it pending there, as a pass over the requests reads them once */
 struct source_memo{
-    int  surplus;
-    int  in_need;
+    int  surplus[SS_NUM_NEEDS];
     int  pickups;
-    bool surplus_known;
-    bool in_need_known;
+    bool known[SS_NUM_NEEDS];
 };
 
 /* What a store takes of a good from the others */
@@ -578,13 +585,17 @@ enum want_kind{
      * what is laid up for the source's own district, unless it is its own */
     WANT_SITE,
     WANT_SOWING,
+    /* A hub laying in what the people of its district eat */
+    WANT_LARDER,
 };
 
 /* A store's want of a good, as the sources are weighed for it: the same for
  * every source, and so is its chip */
 struct source_want{
     enum want_kind kind;
-    bool           in_need;
+    enum ss_need   need;
+    /* Wanted only to fill a drawer up that has enough to work from */
+    bool           topping;
     int            district;
     enum ss_chip   chip;
 };
@@ -790,8 +801,6 @@ static uint32_t node_for(uint32_t uid, const struct automation_state *astate, co
 static void trace_note(uint32_t uid, const char *kind, const char *verdict, const char *why, 
                        const char *rname, uint32_t target);
 static float distance(vec2_t a, vec2_t b);
-static void favour_near_requests(vec_request_t *requests, const vec_entity_t *carriers,
-                                 const struct carrier_grid *grid);
 static bool districts_equal(const int *a, const int *b);
 static bool pool_may_reassign(uint32_t uid, const struct automation_state *astate);
 static void note_reassigned(uint32_t uid, const struct automation_state *astate);
@@ -1925,9 +1934,134 @@ static int request_tier_for(uint32_t site, const char *rname, int priority, int 
         tier++;
     }
     if(tier < TIER_TOPPING) {
-        tier = MAX(tier - (int)(waited_s / REQUEST_PATIENCE_S), TIER_UPKEEP);
+        tier = MAX(tier - (int)(waited_s / REQUEST_PATIENCE_S), MIN(tier, TIER_STARVING));
     }
     return tier;
+}
+
+/* Where the request stands within its tier, the least first: by the minutes
+ * its site can go on for, and by how long it has waited. One of an urgent
+ * site weighs URGENT_WEIGHT times another's */
+static float request_key(int priority, float minutes, float waited_s)
+{
+    float weight = (priority == SS_PRIORITY_URGENT) ? URGENT_WEIGHT : 1.0f;
+    return minutes / weight - weight * waited_s / 60.0f;
+}
+
+/* What the stores of a district hold between them of a good its people eat,
+ * less what carriers are to fetch there, and what they are to hold: the meals
+ * its hub keeps, and with them what it lays up besides */
+struct larder{
+    int district;
+    int held;
+    int meals;
+    int need;
+};
+
+/* Every district's larder of a good, as read since a load was last given out */
+struct larders{
+    const char   *rname;
+    int           faction;
+    size_t        n;
+    struct larder of[MAX_LARDERS];
+};
+
+static struct larders s_larders[MAX_UPKEEP_LARDERS];
+static size_t         s_nlarders;
+
+static void larders_forget(void)
+{
+    s_nlarders = 0;
+}
+
+static struct larder *larder_get(struct larders *ls, int district, bool add)
+{
+    for(size_t i = 0; i < ls->n; i++) {
+        if(ls->of[i].district == district)
+            return &ls->of[i];
+    }
+    if(!add || ls->n == ARR_SIZE(ls->of))
+        return NULL;
+    ls->of[ls->n] = (struct larder){ .district = district };
+    return &ls->of[ls->n++];
+}
+
+/* The hub's store of the district, which lays in what its people eat */
+static bool lays_in(uint32_t site, const char *rname, int district)
+{
+    if(!district || G_StorageSite_GetUseAlt(site) || G_Cluster_Of(site) != district)
+        return false;
+    return G_Provision_IsUpkeepGood(rname) && G_StorageSite_GetChip(site, rname) == SS_CHIP_COLLECT
+        && G_StorageSite_GetKeep(site, rname) > 0;
+}
+
+static struct larders *larders_of(int faction, const char *rname)
+{
+    for(size_t i = 0; i < s_nlarders; i++) {
+        if(s_larders[i].faction == faction && !strcmp(s_larders[i].rname, rname))
+            return &s_larders[i];
+    }
+    if(s_nlarders == ARR_SIZE(s_larders)) {
+        larders_forget();
+    }
+    struct larders *ret = &s_larders[s_nlarders++];
+    ret->rname = rname;
+    ret->faction = faction;
+    ret->n = 0;
+
+    vec_entity_t sites;
+    vec_entity_init(&sites);
+    G_StorageSite_GetAll(&sites);
+    for(int i = 0; i < vec_size(&sites); i++) {
+        uint32_t site = vec_AT(&sites, i);
+        if(G_EntityIsZombie(site) || !is_representative(site) || G_GetFactionID(site) != faction
+        || G_StorageSite_GetUseAlt(site) || G_StorageSite_GetChip(site, rname) == SS_CHIP_HOLD)
+            continue;
+        int district = G_District_Of(site);
+        if(!district)
+            continue;
+        bool hub = lays_in(site, rname, district);
+        int curr = G_StorageSite_GetCurr(site, rname);
+        /* What a workshop works from is not for the table */
+        if((curr == 0 && !hub) || (!hub && G_StorageSite_GetDraw(site, rname) > 0.0f))
+            continue;
+        struct larder *l = larder_get(ret, district, true);
+        if(!l)
+            continue;
+        l->held += MAX(curr - pool_pickups_pending(site, rname), 0);
+        if(hub) {
+            l->held += pool_en_route(site, rname);
+            l->meals += G_StorageSite_GetKeep(site, rname);
+            l->need += G_StorageSite_GetKeep(site, rname) + G_StorageSite_GetLaidUp(site, rname);
+        }
+    }
+    vec_entity_destroy(&sites);
+    return ret;
+}
+
+/* How full the larder is of its people's meals. What is laid up besides them is
+ * no one's hunger: ranked as such, carrying it about takes the hands that bring
+ * the makers of the good what they make it of */
+static float larder_fill(int faction, const char *rname, int district)
+{
+    const struct larder *l = larder_get(larders_of(faction, rname), district, false);
+    if(!l || l->meals <= 0)
+        return 1.0f;
+    return l->held / (float)l->meals;
+}
+
+/* What one district's larder can spare another's: as much as leaves both
+ * equally full, and nothing once the other holds what it is to */
+static int larder_spare(int faction, const char *rname, int from, int to)
+{
+    struct larders *ls = larders_of(faction, rname);
+    const struct larder *a = larder_get(ls, from, false), *b = larder_get(ls, to, false);
+    if(!a || !b || b->held >= b->need)
+        return 0;
+    if(a->need <= 0)
+        return MIN(a->held, b->need - b->held);
+    int64_t ret = ((int64_t)a->held * b->need - (int64_t)b->held * a->need) / (a->need + b->need);
+    return MIN(MAX((int)ret, 0), b->need - b->held);
 }
 
 /* Asks for every one of the goods the site eats in one another's stead that
@@ -1984,7 +2118,7 @@ static bool collect_group(vec_request_t *out, const vec_entity_t *sites, khash_t
             .rname = rname,
             .shortfall = shortfall,
             .tier = tier,
-            .key = G_StorageSite_MinutesOfStock(site, rname) - waited_s / 60.0f,
+            .key = request_key(priority, G_StorageSite_MinutesOfStock(site, rname), waited_s),
             .held = held,
             .gather = gather,
             .fed = fed
@@ -2056,6 +2190,11 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
                 if(G_StorageSite_GetUseAlt(site)) {
                     tier = (G_StorageSite_Builders(site) > 0) ? TIER_STARVING : TIER_BUFFERING;
                     key = 0.0f;
+                }else if(lays_in(site, rname, G_District_Of(site))) {
+                    /* What its district holds in all says how soon its people go without */
+                    float fill = larder_fill(G_GetFactionID(site), rname, G_District_Of(site));
+                    tier = (fill < LARDER_LOW) ? TIER_UPKEEP : (fill < 1.0f) ? TIER_STARVING : TIER_BUFFERING;
+                    key = KEEP_MINUTES * fill;
                 }else if(drawing) {
                     tier = (curr < G_StorageSite_LowMark(site, rname)) ? TIER_STARVING : TIER_BUFFERING;
                     key = G_StorageSite_MinutesOfStock(site, rname);
@@ -2088,7 +2227,7 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
                 .rname = rname,
                 .shortfall = shortfall,
                 .tier = tier,
-                .key = key - waited_s / 60.0f,
+                .key = request_key(priority, key, waited_s),
                 .held = have,
                 .gather = shortfall
             });
@@ -2273,41 +2412,6 @@ static bool visit_nearest(struct carrier_grid *grid, int rec, float nearest, voi
     return true;
 }
 
-/* A request far from every waiting carrier ranks as one that has waited less:
- * a carrier freed beside a store in want serves it before crossing the realm
- * to one that has waited only a little longer.
- */
-static void favour_near_requests(vec_request_t *requests, const vec_entity_t *carriers,
-                                 const struct carrier_grid *grid)
-{
-    for(int i = 0; i < vec_size(requests); i++) {
-        struct job_request *req = &vec_AT(requests, i);
-        int faction = G_GetFactionID(req->site);
-        vec2_t dest = G_Pos_GetXZ(req->site);
-        float nearest_s = INFINITY;
-        for(int g = 0; grid && g < grid->ngroups && grid->max_speed > 0.0f; g++) {
-            if(grid->groups[g].faction != faction)
-                continue;
-            struct nearest_arg arg = (struct nearest_arg){ .at = dest, .best_s = nearest_s };
-            carriers_about((struct carrier_grid*)grid, &grid->groups[g], dest, visit_nearest, &arg);
-            nearest_s = arg.best_s;
-        }
-        for(int c = 0; !grid && c < vec_size(carriers); c++) {
-            uint32_t carrier = vec_AT(carriers, c);
-            if(G_GetFactionID(carrier) != faction)
-                continue;
-            float speed = 0.0f;
-            Move_GetEffectiveSpeed(carrier, &speed);
-            if(speed <= 0.0f)
-                continue;
-            nearest_s = MIN(nearest_s, distance(G_Pos_GetXZ(carrier), dest) / speed);
-        }
-        if(nearest_s < INFINITY) {
-            req->key += NEAR_REQUEST_WEIGHT * nearest_s / 60.0f;
-        }
-    }
-}
-
 static int compare_requests(const void *a, const void *b)
 {
     const struct job_request *ra = a, *rb = b;
@@ -2344,20 +2448,15 @@ static struct source_memo *source_memo_get(khash_t(source) *memo, uint32_t site,
 
 /* What the store could give a drawer of the good, which is the same for every
  * drawer other than a building site's or a hub's laying it up for one */
-static int drawer_surplus(khash_t(source) *memo, uint32_t site, const char *rname, bool in_need)
+static int drawer_surplus(khash_t(source) *memo, uint32_t site, const char *rname, enum ss_need need)
 {
     struct source_memo *m = source_memo_get(memo, site, rname);
-    if(m && in_need && m->in_need_known)
-        return m->in_need;
-    if(m && !in_need && m->surplus_known)
-        return m->surplus;
-    int ret = in_need ? G_StorageSite_SurplusInNeed(site, rname) : G_StorageSite_Surplus(site, rname);
-    if(m && in_need) {
-        m->in_need = ret;
-        m->in_need_known = true;
-    }else if(m) {
-        m->surplus = ret;
-        m->surplus_known = true;
+    if(m && m->known[need])
+        return m->surplus[need];
+    int ret = G_StorageSite_SurplusInNeed(site, rname, need);
+    if(m) {
+        m->surplus[need] = ret;
+        m->known[need] = true;
     }
     return ret;
 }
@@ -2379,8 +2478,9 @@ static int source_surplus(uint32_t site, const char *rname, uint32_t dest)
     if(hub_stock_wait(dest, rname) != SITE_WAIT_NONE)
         return G_StorageSite_SurplusForSite(site, rname, dest) - G_Automation_UpkeepShort(G_GetFactionID(site), rname);
     if(!takes_as_site(dest)) {
-        if(G_StorageSite_RunningDry(dest, rname))
-            return G_StorageSite_SurplusInNeed(site, rname);
+        enum ss_need need = G_StorageSite_Need(dest, rname);
+        if(need != SS_NEED_NONE)
+            return G_StorageSite_SurplusInNeed(site, rname, need);
         return G_StorageSite_Surplus(site, rname);
     }
     int short_of = G_Automation_UpkeepShort(G_GetFactionID(site), rname);
@@ -2389,7 +2489,7 @@ static int source_surplus(uint32_t site, const char *rname, uint32_t dest)
     return G_StorageSite_SurplusForSowing(site, rname) - short_of;
 }
 
-static struct source_want source_want(uint32_t dest, const char *rname)
+static struct source_want source_want(uint32_t dest, const char *rname, bool topping)
 {
     struct source_want ret = (struct source_want){ .chip = G_StorageSite_GetChip(dest, rname) };
     if(hub_stock_wait(dest, rname) != SITE_WAIT_NONE || G_StorageSite_GetUseAlt(dest)) {
@@ -2397,16 +2497,20 @@ static struct source_want source_want(uint32_t dest, const char *rname)
         ret.district = G_District_Of(dest);
     }else if(takes_as_site(dest)) {
         ret.kind = WANT_SOWING;
+    }else if(lays_in(dest, rname, G_District_Of(dest))) {
+        ret.kind = WANT_LARDER;
+        ret.district = G_District_Of(dest);
     }else{
         ret.kind = WANT_DRAWER;
-        ret.in_need = G_StorageSite_RunningDry(dest, rname);
+        ret.need = G_StorageSite_Need(dest, rname);
+        ret.topping = topping && ret.need == SS_NEED_NONE;
     }
     return ret;
 }
 
 static bool same_want(const struct source_want *a, const struct source_want *b)
 {
-    return a->kind == b->kind && a->in_need == b->in_need && a->district == b->district;
+    return a->kind == b->kind && a->need == b->need && a->topping == b->topping && a->district == b->district;
 }
 
 /* What the site could give toward the want of the store 'dest', less the
@@ -2426,20 +2530,37 @@ static int source_spare(const struct source_want *want, uint32_t site, const cha
         return 0;
     if(want->chip == SS_CHIP_EXPORT && chip == SS_CHIP_EXPORT)
         return 0;
+    /* Filling one workshop up out of what another works from only moves it about */
+    if(want->topping && G_StorageSite_GetDraw(site, rname) > 0.0f)
+        return 0;
     /* Counting the pickups pending walks every carrier, so it is left for
      * the sites with something to spare */
-    int surplus = (want->kind == WANT_DRAWER) ? drawer_surplus(memo, site, rname, want->in_need)
-                                              : source_surplus(site, rname, dest);
+    int from = (want->kind == WANT_LARDER) ? G_District_Of(site) : 0;
+    bool drawer = (want->kind == WANT_DRAWER || want->kind == WANT_LARDER);
+    bool hub = from && from != want->district && lays_in(site, rname, from)
+            && larder_fill(faction, rname, want->district) < LARDER_LOW;
+    int surplus = hub ? G_StorageSite_GetCurr(site, rname) - G_StorageSite_GetDesired(site, rname)
+                : drawer ? drawer_surplus(memo, site, rname, want->need)
+                : source_surplus(site, rname, dest);
     if(surplus <= 0)
         return 0;
     surplus -= pickups_pending(memo, site, rname);
+    if(want->kind == WANT_LARDER && surplus > 0) {
+        /* The people eat from any store of their district: carrying between
+         * them adds nothing, but makes room where the good is made */
+        if(from == want->district)
+            return (G_StorageSite_GetCurr(site, rname) * 2 >= G_StorageSite_GetCapacity(site, rname)) ? surplus : 0;
+        if(from) {
+            surplus = MIN(surplus, larder_spare(faction, rname, from, want->district));
+        }
+    }
     return MAX(surplus, 0);
 }
 
 static void collect_sources(vec_source_t *out, const vec_entity_t *sites, const char *rname, 
-                            int faction, uint32_t exclude, khash_t(source) *memo)
+                            int faction, uint32_t exclude, bool topping, khash_t(source) *memo)
 {
-    struct source_want want = source_want(exclude, rname);
+    struct source_want want = source_want(exclude, rname, topping);
     for(int i = 0; i < vec_size(sites); i++) {
         uint32_t site = vec_AT(sites, i);
         /* A pool holds its goods in common: nothing is carried within it */
@@ -3464,6 +3585,7 @@ static void pass_init(struct carry_pass *pass, vec_request_t *requests, struct c
     pass->fleets = fleets;
     pass->njobs = 0;
     pass->misses.n = 0;
+    larders_forget();
 }
 
 static void pass_forget_shared(struct carry_pass *pass)
@@ -3484,6 +3606,7 @@ static void pass_forget_sources(struct carry_pass *pass)
     }
     pass_forget_shared(pass);
     feeder_bases_forget();
+    larders_forget();
 }
 
 static void pass_destroy(struct carry_pass *pass)
@@ -3551,10 +3674,11 @@ static void pass_sources(struct carry_pass *pass, const struct job_request *req,
     vec_source_reset(&pass->sources);
     const vec_entity_t *holders = holders_of(pass->holders, &pass->nholders, ARR_SIZE(pass->holders),
         &pass->sites, req->rname);
-    struct source_want want = source_want(req->site, req->rname);
+    bool topping = (req->tier >= TIER_TOPPING);
+    struct source_want want = source_want(req->site, req->rname, topping);
     struct shared_sources *shared = shared_sources_get(pass, holders, req, faction, &want);
     if(!shared) {
-        collect_sources(&pass->sources, holders, req->rname, faction, req->site, pass->memo);
+        collect_sources(&pass->sources, holders, req->rname, faction, req->site, topping, pass->memo);
         return;
     }
     uint32_t pool = pool_representative(req->site);
@@ -3564,6 +3688,101 @@ static void pass_sources(struct carry_pass *pass, const struct job_request *req,
             continue;
         vec_source_push(&pass->sources, *src);
     }
+}
+
+/* The time the first of the faction's waiting carriers takes to a point */
+static float nearest_carrier_s(const vec_entity_t *carriers, const struct carrier_grid *grid, int faction, vec2_t at)
+{
+    float ret = INFINITY;
+    for(int g = 0; grid && g < grid->ngroups && grid->max_speed > 0.0f; g++) {
+        if(grid->groups[g].faction != faction)
+            continue;
+        struct nearest_arg arg = (struct nearest_arg){ .at = at, .best_s = ret };
+        carriers_about((struct carrier_grid*)grid, &grid->groups[g], at, visit_nearest, &arg);
+        ret = arg.best_s;
+    }
+    for(int c = 0; !grid && c < vec_size(carriers); c++) {
+        uint32_t carrier = vec_AT(carriers, c);
+        if(G_GetFactionID(carrier) != faction)
+            continue;
+        float speed = 0.0f;
+        Move_GetEffectiveSpeed(carrier, &speed);
+        if(speed <= 0.0f)
+            continue;
+        ret = MIN(ret, distance(G_Pos_GetXZ(carrier), at) / speed);
+    }
+    return ret;
+}
+
+/* Where a faction could fetch a good, and how soon a waiting carrier gets there */
+struct pickup{
+    vec2_t pos;
+    float  carrier_s;
+};
+
+struct pickups{
+    const char   *rname;
+    int           faction;
+    size_t        n;
+    struct pickup at[MAX_PICKUPS];
+};
+
+static const struct pickups *pickups_of(struct pickups *all, size_t *inout_n, size_t cap, struct carry_pass *pass,
+                                        const vec_entity_t *carriers, int faction, const char *rname)
+{
+    for(size_t i = 0; i < *inout_n; i++) {
+        if(all[i].faction == faction && !strcmp(all[i].rname, rname))
+            return &all[i];
+    }
+    if(*inout_n == cap)
+        return NULL;
+    struct pickups *ret = &all[(*inout_n)++];
+    ret->rname = rname;
+    ret->faction = faction;
+    ret->n = 0;
+    const vec_entity_t *holders = holders_of(pass->holders, &pass->nholders, ARR_SIZE(pass->holders), &pass->sites, rname);
+    for(int i = 0; i < vec_size(holders) && ret->n < ARR_SIZE(ret->at); i++) {
+        uint32_t site = vec_AT((vec_entity_t*)holders, i);
+        if(!is_representative(site) || G_GetFactionID(site) != faction || G_StorageSite_GetUseAlt(site)
+        || drawer_surplus(pass->memo, site, rname, false) <= 0)
+            continue;
+        vec2_t pos = G_Pos_GetXZ(site);
+        float carrier_s = nearest_carrier_s(carriers, pass->grid, faction, pos);
+        if(carrier_s < INFINITY) {
+            ret->at[ret->n++] = (struct pickup){ .pos = pos, .carrier_s = carrier_s };
+        }
+    }
+    return ret;
+}
+
+/* A request that takes every waiting carrier long to serve, the walk to its
+ * good counted, ranks as one that has waited less: a carrier freed beside a
+ * load is given that one before it crosses the realm for another that has
+ * waited only a little longer.
+ */
+static void favour_near_requests(struct carry_pass *pass, const vec_entity_t *carriers)
+{
+    if(vec_size(carriers) == 0)
+        return;
+    struct pickups *all = PF_MALLOC(MAX_RESOURCES * sizeof(struct pickups));
+    if(!all)
+        return;
+    size_t nall = 0;
+    for(int i = 0; i < vec_size(pass->requests); i++) {
+        struct job_request *req = &vec_AT(pass->requests, i);
+        vec2_t dest = G_Pos_GetXZ(req->site);
+        const struct pickups *from = pickups_of(all, &nall, MAX_RESOURCES, pass, carriers,
+            G_GetFactionID(req->site), req->rname);
+        float nearest_s = INFINITY;
+        for(size_t j = 0; from && j < from->n; j++) {
+            float s = from->at[j].carrier_s + distance(from->at[j].pos, dest) / WORKER_SPEED;
+            nearest_s = MIN(nearest_s, s);
+        }
+        if(nearest_s < INFINITY) {
+            req->key += NEAR_REQUEST_WEIGHT * nearest_s / 60.0f;
+        }
+    }
+    PF_FREE(all);
 }
 
 /* A request's next load as each carrier is weighed for it: the request
@@ -3576,6 +3795,7 @@ struct carry_ask{
     float               waited_s;
     float               posted_s;
     float               grace_s;
+    bool                urgent;
     struct cart_fleet  *fleet;
     struct carry_plan  *plan;
 };
@@ -3642,14 +3862,15 @@ static void weigh_sources(const struct carry_pass *pass, const struct carry_ask 
                 seen->district_bar = true;
                 continue;
             }
-            if(mode == CARRY_OUT_AUTO && ask->fleet->ncarts > 0 && ask->posted_s < ask->grace_s) {
+            /* What is urgent goes with the first at hand, cart or no cart */
+            if(mode == CARRY_OUT_AUTO && !ask->urgent && ask->fleet->ncarts > 0 && ask->posted_s < ask->grace_s) {
                 seen->small = true;
                 continue;
             }
             float speed = 0.0f;
             Move_GetEffectiveSpeed(carrier, &speed);
             worker_eta = (speed > 0.0f) ? travel / speed : INFINITY;
-            if(mode == CARRY_OUT_AUTO && !plan_leaves_load(ask->fleet, ask->plan, worker_eta)) {
+            if(mode == CARRY_OUT_AUTO && !ask->urgent && !plan_leaves_load(ask->fleet, ask->plan, worker_eta)) {
                 seen->small = true;
                 continue;
             }
@@ -3830,7 +4051,11 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
 
     int dest_district = G_District_Of(req->site);
     struct pending *req_pend = pending_get(req->site, req->rname, false);
+    bool urgent = (G_StorageSite_GetPriority(req->site) == SS_PRIORITY_URGENT);
     float waited_s = req_pend ? (s_tick - req_pend->since_tick) * TICK_MS / 1000.0f : 0.0f;
+    if(urgent) {
+        waited_s *= URGENT_WEIGHT;
+    }
     float posted_s = req_pend ? (s_tick - req_pend->posted_tick) * TICK_MS / 1000.0f : 0.0f;
     float grace_s = option(faction, OPT_CART_GRACE_S) * ((req->tier <= TIER_STARVING) ? 0.5f : 1.0f);
     if(G_StorageSite_GetUseAlt(req->site) && !site_draws_far(req->site, req->rname)) {
@@ -3851,6 +4076,7 @@ static void serve_request(struct carry_pass *pass, int i, vec_entity_t *carriers
         .waited_s = waited_s,
         .posted_s = posted_s,
         .grace_s = grace_s,
+        .urgent = urgent,
         .fleet = fleet,
         .plan = &plan
     };
@@ -4089,7 +4315,7 @@ static void assign_jobs(vec_entity_t *carriers, bool judge)
     PERF_PUSH("automation::collect_requests");
     collect_requests(&requests, &pass.sites);
     PERF_POP();
-    favour_near_requests(&requests, carriers, pass.grid);
+    favour_near_requests(&pass, carriers);
     qsort(requests.array, vec_size(&requests), sizeof(struct job_request), compare_requests);
 
     int i = 0;
@@ -5333,7 +5559,7 @@ static uint32_t gather_node(uint32_t uid, const struct automation_state *astate,
     if(ret == NULL_UID && astate->home_district == 0
     && (pinned || option(faction, OPT_ROAM_FAR) != 0.0f)) {
         ret = nearest_node_anywhere(uid, origin, rname);
-        if(ret == NULL_UID)
+        if(ret == NULL_UID && strcmp(s_node_why, "crowded"))
             s_node_why = "none_left";
     }
     return ret;
@@ -7520,6 +7746,7 @@ static bool carry_wanted(uint32_t uid, struct automation_state *astate, struct w
     bool ret = false;
     int faction = G_GetFactionID(uid);
     const vec_request_t *requests = snapshot_requests(snap);
+    larders_forget();
     for(int i = 0; !ret && i < vec_size(requests); i++) {
         const struct job_request *req = &vec_AT((vec_request_t*)requests, i);
         if(req->shortfall <= 0 || G_GetFactionID(req->site) != faction)
@@ -7527,7 +7754,7 @@ static bool carry_wanted(uint32_t uid, struct automation_state *astate, struct w
         if(astate->home_district && G_District_Of(req->site) != astate->home_district)
             continue;
         vec_source_reset(&sources);
-        collect_sources(&sources, &sites, req->rname, faction, req->site, NULL);
+        collect_sources(&sources, &sites, req->rname, faction, req->site, req->tier >= TIER_TOPPING, NULL);
         ret = (vec_size(&sources) > 0);
     }
     vec_source_destroy(&sources);

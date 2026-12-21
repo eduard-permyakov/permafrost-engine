@@ -272,6 +272,9 @@ struct valid_resource_arg{
     const struct hstate *failed_of;
     /* The way there is judged apart, for a search that weighs many */
     bool           skip_reach;
+    /* Only one with a place left for the harvester 'ent' */
+    bool           with_place;
+    uint32_t       ent;
 };
 
 typedef char buff_t[512];
@@ -801,8 +804,11 @@ static int source_spare(uint32_t src, uint32_t dest, const char *rname)
         return G_StorageSite_Surplus(src, rname);
     if(building_site(dest) || G_Automation_HubStockAwaited(dest, rname))
         return site_spare(src, dest, rname);
-    if(G_StorageSite_RunningDry(dest, rname))
-        return G_StorageSite_SurplusInNeed(src, rname);
+    /* A store that was out when the load was given out may have had another since */
+    if(G_StorageSite_Need(dest, rname) != SS_NEED_NONE) {
+        bool urgent = (G_StorageSite_GetPriority(dest) == SS_PRIORITY_URGENT);
+        return G_StorageSite_SurplusInNeed(src, rname, urgent ? SS_NEED_URGENT_OUT : SS_NEED_OUT);
+    }
     return G_StorageSite_Surplus(src, rname);
 }
 
@@ -891,7 +897,9 @@ static bool valid_resource(uint32_t uid, void *arg)
         return false;
     if(G_Resource_IsReplenishing(uid) || G_Resource_GetDormant(uid))
         return false;
-    if(strcmp(vrarg->rname, G_Resource_GetName(uid)))
+    if(!vrarg->rname || strcmp(vrarg->rname, G_Resource_GetName(uid)))
+        return false;
+    if(vrarg->with_place && resource_full(uid, vrarg->ent))
         return false;
     if(!vrarg->skip_reach && !resource_reachable(vrarg->ent_layer, vrarg->ent_water, vrarg->ent_pos, uid))
         return false;
@@ -1410,7 +1418,7 @@ static bool sown_resource(uint32_t uid, void *arg)
         return false;
     if(!G_Resource_GetReplenishable(uid) || !G_Resource_IsReplenishing(uid) || G_Resource_GetDormant(uid))
         return false;
-    if(strcmp(vrarg->rname, G_Resource_GetName(uid)))
+    if(!vrarg->rname || strcmp(vrarg->rname, G_Resource_GetName(uid)))
         return false;
     return resource_reachable(vrarg->ent_layer, vrarg->ent_water, vrarg->ent_pos, uid);
 }
@@ -1507,7 +1515,15 @@ static void clear_queued_command(uint32_t uid)
         if(G_EntityExists(arg) && !G_EntityIsZombie(arg)) {
             G_Harvester_Gather(uid, arg);
         }else{
-            entity_try_gather_nearest(uid, hs->res_name);
+            /* Gone before it was got to: another of the good its duty names */
+            struct duty duty;
+            const char *rname = hs->res_name;
+            if(!rname && G_Duty_Get(uid, &duty) && duty.kind == DUTY_GATHER) {
+                rname = si_intern(duty.good, &s_stringpool, s_stridx);
+            }
+            if(rname) {
+                entity_try_gather_nearest(uid, rname);
+            }
         }
         break;
     }
@@ -3625,7 +3641,9 @@ uint32_t G_Harvester_NearestResource(uint32_t uid, vec2_t origin, const char *rn
         .ent_layer = Entity_NavLayer(uid),
         .ent_water = !!(G_FlagsGet(uid) & ENTITY_FLAG_WATER),
         .rname = rname,
-        .exclude = UID_NONE
+        .exclude = UID_NONE,
+        .with_place = true,
+        .ent = uid
     };
     return G_Pos_NearestWithPred(origin, valid_resource, (void*)&arg, radius);
 }
@@ -3975,6 +3993,7 @@ static bool gather_order(uint32_t harvester, uint32_t resource)
 
             hs->queued.cmd = CMD_GATHER;
             hs->queued.uid_arg = resource;
+            hs->order_pos = G_Pos_GetXZ(resource);
 
             G_Harvester_DropOff(harvester, target);
             return true;
