@@ -455,6 +455,21 @@ bool M_MinimapMouseMapCoords(const struct map *map, vec3_t *out)
     return true;
 }
 
+bool M_MinimapMapCoordsAt(const struct map *map, vec2_t frac, bool clamp, vec2_t *out)
+{
+    if(map->minimap_sz == 0)
+        return false;
+
+    vec2_t vres = UI_ArAdjustedVRes(map->minimap_vres);
+    vec2_t virt = (vec2_t){frac.x * vres.x, frac.y * vres.y};
+    struct quad quad = m_curr_terrain_bounds(map);
+    if(!clamp && !C_PointInsideRect2D(virt, quad.a, quad.b, quad.c, quad.d))
+        return false;
+
+    *out = m_minimap_mouse_coords_to_world(map, virt);
+    return true;
+}
+
 void M_MinimapSetBorderClr(vec4_t clr)
 {
     s_border_clr = clr;

@@ -80,6 +80,7 @@
 
 
 #define EPSILON     (1.0f/1024)
+#define MAX(a, b)   ((a) > (b) ? (a) : (b))
 #define ARR_SIZE(a) (sizeof(a)/sizeof(a[0]))
 /* Commands between checks for a finished movement solve */
 #define MOVE_POLL_INTERVAL (8)
@@ -103,6 +104,8 @@ static char                      s_dump_path[512];
 
 static SDL_GLContext             s_context;
 static SDL_Window               *s_window;
+/* The size the viewport and the swapchain were last told, main thread only */
+static int                       s_drawable_w, s_drawable_h;
 static struct render_sync_state *s_rstate; 
 
 static jmp_buf                   s_jmpbuf; 
@@ -132,7 +135,7 @@ static bool ar_validate(const struct sval *new_val)
     if(new_val->type != ST_TYPE_VEC2)
         return false;
 
-    float AR_MIN = 0.5f, AR_MAX = 2.5f;
+    float AR_MIN = 0.5f, AR_MAX = 4.0f;
     return (new_val->as_vec2.x / new_val->as_vec2.y >= AR_MIN)
         && (new_val->as_vec2.x / new_val->as_vec2.y <= AR_MAX);
 }
@@ -182,23 +185,21 @@ static bool res_validate(const struct sval *new_val)
 
         assert(status == SS_OKAY);
         float set_ar = ar.as_vec2.x / ar.as_vec2.y;
-        if(fabs(new_val->as_vec2.x / new_val->as_vec2.y - set_ar) > EPSILON)
+        /* Whole pixels meet a ratio to within one of them */
+        if(fabs(new_val->as_vec2.x - new_val->as_vec2.y * set_ar) > MAX(set_ar, 1.0f))
             return false;
     }
 
-    const int DIM_MIN = 360, DIM_MAX = 5120;
+    const int DIM_MIN = 360, DIM_MAX = 7680;
 
     return (new_val->as_vec2.x >= DIM_MIN && new_val->as_vec2.x <= DIM_MAX)
         && (new_val->as_vec2.y >= DIM_MIN && new_val->as_vec2.y <= DIM_MAX);
 }
 
-static void res_commit(const struct sval *new_val)
+static void push_drawable_size(int width, int height)
 {
-    int rval = Engine_SetRes(new_val->as_vec2.x, new_val->as_vec2.y);
-    assert(0 == rval || fprintf(stderr, "Failed to set window resolution:%s\n", SDL_GetError()));
-
-    int width, height;
-    Engine_WinDrawableSize(&width, &height);
+    s_drawable_w = width;
+    s_drawable_h = height;
 
     int viewport[4] = {0, 0, width, height};
     R_PushCmd((struct rcmd){
@@ -219,6 +220,26 @@ static void res_commit(const struct sval *new_val)
             R_PushArg(&viewport[3], sizeof(viewport[3]))
         }
     });
+}
+
+/* A window resized may have got a new surface under it, as VirtualGL gives it, which the context draws to only 
+ * once made current anew. SDL passes over a context that is current already.
+ */
+static void render_rebind_window(void)
+{
+    SDL_GL_MakeCurrent(s_window, NULL);
+    SDL_GL_MakeCurrent(s_window, s_context);
+}
+
+static void res_commit(const struct sval *new_val)
+{
+    int rval = Engine_SetRes(new_val->as_vec2.x, new_val->as_vec2.y);
+    assert(0 == rval || fprintf(stderr, "Failed to set window resolution:%s\n", SDL_GetError()));
+    R_PushCmd((struct rcmd){ .func = render_rebind_window, .nargs = 0 });
+
+    int width, height;
+    Engine_WinDrawableSize(&width, &height);
+    push_drawable_size(width, height);
 }
 
 static bool dm_validate(const struct sval *new_val)
@@ -1072,6 +1093,19 @@ void R_RunCmds(struct rcmd_list list)
         if((i + 1) % MOVE_POLL_INTERVAL == 0)
             R_GL_MovePoll(false);
     }
+}
+
+void R_FollowDrawableSize(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    int width, height;
+    Engine_WinDrawableSize(&width, &height);
+    /* Before the resolution setting's first commit there is nothing to follow */
+    if(s_drawable_w == 0 || width == 0 || height == 0)
+        return;
+    if(width != s_drawable_w || height != s_drawable_h)
+        push_drawable_size(width, height);
 }
 
 void R_RequestFramebufferDump(const char *path)

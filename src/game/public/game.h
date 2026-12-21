@@ -162,6 +162,10 @@ void            G_RenderStill(void);
 void            G_View_SetFreeCamera(bool on);
 void            G_View_SetReveal(bool on);
 void            G_View_MoveCamera(float right, float front, int zoom);
+/* Centres that camera on what the minimap shows at a point of the picture, given as fractions of its size.
+ * False for a point off the minimap, unless a drag begun on it is being 'dragged' on.
+ */
+bool            G_View_LookAtMinimap(float x, float y, bool dragged);
 void            G_View_Reset(void);
 void            G_SwapBuffers(void);
 /* Hands the render commands queued so far to the render thread, and nothing more

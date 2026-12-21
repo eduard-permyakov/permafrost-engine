@@ -336,6 +336,10 @@ static struct{
     uint32_t            last_shown_ms;
     int32_t             rec_w, rec_h;
     float               zoom;
+    /* A left click since the last shown frame and where, which a slow frame's polling would miss */
+    bool                clicked;
+    int                 click_x, click_y;
+    bool                minimap_drag;
     char                path[512];
     char                why[128];
     char                fail[256];
@@ -1751,6 +1755,11 @@ static void view_live_input(void)
             space = true;
         if(event.type == SDL_MOUSEWHEEL)
             wheel += (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? -event.wheel.y : event.wheel.y;
+        if(event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+            s_view.clicked = true;
+            s_view.click_x = event.button.x;
+            s_view.click_y = event.button.y;
+        }
         UI_ViewHandleEvent(&event);
     }
     UI_ViewInputEnd();
@@ -1763,12 +1772,25 @@ static void view_live_input(void)
 
 static void view_move_camera(bool over_controls, uint32_t dt_ms)
 {
-    if(!s_view.free_cam)
+    bool clicked = s_view.clicked;
+    s_view.clicked = false;
+    if(!s_view.free_cam) {
+        s_view.minimap_drag = false;
         return;
+    }
     const Uint8 *keys = SDL_GetKeyboardState(NULL);
     int x, y, w = 0, h = 0;
-    SDL_GetMouseState(&x, &y);
+    Uint32 buttons = SDL_GetMouseState(&x, &y);
     SDL_GetWindowSize(s_window, &w, &h);
+
+    if(clicked && w > 0 && h > 0) {
+        s_view.minimap_drag = !over_controls
+            && G_View_LookAtMinimap((float)s_view.click_x / w, (float)s_view.click_y / h, false);
+    }
+    if(!(buttons & SDL_BUTTON_LMASK))
+        s_view.minimap_drag = false;
+    if(s_view.minimap_drag)
+        G_View_LookAtMinimap((float)x / w, (float)y / h, true);
     bool focused = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_MOUSE_FOCUS);
 
     float right = 0.0f, front = 0.0f;
@@ -2270,6 +2292,8 @@ void Input_FrameBegin(void)
     default:
         break;
     }
+    /* A frame's size is the one polled or recorded for it, which a change of resolution comes ahead of */
+    R_FollowDrawableSize();
 }
 
 void Input_FrameEnd(void)

@@ -302,6 +302,8 @@ struct rcmd_list R_EndCapture(void);
 
 /* The next frame is written to the PPM file once it is complete */
 void        R_RequestFramebufferDump(const char *path);
+/* Has the picture take the size the window is drawn at this frame, if it changed */
+void        R_FollowDrawableSize(void);
 /* The pending request, copied into the render workspace, or NULL */
 const char *R_TakeFramebufferDump(void);
 

@@ -956,6 +956,14 @@ bool   M_RemoveSplat(struct map *map, int base_mat_idx, int accent_mat_idx);
 bool   M_MinimapMouseMapCoords(const struct map *map, vec3_t *out);
 
 /* ------------------------------------------------------------------------
+ * The worldspace XZ position shown on the minimap at a point of the picture, 
+ * given as fractions of its width and height. False for a point off the 
+ * minimap's terrain, which with 'clamp' set gives the nearest edge instead.
+ * ------------------------------------------------------------------------
+ */
+bool   M_MinimapMapCoordsAt(const struct map *map, vec2_t frac, bool clamp, vec2_t *out);
+
+/* ------------------------------------------------------------------------
  * Access the (RGBA) color of the minimap border.
  * ------------------------------------------------------------------------
  */

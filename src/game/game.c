@@ -3687,6 +3687,20 @@ void G_View_MoveCamera(float right, float front, int zoom)
     Camera_SetPos(cam, pos);
 }
 
+bool G_View_LookAtMinimap(float x, float y, bool dragged)
+{
+    ASSERT_IN_MAIN_THREAD();
+    vec2_t xz;
+    if(!s_view_cam || !s_gs.map || !M_MinimapMapCoordsAt(s_gs.map, (vec2_t){x, y}, dragged, &xz))
+        return false;
+
+    vec3_t pos = Camera_GetPos(s_view_cam);
+    vec3_t dir = Camera_GetDir(s_view_cam);
+    float reach = (dir.y < 0.0f) ? pos.y / -dir.y : 0.0f;
+    Camera_SetPos(s_view_cam, (vec3_t){xz.x - dir.x * reach, pos.y, xz.z - dir.z * reach});
+    return true;
+}
+
 void G_View_Reset(void)
 {
     ASSERT_IN_MAIN_THREAD();
