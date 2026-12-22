@@ -77,12 +77,8 @@ struct formation_part{
 size_t         Move_Formation_Split(const vec_entity_t *ents, vec2_t target, vec2_t orientation,
                                     enum formation_type type, struct formation_part **out);
 void           Move_Formation_FreeParts(struct formation_part *parts, size_t nparts);
-/* The pace of the slowest of the units */
-float          Move_Formation_SlowestSpeed(const vec_entity_t *ents);
-/* The formation goes no faster than 'max_speed' */
 void           Move_Formation_Create(vec2_t target, vec2_t orientation,
-                                     const vec_entity_t *ents, enum formation_type type, 
-                                     float max_speed);
+                                     const vec_entity_t *ents, enum formation_type type);
 void           Move_Formation_RemoveUnit(uint32_t uid);
 
 bool           Move_Formation_InRangeOfCell(uint32_t uid);

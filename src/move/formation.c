@@ -5732,14 +5732,8 @@ void Move_Formation_FreeParts(struct formation_part *parts, size_t nparts)
     PF_FREE(parts);
 }
 
-float Move_Formation_SlowestSpeed(const vec_entity_t *ents)
-{
-    return formation_speed(ents);
-}
-
 void Move_Formation_Create(vec2_t target, vec2_t orientation, 
-                           const vec_entity_t *ents, enum formation_type type,
-                           float max_speed)
+                           const vec_entity_t *ents, enum formation_type type)
 {
     ASSERT_IN_MAIN_THREAD();
     if(type == FORMATION_NONE)
@@ -5770,7 +5764,7 @@ void Move_Formation_Create(vec2_t target, vec2_t orientation,
         .orientation = orientation,
         .center = field_center(target, orientation, field_res),
         .ents = copy_vector(ents),
-        .speed = MIN(formation_speed(ents), max_speed),
+        .speed = formation_speed(ents),
         .created_tick = G_ClockTicks(),
         .sub_assignment = kh_init(assignment),
         .field_res = field_res,

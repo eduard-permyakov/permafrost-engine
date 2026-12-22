@@ -343,6 +343,10 @@ struct movestate_aux{
      */
     uint16_t           band_held_ticks;
     uint16_t           band_yield_ticks;
+    /* Slower than this a unit on its way counts as still to its neighbours.
+     * Set anew each tick.
+     */
+    float              still_speed;
     /* Per-unit fine-arrival state. 
      */
     struct arrival_unit_state arrival;
@@ -711,7 +715,6 @@ struct move_cmd{
             enum formation_type type;
             bool                attack;
             vec2_t              target_orientation;
-            float               max_speed;
         }make_flocks;
         struct{
             vec3_t pos;
@@ -2199,7 +2202,7 @@ static void request_flock_arrival_fields(void)
 }
 
 static void make_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target_orientation,
-                        enum formation_type type, bool attack, float max_speed)
+                        enum formation_type type, bool attack)
 {
     ASSERT_IN_MAIN_THREAD();
 
@@ -2235,7 +2238,7 @@ static void make_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target
         vec_entity_destroy(layer_flocks + i);
     }
 
-    Move_Formation_Create(target_xz, target_orientation, &fsel, type, max_speed);
+    Move_Formation_Create(target_xz, target_orientation, &fsel, type);
     vec_entity_destroy(&fsel);
 }
 
@@ -3353,13 +3356,16 @@ static vec2_t flee_vpref(uint32_t uid, float speed, vec2_t vdes)
 }
 
 static vec2_t formation_point_seek_total_force(uint32_t uid, const struct flock *flock, vec2_t vdes,
-                                               vec2_t cohesion, vec2_t alignment, bool has_dest_los)
+                                               vec2_t cohesion, vec2_t alignment, bool has_dest_los,
+                                               int side)
 {
     struct movestate *ms = movestate_get(uid);
     assert(ms);
 
     vec2_t arrive = arrive_force_point(uid, flock->target_xz, vdes, has_dest_los, ms->max_speed);
-    vec2_t separation = separation_force(uid, SEPARATION_BUFFER_DIST);
+    float min_gap = INFINITY;
+    vec2_t separation = separation_force_gap(uid, SEPARATION_BUFFER_DIST, &min_gap);
+    separation = Move_Flock_RedirectBackward(separation, vdes, side, min_gap);
 
     PFM_Vec2_Scale(&arrive,     MOVE_ARRIVE_FORCE_SCALE,   &arrive);
     PFM_Vec2_Scale(&cohesion,   MOVE_COHESION_FORCE_SCALE, &cohesion);
@@ -3377,7 +3383,7 @@ static vec2_t formation_point_seek_total_force(uint32_t uid, const struct flock 
 
 static vec2_t formation_seek_vpref(uint32_t uid, const struct flock *flock, float speed,
                                    vec2_t vdes, vec2_t cohesion, vec2_t alignment, vec2_t drag,
-                                   bool has_dest_los, bool range_field)
+                                   bool has_dest_los, bool range_field, int side)
 {
     struct movestate *ms = movestate_get(uid);
     assert(ms);
@@ -3388,11 +3394,14 @@ static vec2_t formation_seek_vpref(uint32_t uid, const struct flock *flock, floa
         switch(prio) {
         case 0: 
             steer_force = formation_point_seek_total_force(uid, flock, 
-                vdes, cohesion, alignment, has_dest_los); 
+                vdes, cohesion, alignment, has_dest_los, side); 
             break;
-        case 1: 
-            steer_force = separation_force(uid, SEPARATION_BUFFER_DIST); 
+        case 1: {
+            float min_gap = INFINITY;
+            steer_force = separation_force_gap(uid, SEPARATION_BUFFER_DIST, &min_gap);
+            steer_force = Move_Flock_RedirectBackward(steer_force, vdes, side, min_gap);
             break;
+        }
         case 2: 
             steer_force = arrive_force_seek(uid, flock->target_xz, vdes, has_dest_los,
                 range_field, ms->max_speed); 
@@ -3420,10 +3429,11 @@ static vec2_t formation_seek_vpref(uint32_t uid, const struct flock *flock, floa
  * cohesion, alignment or drag, no line of sight, and the brake at its own
  * position once the field reads zero.
  */
-static vec2_t range_seek_vpref(uint32_t uid, const struct flock *flock, float speed, vec2_t vdes)
+static vec2_t range_seek_vpref(uint32_t uid, const struct flock *flock, float speed, vec2_t vdes,
+                               int side)
 {
     vec2_t zero = (vec2_t){0.0f, 0.0f};
-    return formation_seek_vpref(uid, flock, speed, vdes, zero, zero, zero, false, true);
+    return formation_seek_vpref(uid, flock, speed, vdes, zero, zero, zero, false, true, side);
 }
 
 static void update_vel_hist(struct movestate_aux *aux, vec2_t vnew)
@@ -3638,12 +3648,14 @@ static bool move_gated_by_heading(enum move_state state)
 }
 
 /* A traveller whose only step lies behind it turns to take it in the end;
- * a fighter keeps facing its fight and a formation member its rank.
+ * a fighter keeps facing its fight and a formation member closing on its
+ * place keeps facing its rank.
  */
 static bool yields_behind_band(enum move_state state)
 {
     switch(state) {
     case STATE_MOVING:
+    case STATE_MOVING_IN_FORMATION:
     case STATE_SURROUND_ENTITY:
     case STATE_ENTER_ENTITY_RANGE:
         return true;
@@ -3891,9 +3903,13 @@ static void entity_compute_update(enum movement_hz hz, uint32_t uid, vec2_t new_
     case STATE_MOVING:
     case STATE_MOVING_IN_FORMATION: {
 
-        /* A jammed plain mover is soft-blocker material too; the formation
-         * machinery owns its members' spacing. */
-        if(ms->state == STATE_MOVING && in->fstate.fid == NULL_FID) {
+        /* A jammed traveller is soft-blocker material too: a plain mover, or a
+         * formation member still on its way, which steers by the group's field
+         * as a plain mover does. The formation owns its members' spacing only
+         * once they close on their cells.
+         */
+        if((ms->state == STATE_MOVING && in->fstate.fid == NULL_FID)
+        || ms->state == STATE_MOVING_IN_FORMATION) {
             /* A heading-gated pivot is not a jam. */
             if(!(out->flags & UPDATE_HEADING_GATED)
             && PFM_Vec2_Len(&out->next_velocity) < EPSILON)
@@ -4345,6 +4361,7 @@ static void entity_apply_update(uint32_t uid, struct movestate *ms,
     if(aux->soft_blocking
     && (ms->blocking || ent_still(ms)
         || (!held && ms->state != STATE_SEEK_ENEMIES && ms->state != STATE_MOVING
+                  && ms->state != STATE_MOVING_IN_FORMATION
                   && ms->state != STATE_SURROUND_ENTITY))) {
         entity_soft_unblock(uid);
     }
@@ -4364,7 +4381,11 @@ static void entity_apply_update(uint32_t uid, struct movestate *ms,
         aux->field_void_ticks = 0;
     }
 
+    if(ms->state == STATE_ARRIVING_TO_CELL && aux->los_off_ticks > 0)
+        aux->los_off_ticks--;
+
     if(!held && (ms->state == STATE_SEEK_ENEMIES || ms->state == STATE_MOVING
+              || ms->state == STATE_MOVING_IN_FORMATION
               || ms->state == STATE_SURROUND_ENTITY)) {
         bool stuck = patch->flags & UPDATE_SEEK_STUCK;
         bool clear = patch->flags & UPDATE_SEEK_CLEAR;
@@ -4595,7 +4616,7 @@ static void find_neighbours(uint32_t uid, vec2_t ahead,
         if(in_the_way && *out_nlinks < MAX_WAY_LINKS)
             out_links[(*out_nlinks)++] = curr;
 
-        if(ent_still(ms) || PFM_Vec2_Len(&ms->velocity) < CLEARPATH_STILL_SPEED || at_slot) {
+        if(ent_still(ms) || PFM_Vec2_Len(&ms->velocity) < curr_aux->still_speed || at_slot) {
             /* A static neighbour is a stationary obstacle; its velocity-obstacle apex
              * must sit on its body, not be offset by a stale/leftover velocity. */
             newdesc.xz_vel = (vec2_t){0.0f, 0.0f};
@@ -5395,7 +5416,7 @@ static void move_process_cmds(void)
             vec_entity_t *sel = cmd.u.make_flocks.sel;
             make_flocks(sel, cmd.u.make_flocks.target_xz,
                 cmd.u.make_flocks.target_orientation, cmd.u.make_flocks.type,
-                cmd.u.make_flocks.attack, cmd.u.make_flocks.max_speed);
+                cmd.u.make_flocks.attack);
             vec_entity_destroy(sel);
             PF_FREE(sel);
             break;
@@ -5771,7 +5792,7 @@ static bool velocity_gather(int i)
     case STATE_ARRIVING_TO_CELL:
         assert(flock);
         if(in->range_field) {
-            vpref = range_seek_vpref(in->ent_uid, flock, in->speed, in->ent_des_v);
+            vpref = range_seek_vpref(in->ent_uid, flock, in->speed, in->ent_des_v, side);
             break;
         }
         if(!in->fstate.assignment_ready) {
@@ -5787,7 +5808,7 @@ static bool velocity_gather(int i)
     case STATE_MOVING_IN_FORMATION:
         assert(flock);
         if(in->range_field) {
-            vpref = range_seek_vpref(in->ent_uid, flock, in->speed, in->ent_des_v);
+            vpref = range_seek_vpref(in->ent_uid, flock, in->speed, in->ent_des_v, side);
             break;
         }
         if(!in->fstate.assignment_ready) {
@@ -5799,7 +5820,7 @@ static bool velocity_gather(int i)
             in->fstate.normal_cohesion_force,
             in->fstate.normal_align_force,
             in->fstate.normal_drag_force,
-            in->has_dest_los, in->range_field);
+            in->has_dest_los, in->range_field, side);
         break;
     default:
         assert(flock);
@@ -7851,6 +7872,14 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
             max_speed *= G_Roads_SpeedFactor(curr_cp.xz_pos);
         }
 
+        /* A formation paced by its slowest member may march at little more
+         * than the still speed: judged by that, a member checked for a moment
+         * is a wall to those around it, and they to it.
+         */
+        caux->still_speed = in_formation
+            ? MIN(CLEARPATH_STILL_SPEED, CLEARPATH_STILL_SPEED * fss.speed / hz_count(hz))
+            : CLEARPATH_STILL_SPEED;
+
         move_push_work((struct move_work_in){
             .ent_uid = curr,
             .flock = flock,
@@ -8574,7 +8603,6 @@ static void order_in_formation(const vec_entity_t *ents, vec2_t target, vec2_t o
 
     struct formation_part *parts;
     size_t nparts = Move_Formation_Split(ents, target, orientation, type, &parts);
-    float max_speed = (nparts > 1) ? Move_Formation_SlowestSpeed(ents) : INFINITY;
 
     for(size_t i = 0; i < nparts; i++) {
         vec_entity_t *copy = PF_MALLOC(sizeof(vec_entity_t));
@@ -8588,8 +8616,7 @@ static void order_in_formation(const vec_entity_t *ents, vec2_t target, vec2_t o
                 .target_xz = parts[i].target,
                 .type = type,
                 .attack = attack,
-                .target_orientation = orientation,
-                .max_speed = max_speed
+                .target_orientation = orientation
             }
         });
     }
