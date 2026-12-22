@@ -43,6 +43,7 @@
 #include <stdbool.h>
 
 typedef uint64_t ff_id_t;
+struct nav_chunk;
 struct nav_private;
 
 struct LOS_field{
@@ -200,11 +201,11 @@ enum flow_dir N_FlowFieldEscapeDir(struct coord start, const struct flow_field *
 
 /* ------------------------------------------------------------------------
  * Fill every blocked (FD_NONE) tile in the field with a direction toward the
- * nearest flowing tile, in a single pass, and set the 'patched' flag. Repairs
- * the whole field once rather than per blocked unit.
+ * nearest flowing tile, round the buildings where there is a way, and set the
+ * 'patched' flag. Repairs the whole field once rather than per blocked unit.
  * ------------------------------------------------------------------------
  */
-void N_FlowFieldPatchBlocked(struct flow_field *ff);
+void N_FlowFieldPatchBlocked(struct flow_field *ff, const struct nav_chunk *chunk);
 
 /* ------------------------------------------------------------------------
  * Create a line of sight field, indicating which tiles in this chunk are 

@@ -2986,12 +2986,81 @@ enum flow_dir N_FlowFieldEscapeDir(struct coord start, const struct flow_field *
     return best;
 }
 
-void N_FlowFieldPatchBlocked(struct flow_field *ff)
+/* How far each tile that does not flow is from the nearest one that does, over ground clear of
+ * terrain and buildings, whoever stands on it. INFINITY where there is no such way; the tiles
+ * that flow are at 0.
+ */
+static void field_walk_dist(const struct flow_field *ff, const struct nav_chunk *chunk,
+                            float out_dist[FIELD_RES_R][FIELD_RES_C])
 {
-    /* Octile distance from all flowing tiles via a symmetric two-pass chamfer, then
-     * each blocked tile flows down the gradient (field_flow_dir) toward the nearest
-     * one. The chamfer avoids the diagonal lean a chebyshev BFS would give. A tile a
-     * flowing neighbour flows into is a sink, left blocked so units settle on it. */
+    enum{ CARDINAL = 5, DIAGONAL = 7, NBUCKETS = DIAGONAL + 1, UNREACHED = UINT16_MAX };
+    enum{ NCELLS = FIELD_RES_R * FIELD_RES_C };
+
+    bool open[FIELD_RES_R][FIELD_RES_C];
+    uint16_t dist[FIELD_RES_R][FIELD_RES_C];
+    /* A tile is listed again for each time it is come to by a shorter way, at most once a
+     * neighbour, and only taken up at its shortest */
+    struct{ uint16_t cell; int32_t next; }nodes[NCELLS * 9];
+    int32_t head[NBUCKETS];
+    size_t nnodes = 0, nlisted = 0;
+    memset(head, 0xff, sizeof(head));
+
+    for(int r = 0; r < FIELD_RES_R; r++)
+    for(int c = 0; c < FIELD_RES_C; c++) {
+        bool flows = (ff->field[r][c].dir_idx != FD_NONE);
+        open[r][c] = flows || (!n_tile_walled(chunk, r, c) && !N_TileInSlit(chunk, r, c));
+        dist[r][c] = flows ? 0 : UNREACHED;
+        if(flows) {
+            nodes[nnodes].cell = r * FIELD_RES_C + c;
+            nodes[nnodes].next = head[0];
+            head[0] = nnodes++;
+            nlisted++;
+        }
+    }
+
+    for(int d = 0; nlisted > 0; d++) {
+        while(head[d % NBUCKETS] != -1) {
+
+            int32_t node = head[d % NBUCKETS];
+            head[d % NBUCKETS] = nodes[node].next;
+            nlisted--;
+
+            const int r = nodes[node].cell / FIELD_RES_C, c = nodes[node].cell % FIELD_RES_C;
+            if(dist[r][c] != d)
+                continue;
+
+            for(int dr = -1; dr <= 1; dr++)
+            for(int dc = -1; dc <= 1; dc++) {
+                const int nr = r + dr, nc = c + dc;
+                if(nr < 0 || nr >= FIELD_RES_R || nc < 0 || nc >= FIELD_RES_C || !open[nr][nc])
+                    continue;
+                if(dr && dc && (!open[r][nc] || !open[nr][c]))
+                    continue;
+                const int nd = d + ((dr && dc) ? DIAGONAL : CARDINAL);
+                if(nd >= dist[nr][nc])
+                    continue;
+                assert(nnodes < ARR_SIZE(nodes));
+                dist[nr][nc] = nd;
+                nodes[nnodes].cell = nr * FIELD_RES_C + nc;
+                nodes[nnodes].next = head[nd % NBUCKETS];
+                head[nd % NBUCKETS] = nnodes++;
+                nlisted++;
+            }
+        }
+    }
+
+    for(int r = 0; r < FIELD_RES_R; r++)
+    for(int c = 0; c < FIELD_RES_C; c++)
+        out_dist[r][c] = (dist[r][c] == UNREACHED) ? INFINITY : dist[r][c];
+}
+
+void N_FlowFieldPatchBlocked(struct flow_field *ff, const struct nav_chunk *chunk)
+{
+    /* Each blocked tile flows down the gradient (field_flow_dir) toward the nearest
+     * flowing one: by the way a unit could walk there with no others about, or, where
+     * the buildings leave none, by the octile distance across them, which a symmetric
+     * two-pass chamfer finds without the diagonal lean a chebyshev BFS would give. A
+     * tile a flowing neighbour flows into is a sink, left blocked so units settle on it. */
     static const struct coord neighb[8] = {
         {-1, -1}, {-1, 0}, {-1, 1}, {0, -1}, {0, 1}, {1, -1}, {1, 0}, {1, 1}
     };
@@ -3042,12 +3111,15 @@ void N_FlowFieldPatchBlocked(struct flow_field *ff)
         }
     }
 
+    float walk[FIELD_RES_R][FIELD_RES_C];
+    field_walk_dist(ff, chunk, walk);
+
     for(int r = 0; r < FIELD_RES_R; r++)
     for(int c = 0; c < FIELD_RES_C; c++) {
         if(ff->field[r][c].dir_idx != FD_NONE || is_sink[r][c] || dist[r][c] == INFINITY)
             continue;
-        ff->field[r][c].dir_idx = field_flow_dir(FIELD_RES_R, FIELD_RES_C,
-            (const float*)dist, (struct coord){r, c});
+        const float *by = (walk[r][c] < INFINITY) ? (const float*)walk : (const float*)dist;
+        ff->field[r][c].dir_idx = field_flow_dir(FIELD_RES_R, FIELD_RES_C, by, (struct coord){r, c});
     }
     ff->patched = true;
 }

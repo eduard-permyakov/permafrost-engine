@@ -3324,10 +3324,11 @@ static bool field_has_flow(const struct flow_field *ff)
  * after every rebuild. Wholly empty fields are left for the per-unit
  * island-to-nearest fallback.
  */
-static void field_patch_blocked(struct flow_field *ff)
+static void field_patch_blocked(const struct nav_private *priv, enum nav_layer layer,
+                                struct flow_field *ff)
 {
     if(field_has_flow(ff)) {
-        N_FlowFieldPatchBlocked(ff);
+        N_FlowFieldPatchBlocked(ff, &priv->chunks[layer][IDX(ff->chunk.r, priv->width, ff->chunk.c)]);
     }
 }
 
@@ -3368,7 +3369,7 @@ static void n_build_dest_fields(struct nav_private *priv, vec3_t map_pos, enum n
             s_tick_diag.ninline_flood++;
             s_tick_diag.inline_flood_us += (SDL_GetPerformanceCounter() - iff_t0) * 1000000
                                          / SDL_GetPerformanceFrequency();
-            field_patch_blocked(&ff);
+            field_patch_blocked(priv, layer, &ff);
             N_FC_PutFlowField(priv->fieldcache, id, &ff);
         }
 
@@ -3820,7 +3821,7 @@ walk:;
             s_tick_diag.ninline_flood++;
             s_tick_diag.inline_flood_us += (SDL_GetPerformanceCounter() - iff_t0) * 1000000
                                          / SDL_GetPerformanceFrequency();
-            field_patch_blocked(&ff);
+            field_patch_blocked(priv, layer, &ff);
             /* We set the updated flow field for the new (least recently used) key. Since in
              * this case more than one flowfield ID maps to the same field but we only keep
              * one of the IDs, it may be possible that the same flowfield will be redundantly
@@ -3843,7 +3844,7 @@ walk:;
             s_tick_diag.ninline_flood++;
             s_tick_diag.inline_flood_us += (SDL_GetPerformanceCounter() - iff_t0) * 1000000
                                          / SDL_GetPerformanceFrequency();
-            field_patch_blocked(&ff);
+            field_patch_blocked(priv, layer, &ff);
             N_FC_PutFlowField(priv->fieldcache, new_id, &ff);
         }
 
@@ -3929,7 +3930,7 @@ static struct result field_task(void *arg)
         in->priv->unit_query_ctx, &out->field);
 
     if(in->target.type != TARGET_ZONE) {
-        field_patch_blocked(&out->field);
+        field_patch_blocked(in->priv, in->layer, &out->field);
     }
 
     Perf_NavParallelAddSince(t0);
@@ -6239,7 +6240,7 @@ void N_ServicePathRequest(void *nav_private, vec3_t map_pos, struct target targe
             struct flow_field built;
             N_FlowFieldInit(chunk, &built);
             N_FlowFieldUpdate(chunk, priv, faction_id, layer, ft, priv->unit_query_ctx, &built);
-            field_patch_blocked(&built);
+            field_patch_blocked(priv, layer, &built);
             N_FC_PutFlowField(priv->fieldcache, ffid, &built);
             s_tick_diag.svc_sync++;
         }
@@ -6274,7 +6275,7 @@ void N_ServicePathRequest(void *nav_private, vec3_t map_pos, struct target targe
 
     struct flow_field rebuilt = *ff;
     if(has_flow) {
-        N_FlowFieldPatchBlocked(&rebuilt);
+        field_patch_blocked(priv, layer, &rebuilt);
     }else{
         uint16_t local_iid = nchunk->local_islands[tile.tile_r][tile.tile_c];
         N_FlowFieldUpdateIslandToNearest(local_iid, priv, layer, faction_id,
@@ -6282,7 +6283,7 @@ void N_ServicePathRequest(void *nav_private, vec3_t map_pos, struct target targe
         /* Completing the island rebuild with the patch pass gives the other
          * islands' units flow as well and marks the field patched, so one
          * service resolves the sealed chunk instead of one per island. */
-        field_patch_blocked(&rebuilt);
+        field_patch_blocked(priv, layer, &rebuilt);
     }
     N_FC_PutFlowField(priv->fieldcache, ffid, &rebuilt);
     s_tick_diag.svc_patch++;
