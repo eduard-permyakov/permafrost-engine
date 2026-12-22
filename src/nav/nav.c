@@ -8398,11 +8398,11 @@ vec2_t N_ClosestReachableInRange(void *nav_private, vec3_t map_pos,
     return nearest_pos;
 }
 
-/* Ground the units cannot move: terrain, buildings and static props. */
+/* Whether a unit fits on the tile once no other stands there: not on terrain, buildings and
+ * static props, nor in a slit between them. */
 static bool n_static_passable(const struct nav_chunk *chunk, struct coord tile)
 {
-    return chunk->cost_base[tile.r][tile.c] != COST_IMPASSABLE
-        && chunk->static_blockers[tile.r][tile.c] == 0;
+    return !n_tile_walled(chunk, tile.r, tile.c) && !N_TileInSlit(chunk, tile.r, tile.c);
 }
 
 static bool n_tile_open(const struct nav_chunk *chunk, struct coord tile, bool static_only)
