@@ -80,6 +80,8 @@
 #define TILESET_CACHE_CHANNELS  (4)
 /* The RTS camera foreshortens upright walls and cloth as much as the ground */
 #define ARR_ANISOTROPY          (4.0f)
+#define DXT5_BLOCK_BYTES        (16)
+#define NO_SLICE                (-1)
 
 KHASH_MAP_INIT_STR(tex, GLuint)
 
@@ -209,21 +211,32 @@ static void arr_set_anisotropy(void)
     glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, MIN(ARR_ANISOTROPY, max_aniso));
 }
 
-/* Uploads a slice and its own mip chain, halved on the CPU; the driver
- * compresses each level as it goes in
+/* Uploads an image and its mip chain, halved on the CPU, to a slice of the bound
+ * array or, with none, to the bound 2D texture; the driver compresses each level
+ * as it goes in
  */
-static void arr_upload_slice(int slice, const GLubyte *rgba)
+static bool arr_upload_levels(int slice, const GLubyte *rgba)
 {
     const size_t half_sz = (size_t)(CONFIG_ARR_TEX_RES / 2) * (CONFIG_ARR_TEX_RES / 2) * 4;
     GLubyte *bufs[2] = {PF_MALLOC(half_sz), PF_MALLOC(half_sz)};
 
     const GLubyte *level = rgba;
     int res = CONFIG_ARR_TEX_RES;
+    bool ret = false;
     for(int lvl = 0; lvl < arr_num_levels(); lvl++) {
 
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, lvl, 0, 0, slice, res, res, 1,
-            GL_RGBA, GL_UNSIGNED_BYTE, level);
-        if(res == 1 || !bufs[0] || !bufs[1])
+        if(slice == NO_SLICE) {
+            glTexImage2D(GL_TEXTURE_2D, lvl, arr_internal_format(), res, res, 0,
+                GL_RGBA, GL_UNSIGNED_BYTE, level);
+        }else{
+            glTexSubImage3D(GL_TEXTURE_2D_ARRAY, lvl, 0, 0, slice, res, res, 1,
+                GL_RGBA, GL_UNSIGNED_BYTE, level);
+        }
+        if(res == 1) {
+            ret = true;
+            break;
+        }
+        if(!bufs[0] || !bufs[1])
             break;
 
         GLubyte *dst = bufs[lvl % 2];
@@ -235,6 +248,22 @@ static void arr_upload_slice(int slice, const GLubyte *rgba)
 
     PF_FREE(bufs[0]);
     PF_FREE(bufs[1]);
+    return ret;
+}
+
+static size_t dxt5_level_bytes(int res)
+{
+    size_t nblocks = (res + 3) / 4;
+    return nblocks * nblocks * DXT5_BLOCK_BYTES;
+}
+
+static size_t dxt5_chain_bytes(void)
+{
+    size_t ret = 0;
+    for(int lvl = 0; lvl < arr_num_levels(); lvl++) {
+        ret += dxt5_level_bytes(MAX(1, CONFIG_ARR_TEX_RES >> lvl));
+    }
+    return ret;
 }
 
 /*****************************************************************************/
@@ -619,12 +648,19 @@ void R_GL_Texture_ArrayMake(const struct material *mats, size_t num_mats,
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
 
+        GLint ifmt;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &ifmt);
+
         /* A baked source is already array-shaped; copy it straight into the slice
-         * on the GPU. Anything else is read back and downscaled on the way in. */
-        if(!compressed && GLEW_ARB_copy_image && w == CONFIG_ARR_TEX_RES && h == CONFIG_ARR_TEX_RES) {
-            glCopyImageSubData(mats[i].texture.id, GL_TEXTURE_2D, 0, 0, 0, 0,
-                               out->id, GL_TEXTURE_2D_ARRAY, 0, 0, 0, i,
-                               CONFIG_ARR_TEX_RES, CONFIG_ARR_TEX_RES, 1);
+         * on the GPU, with its mip chain where it has one. Anything else is read
+         * back and downscaled on the way in. */
+        if(GLEW_ARB_copy_image && ifmt == arr_internal_format()
+        && w == CONFIG_ARR_TEX_RES && h == CONFIG_ARR_TEX_RES) {
+            for(int lvl = 0; lvl < (compressed ? arr_num_levels() : 1); lvl++) {
+                int res = MAX(1, CONFIG_ARR_TEX_RES >> lvl);
+                glCopyImageSubData(mats[i].texture.id, GL_TEXTURE_2D, lvl, 0, 0, 0,
+                                   out->id, GL_TEXTURE_2D_ARRAY, lvl, 0, 0, i, res, res, 1);
+            }
             continue;
         }
 
@@ -647,7 +683,7 @@ void R_GL_Texture_ArrayMake(const struct material *mats, size_t num_mats,
         }
 
         if(compressed) {
-            arr_upload_slice(i, resized_data);
+            arr_upload_levels(i, resized_data);
         }else{
             glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, CONFIG_ARR_TEX_RES,
                 CONFIG_ARR_TEX_RES, 1, GL_RGBA, GL_UNSIGNED_BYTE, resized_data);
@@ -1063,14 +1099,86 @@ void R_GL_Texture_GetOrLoad(const char *basedir, const char *name, GLuint *out)
     R_GL_Texture_Load(basedir, name, out);
 }
 
-/* Produce a CONFIG_ARR_TEX_RES-square RGBA texture from the cache when possible,
+static void texture_baked_params(void)
+{
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+}
+
+/* The cache keeps the blocks of every level, the largest first, as an image of
+ * one block a row */
+static bool texture_gl_init_blocks(const char *blockskey, uint64_t tag, GLuint *out)
+{
+    struct texture_cache tc;
+    if(!AssetCache_TextureLoad(blockskey, tag, &tc))
+        return false;
+    if((size_t)tc.width * tc.height * tc.channels != dxt5_chain_bytes()) {
+        AssetCache_TextureRelease(&tc);
+        return false;
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    glGenTextures(1, out);
+    glBindTexture(GL_TEXTURE_2D, *out);
+
+    const GLubyte *level = tc.pixels;
+    for(int lvl = 0; lvl < arr_num_levels(); lvl++) {
+        int res = MAX(1, CONFIG_ARR_TEX_RES >> lvl);
+        glCompressedTexImage2D(GL_TEXTURE_2D, lvl, arr_internal_format(), res, res, 0,
+            dxt5_level_bytes(res), level);
+        level += dxt5_level_bytes(res);
+    }
+    texture_baked_params();
+    glBindTexture(GL_TEXTURE_2D, 0);
+    AssetCache_TextureRelease(&tc);
+    return true;
+}
+
+/* Keeps the bound texture's levels, as the driver compressed them */
+static void texture_store_blocks(const char *blockskey, uint64_t tag)
+{
+    for(int lvl = 0; lvl < arr_num_levels(); lvl++) {
+        GLint size = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, lvl, GL_TEXTURE_COMPRESSED_IMAGE_SIZE, &size);
+        if(size != dxt5_level_bytes(MAX(1, CONFIG_ARR_TEX_RES >> lvl)))
+            return;
+    }
+
+    GLubyte *blocks = PF_MALLOC(dxt5_chain_bytes());
+    if(!blocks)
+        return;
+    GLubyte *level = blocks;
+    for(int lvl = 0; lvl < arr_num_levels(); lvl++) {
+        glGetCompressedTexImage(GL_TEXTURE_2D, lvl, level);
+        level += dxt5_level_bytes(MAX(1, CONFIG_ARR_TEX_RES >> lvl));
+    }
+    struct texture_cache baked = {
+        .width = DXT5_BLOCK_BYTES,
+        .height = dxt5_chain_bytes() / DXT5_BLOCK_BYTES,
+        .channels = 1,
+        .pixels = blocks
+    };
+    AssetCache_TextureStore(blockskey, tag, &baked);
+    PF_FREE(blocks);
+}
+
+/* Produce a CONFIG_ARR_TEX_RES-square texture from the cache when possible,
  * decoding and downscaling the source only on a miss. This is the baked size the
  * batch consumes, so the costly full-resolution decode + mipmap of the original
- * image is avoided entirely on a warm cache. */
+ * image is avoided entirely on a warm cache. Where the arrays are compressed it
+ * is made with its mip chain in their format, which is cached too. */
 static bool texture_gl_init_baked(const char *relkey, uint64_t tag, GLuint *out)
 {
     const int res = CONFIG_ARR_TEX_RES;
+    const bool compressed = (arr_internal_format() != GL_RGBA8);
     struct texture_cache tc;
+
+    char blockskey[520];
+    pf_snprintf(blockskey, sizeof(blockskey), "%s.dxt5", relkey);
+    if(compressed && texture_gl_init_blocks(blockskey, tag, out))
+        return true;
 
     bool have = AssetCache_TextureLoad(relkey, tag, &tc);
     if(have && (tc.width != res || tc.height != res || tc.channels != 4)) {
@@ -1109,11 +1217,12 @@ static bool texture_gl_init_baked(const char *relkey, uint64_t tag, GLuint *out)
     glActiveTexture(GL_TEXTURE0);
     glGenTextures(1, out);
     glBindTexture(GL_TEXTURE_2D, *out);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, res, res, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if(!compressed || !arr_upload_levels(NO_SLICE, pixels)) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, res, res, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    }else{
+        texture_store_blocks(blockskey, tag);
+    }
+    texture_baked_params();
     glBindTexture(GL_TEXTURE_2D, 0);
 
     if(have)
