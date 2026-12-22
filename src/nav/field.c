@@ -619,7 +619,49 @@ static void build_overlay_mask(const struct nav_cell_overlay *overlay,
     }
 }
 
-/* Returns false if the flood was cut short by engine shutdown, leaving
+/* The cost of entering each tile of the region, COST_IMPASSABLE for one that may
+ * not be, in a grid 'w' across with a border of impassable tiles
+ */
+static void region_cost_grid(
+    const struct nav_private *priv,
+    enum nav_layer            layer,
+    uint16_t                  enemies,
+    struct region             region,
+    const bool               *overlay_mask,
+    int                       w,
+    uint8_t                  *out)
+{
+    memset(out, COST_IMPASSABLE, (region.r + 2) * w);
+    /* The base may lie outside the map */
+    const int base_r = region.base.chunk_r * FIELD_RES_R + region.base.tile_r;
+    const int base_c = region.base.chunk_c * FIELD_RES_C + region.base.tile_c;
+    const int end_r = MIN(base_r + (int)region.r, (int)priv->height * FIELD_RES_R);
+    const int end_c = MIN(base_c + (int)region.c, (int)priv->width * FIELD_RES_C);
+
+    for(int r = MAX(base_r, 0); r < end_r; r++) {
+    for(int c = MAX(base_c, 0); c < end_c; c++) {
+
+        const int dr = r - base_r;
+        const int dc = c - base_c;
+        if(overlay_mask && overlay_mask[dr * region.r + dc])
+            continue;
+
+        const struct nav_chunk *chunk
+            = &priv->chunks[layer][IDX(r / FIELD_RES_R, priv->width, c / FIELD_RES_C)];
+        const struct coord tile = {r % FIELD_RES_R, c % FIELD_RES_C};
+        const bool passable = (enemies == 0) ? field_tile_passable(chunk, tile)
+                                             : field_tile_passable_no_enemies(chunk, tile, enemies);
+        /* Region fields guide groups too, which keep off the roads: no road's cost here */
+        if(passable)
+            out[(dr + 1) * w + dc + 1] = chunk->cost_base[tile.r][tile.c];
+    }}
+}
+
+/* Floods the region from the tiles of the frontier, each at no cost, into 'inout',
+ * infinite elsewhere. A tile's cost is that of entering it, from whichever side, so
+ * the first of its neighbours to be taken up gives it its least total: each tile is
+ * queued once, in a ring of buckets by total. The frontier may name a tile twice.
+ * Returns false if the flood was cut short by engine shutdown, leaving
  * the integration field incomplete. The caller must not derive a flow
  * field from it in that case.
  */
@@ -632,66 +674,81 @@ static bool field_build_integration_region(
     float                     inout[],
     const bool               *overlay_mask)
 {
+    /* More than any one tile's cost */
+    enum{ NBUCKETS = COST_IMPASSABLE + 1 };
+    /* No tile's cell: the border's corner ends a bucket's list */
+    enum{ NOT_QUEUED = -1, LIST_END = 0 };
+
+    if(Engine_ShuttingDown())
+        return false;
+    /* Higher-priority tasks are not kept waiting for a worker by many floods in a row */
+    Sched_TryYield();
+
     struct map_resolution res;
     N_GetResolution(priv, &res);
 
-    size_t nprocessed = 0;
+    const int w = region.c + 2;
+    const size_t ncells = (region.r + 2) * w;
+    int32_t *next = PF_MALLOC(ncells * (sizeof(int32_t) + sizeof(uint8_t)));
+    if(!next)
+        return false;
+    uint8_t *cost = (uint8_t*)(next + ncells);
+    region_cost_grid(priv, layer, enemies, region, overlay_mask, w, cost);
+
+    int32_t head[NBUCKETS] = {LIST_END};
+    memset(next, 0xff, ncells * sizeof(int32_t));
+
+    size_t nqueued = 0;
     while(pq_size(frontier) > 0) {
 
-        /* Large regions can take tens of milliseconds to flood. Yield
-         * periodically so that higher-priority tasks are not starved
-         * of workers.
-         */
-        if((nprocessed++ % 1024) == 0) {
-            if(Engine_ShuttingDown())
-                return false;
-            Sched_TryYield();
-        }
-
-        float prio;
         struct tile_desc curr;
-        if(!pq_td_top_prio(frontier, &prio))
-            break;
         pq_td_pop(frontier, &curr);
 
         int dr, dc;
         M_Tile_Distance(res, &region.base, &curr, &dr, &dc);
         assert(dr >= 0 && dr < region.r);
         assert(dc >= 0 && dc < region.c);
+        assert(inout[dr * region.r + dc] == 0.0f);
 
-        /* An entry pushed before the tile's cost fell would only relax its neighbours again */
-        if(prio > inout[dr * region.r + dc])
+        const int32_t cell = (dr + 1) * w + dc + 1;
+        if(next[cell] != NOT_QUEUED)
             continue;
+        cost[cell] = COST_IMPASSABLE;
+        next[cell] = head[0];
+        head[0] = cell;
+        nqueued++;
+    }
 
-        struct tile_desc neighbours[8];
-        float neighbour_costs[8];
-        int num_neighbours = field_neighbours_grid_global(priv, layer, curr, true, enemies, 
-            neighbours, neighbour_costs);
+    const int32_t steps[] = {-w, -1, 1, w};
+    for(uint32_t total = 0; nqueued > 0; total++) {
 
-        for(int i = 0; i < num_neighbours; i++) {
+        int32_t *bucket = &head[total % NBUCKETS];
+        while(*bucket != LIST_END) {
 
-            if(tile_outside_region(res, region, neighbours[i]))
-                continue;
+            const int32_t cell = *bucket;
+            *bucket = next[cell];
+            nqueued--;
 
-            int neighb_dr, neighb_dc;
-            M_Tile_Distance(res, &region.base, &neighbours[i], &neighb_dr, &neighb_dc);
-            assert(neighb_dr >= 0 && neighb_dr < region.r);
-            assert(neighb_dc >= 0 && neighb_dc < region.c);
+            for(int i = 0; i < ARR_SIZE(steps); i++) {
 
-            assert(manhattan_dist((struct coord){dr, dc},
-                (struct coord){neighb_dr, neighb_dc}) == 1);
+                const int32_t neighb = cell + steps[i];
+                if(cost[neighb] == COST_IMPASSABLE)
+                    continue;
 
-            if(overlay_mask && overlay_mask[neighb_dr * region.r + neighb_dc])
-                continue;
+                const uint32_t neighb_total = total + cost[neighb];
+                /* Taken: not to be queued again */
+                cost[neighb] = COST_IMPASSABLE;
+                inout[(neighb / w - 1) * region.r + (neighb % w - 1)] = neighb_total;
 
-            float total_cost = inout[dr * region.r+ dc] + neighbour_costs[i];
-            if(total_cost < inout[neighb_dr * region.r + neighb_dc]) {
-
-                inout[neighb_dr * region.r + neighb_dc] = total_cost;
-                pq_td_push(frontier, total_cost, neighbours[i]);
+                int32_t *neighb_bucket = &head[neighb_total % NBUCKETS];
+                next[neighb] = *neighb_bucket;
+                *neighb_bucket = neighb;
+                nqueued++;
             }
         }
     }
+
+    PF_FREE(next);
     return true;
 }
 
