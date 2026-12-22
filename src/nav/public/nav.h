@@ -634,19 +634,25 @@ vec2_t    N_ClosestReachableDest(void *nav_private, enum nav_layer layer,
                                  vec3_t map_pos, vec2_t xz_src, vec2_t xz_dst);
 
 /* ------------------------------------------------------------------------
- * If true is returned, 'out' is set to the worldspace XZ position of the 
- * closest reachable point on the map that is adjacent to the specified entity.
+ * For each of the sources, up to ADJACENT_POS_MAX_SRCS, 'out_found' tells whether 
+ * it has a closest reachable point on the map that is adjacent to the specified 
+ * entity, and 'out' is set to its worldspace XZ position. Asked for together, the
+ * sources of an island cost little more than one of them.
  * With 'yields', the calling task may give up its thread between the searches
  * from the target's tiles, so the nav data must not change meanwhile.
  * ------------------------------------------------------------------------
  */
-bool N_ClosestReachableAdjacentPosStatic(void *nav_private, enum nav_layer layer, 
-                                         vec3_t map_pos, vec2_t xz_src, 
-                                         const struct obb *target, bool yields, vec2_t *out);
+#define ADJACENT_POS_MAX_SRCS (64)
 
-bool N_ClosestReachableAdjacentPosDynamic(void *nav_private, enum nav_layer layer, 
-                                          vec3_t map_pos, vec2_t xz_src, vec2_t xz_pos, 
-                                          float radius, bool yields, vec2_t *out);
+void N_ClosestReachableAdjacentPosStatic(void *nav_private, enum nav_layer layer, 
+                                         vec3_t map_pos, size_t nsrcs, const vec2_t xz_srcs[], 
+                                         const struct obb *target, bool yields, 
+                                         bool out_found[], vec2_t out[]);
+
+void N_ClosestReachableAdjacentPosDynamic(void *nav_private, enum nav_layer layer, 
+                                          vec3_t map_pos, size_t nsrcs, const vec2_t xz_srcs[], 
+                                          vec2_t xz_pos, float radius, bool yields, 
+                                          bool out_found[], vec2_t out[]);
 
 /* ------------------------------------------------------------------------
  * If true is returned, 'out' is set to the worldspace XZ position of the 

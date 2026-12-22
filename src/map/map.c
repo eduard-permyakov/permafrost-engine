@@ -232,31 +232,41 @@ static bool nav_obj_adjacent(const struct map *map, vec2_t ent_xz, float ent_rad
     return false;
 }
 
-static bool nav_closest_reachable_adjacent_pos(const struct map *map, enum nav_layer layer,
-                                               vec2_t xz_src, const struct nav_target_geom *tgt,
-                                               bool yields, vec2_t *out)
+static void nav_closest_reachable_adjacent_pos(const struct map *map, enum nav_layer layer,
+                                               size_t nsrcs, const vec2_t xz_srcs[],
+                                               const struct nav_target_geom *tgt, bool yields,
+                                               bool out_found[], vec2_t out[])
 {
     if(tgt->movable) {
-        return N_ClosestReachableAdjacentPosDynamic(map->nav_private, layer, map->pos,
-            xz_src, tgt->xz, tgt->radius, yields, out);
+        N_ClosestReachableAdjacentPosDynamic(map->nav_private, layer, map->pos,
+            nsrcs, xz_srcs, tgt->xz, tgt->radius, yields, out_found, out);
+        return;
     }
-    bool found = false;
-    float best = INFINITY;
+    float best[ADJACENT_POS_MAX_SRCS];
+    for(int j = 0; j < nsrcs; j++) {
+        best[j] = INFINITY;
+        out_found[j] = false;
+    }
     for(int i = 0; i < tgt->nobb; i++) {
-        vec2_t pos;
-        if(!N_ClosestReachableAdjacentPosStatic(map->nav_private, layer, map->pos,
-            xz_src, &tgt->obbs[i], yields, &pos))
-            continue;
-        vec2_t delta;
-        PFM_Vec2_Sub(&pos, &xz_src, &delta);
-        float dist = PFM_Vec2_Len(&delta);
-        if(dist < best) {
-            best = dist;
-            *out = pos;
-            found = true;
+
+        bool found[ADJACENT_POS_MAX_SRCS];
+        vec2_t pos[ADJACENT_POS_MAX_SRCS];
+        N_ClosestReachableAdjacentPosStatic(map->nav_private, layer, map->pos,
+            nsrcs, xz_srcs, &tgt->obbs[i], yields, found, pos);
+
+        for(int j = 0; j < nsrcs; j++) {
+            if(!found[j])
+                continue;
+            vec2_t delta;
+            PFM_Vec2_Sub(&pos[j], (vec2_t*)&xz_srcs[j], &delta);
+            float dist = PFM_Vec2_Len(&delta);
+            if(dist < best[j]) {
+                best[j] = dist;
+                out[j] = pos[j];
+                out_found[j] = true;
+            }
         }
     }
-    return found;
 }
 
 /*****************************************************************************/
@@ -993,15 +1003,22 @@ bool M_NavClosestReachableAdjacentPos(const struct map *map, enum nav_layer laye
                                       vec2_t *out)
 {
     struct nav_target_geom tgt = nav_target_geom_live(target_uid, footprint);
-    return nav_closest_reachable_adjacent_pos(map, layer, xz_src, &tgt, false, out);
+    bool found;
+    vec2_t pos;
+    nav_closest_reachable_adjacent_pos(map, layer, 1, &xz_src, &tgt, false, &found, &pos);
+    if(found)
+        *out = pos;
+    return found;
 }
 
-bool M_NavClosestReachableAdjacentPosFrom(const struct map *map, enum nav_layer layer,
-                                          vec2_t xz_src, uint32_t target_uid, bool footprint,
-                                          const struct nav_unit_query_ctx *ctx, vec2_t *out)
+void M_NavClosestReachableAdjacentPosFrom(const struct map *map, enum nav_layer layer,
+                                          size_t nsrcs, const vec2_t xz_srcs[], 
+                                          uint32_t target_uid, bool footprint,
+                                          const struct nav_unit_query_ctx *ctx, 
+                                          bool out_found[], vec2_t out[])
 {
     struct nav_target_geom tgt = nav_target_geom_from(target_uid, footprint, ctx);
-    return nav_closest_reachable_adjacent_pos(map, layer, xz_src, &tgt, true, out);
+    nav_closest_reachable_adjacent_pos(map, layer, nsrcs, xz_srcs, &tgt, true, out_found, out);
 }
 
 bool M_NavClosestPathable(const struct map *map, enum nav_layer layer, vec2_t xz_src, vec2_t *out)

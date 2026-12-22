@@ -561,6 +561,7 @@ struct move_work{
     /* Parallel to in/out, and the indices of the units that put off a query */
     struct surround_ask      *asks;
     uint32_t                 *ask_items;
+    uint32_t                 *ask_order;    /* the same, by target */
     int                       nasks;    /* atomic */
     /* Largest movable radius seen, for the centre-based neighbour queries */
     float                     max_radius;
@@ -6044,13 +6045,33 @@ static void move_update_range(int begin, int end, void *arg)
     Perf_NavParallelAddSince(t0);
 }
 
+/* The asks of a run of 'ask_order', which are of one target */
+struct surround_ask_group{
+    int first, count;
+};
+
 static struct result surround_ask_task(void *arg)
 {
     uint64_t t0 = SDL_GetPerformanceCounter();
-    struct surround_ask *ask = arg;
-    ask->hasdest = M_NavClosestReachableAdjacentPosFrom(s_move_work.gamestate.map, ask->layer,
-        ask->xz_src, ask->target_uid, ask->footprint, &s_move_work.unit_query_ctx, &ask->found);
-    ask->answered = true;
+    const struct surround_ask_group *group = arg;
+    const uint32_t *items = s_move_work.ask_order + group->first;
+    const struct surround_ask *head = &s_move_work.asks[items[0]];
+
+    vec2_t srcs[ADJACENT_POS_MAX_SRCS], pos[ADJACENT_POS_MAX_SRCS];
+    bool found[ADJACENT_POS_MAX_SRCS];
+    for(int i = 0; i < group->count; i++) {
+        srcs[i] = s_move_work.asks[items[i]].xz_src;
+    }
+    M_NavClosestReachableAdjacentPosFrom(s_move_work.gamestate.map, head->layer, group->count, srcs,
+        head->target_uid, head->footprint, &s_move_work.unit_query_ctx, found, pos);
+
+    for(int i = 0; i < group->count; i++) {
+        struct surround_ask *ask = &s_move_work.asks[items[i]];
+        ask->hasdest = found[i];
+        if(found[i])
+            ask->found = pos[i];
+        ask->answered = true;
+    }
     Perf_NavParallelAddSince(t0);
     return NULL_RESULT;
 }
@@ -6076,7 +6097,24 @@ static int compare_items(const void *a, const void *b)
     return (ia > ib) - (ia < ib);
 }
 
-/* The surround queries the state updates put off run as tasks, then the units
+static int compare_ask_targets(const struct surround_ask *a, const struct surround_ask *b)
+{
+    if(a->target_uid != b->target_uid)
+        return (a->target_uid > b->target_uid) ? 1 : -1;
+    if(a->layer != b->layer)
+        return (a->layer > b->layer) ? 1 : -1;
+    return (int)a->footprint - (int)b->footprint;
+}
+
+static int compare_asks(const void *a, const void *b)
+{
+    uint32_t ia = *(const uint32_t*)a, ib = *(const uint32_t*)b;
+    int ret = compare_ask_targets(&s_move_work.asks[ia], &s_move_work.asks[ib]);
+    return ret ? ret : compare_items(a, b);
+}
+
+/* The surround queries the state updates put off run as tasks, one for the
+ * units about the same target, whose searches are the same. Then the units
  * that asked them update again with the answers. The asks are taken in their
  * items' order, not the order the workers put them off in.
  */
@@ -6087,19 +6125,34 @@ static void answer_surround_asks(void)
         return;
     qsort(s_move_work.ask_items, nasks, sizeof(uint32_t), compare_items);
 
-    uint32_t *tids = stalloc(&s_move_work.mem, nasks * sizeof(uint32_t));
-    struct future *futures = stalloc(&s_move_work.mem, nasks * sizeof(struct future));
+    memcpy(s_move_work.ask_order, s_move_work.ask_items, nasks * sizeof(uint32_t));
+    qsort(s_move_work.ask_order, nasks, sizeof(uint32_t), compare_asks);
+
+    struct surround_ask_group *groups = stalloc(&s_move_work.mem, nasks * sizeof(*groups));
+    size_t ngroups = 0;
+    for(int k = 0; k < nasks; k++) {
+        struct surround_ask_group *last = ngroups ? &groups[ngroups - 1] : NULL;
+        if(last && last->count < ADJACENT_POS_MAX_SRCS
+        && 0 == compare_ask_targets(&s_move_work.asks[s_move_work.ask_order[last->first]],
+                                    &s_move_work.asks[s_move_work.ask_order[k]])) {
+            last->count++;
+        }else{
+            groups[ngroups++] = (struct surround_ask_group){k, 1};
+        }
+    }
+
+    uint32_t *tids = stalloc(&s_move_work.mem, ngroups * sizeof(uint32_t));
+    struct future *futures = stalloc(&s_move_work.mem, ngroups * sizeof(struct future));
     size_t ntasks = 0;
 
-    for(int k = 0; k < nasks; k++) {
+    for(int k = 0; k < ngroups; k++) {
 
-        struct surround_ask *ask = &s_move_work.asks[s_move_work.ask_items[k]];
         LF_STORE(&futures[ntasks].status, FUTURE_INCOMPLETE, LF_SC);
-        tids[ntasks] = Sched_Create(0, surround_ask_task, ask, "move::surround_ask",
+        tids[ntasks] = Sched_Create(0, surround_ask_task, &groups[k], "move::surround_ask",
             &futures[ntasks], TASK_BIG_STACK);
 
         if(tids[ntasks] == NULL_TID) {
-            surround_ask_task(ask);
+            surround_ask_task(&groups[k]);
         }else{
             ntasks++;
         }
@@ -6265,6 +6318,7 @@ static void move_prepare_work(enum movement_hz hz)
         nmax * MAX_WAY_LINKS * sizeof(uint32_t));
     s_move_work.asks = stalloc(&s_move_work.mem, nmax * sizeof(struct surround_ask));
     s_move_work.ask_items = stalloc(&s_move_work.mem, nmax * sizeof(uint32_t));
+    s_move_work.ask_order = stalloc(&s_move_work.mem, nmax * sizeof(uint32_t));
     s_move_work.trace = (s_move_trace_min_radius >= 0.0f)
                       ? stalloc(&s_move_work.mem, nmax * sizeof(struct move_trace))
                       : NULL;
