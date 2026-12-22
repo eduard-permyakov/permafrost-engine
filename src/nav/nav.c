@@ -2035,9 +2035,15 @@ static int n_closest_island_tiles(const struct nav_private *priv,
                     goto done;
             }
 
+            /* Without tiles to go through, a search that sets out inside a wall
+             * goes through that wall until it is out: walled tiles are only
+             * reached from walled ones back to the start */
             visited_add(&visited, neighb);
+            const struct nav_chunk *curr_chunk =
+                &priv->chunks[layer][IDX(curr.chunk_r, priv->width, curr.chunk_c)];
             if(n_tile_walled(chunk, neighb.tile_r, neighb.tile_c)
-            && (!through || !tile_set_has(through, neighb)))
+            && (through ? !tile_set_has(through, neighb)
+                        : !n_tile_walled(curr_chunk, curr.tile_r, curr.tile_c)))
                 continue;
             queue_td_push(&frontier, &neighb);
         }
