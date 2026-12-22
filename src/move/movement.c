@@ -877,6 +877,9 @@ static const vec_entity_t *movers(void);
  * another body in the gap, and walks through bodies for a pass this long */
 #define WEDGE_VETO_S                    (3.0f)
 #define WEDGE_PASS_TICKS                (60)
+/* The most groups that cannot reach one another one order is parted into */
+#define MAX_ORDER_PARTIES               (16)
+
 /* A group none of whose members has come nearer its goal for this long has
  * stopped for good, and each member takes the ground it stands on. This is
  * the one terminal timer; every other settle rule is a distance to the
@@ -1682,9 +1685,6 @@ static bool make_flock(const vec_entity_t *units, vec2_t target_xz,
     bool ret;
     uint32_t first = vec_AT(units, 0);
 
-    /* The following won't be optimal when the entities in the unitsection are on different 
-     * 'islands'. Handling that case is not a top priority. 
-     */
     vec2_t first_ent_pos_xz = G_Pos_GetXZFrom(s_move_work.gamestate.positions, first);
     target_xz = M_NavClosestReachableDest(s_map, layer, first_ent_pos_xz, target_xz);
 
@@ -2202,19 +2202,74 @@ static void request_flock_arrival_fields(void)
     }
 }
 
-static void make_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target_orientation,
-                        enum formation_type type, bool attack)
+/* Units of one order that can all walk to one another, with where one of them
+ * stands on each kind of ground: land, water and air.
+ */
+struct order_party{
+    vec_entity_t ents;
+    bool         has_rep[3];
+    vec2_t       rep[3];
+};
+
+/* Parts the units of an order by the ground they can reach. Wider units are
+ * placed first: where one of them can go, a narrower one can too. Units on
+ * different kinds of ground stay together. The units of a party keep the
+ * order they came in. Returns the number of parties, at most 'maxout'; units
+ * past that join the last.
+ */
+static size_t split_by_reach(const vec_entity_t *sel, struct order_party *out, size_t maxout)
 {
     ASSERT_IN_MAIN_THREAD();
 
-    vec_entity_t fsel;
-    filter_selection_pathable(sel, &fsel);
+    const int nwidths = NAV_LAYER_WATER_1X1 - NAV_LAYER_GROUND_1X1;
+    size_t nunits = vec_size(sel);
+    size_t ret = 0;
+    STALLOC(size_t, party, nunits);
 
-    if(vec_size(&fsel) == 0)
-        return;
+    for(int width = nwidths - 1; width >= 0; width--) {
+        for(size_t i = 0; i < nunits; i++) {
+
+            uint32_t uid = vec_AT(sel, i);
+            float radius = G_GetSelectionRadiusFrom(s_move_work.gamestate.sel_radiuses, uid);
+            uint32_t flags = G_FlagsGetFrom(s_move_work.gamestate.flags, uid);
+            enum nav_layer layer = Entity_NavLayerWithRadius(flags, radius);
+            if(layer % nwidths != width)
+                continue;
+
+            int kind = layer / nwidths;
+            vec2_t pos = G_Pos_GetXZFrom(s_move_work.gamestate.positions, uid);
+            size_t p = 0;
+            while(p < ret && out[p].has_rep[kind]
+            && !M_NavLocationsReachable(s_map, layer, pos, out[p].rep[kind]))
+                p++;
+            if(p == ret && ret < maxout) {
+                out[ret] = (struct order_party){0};
+                vec_entity_init(&out[ret].ents);
+                ret++;
+            }
+            p = MIN(p, ret - 1);
+            if(!out[p].has_rep[kind]) {
+                out[p].has_rep[kind] = true;
+                out[p].rep[kind] = pos;
+            }
+            party[i] = p;
+        }
+    }
+    for(size_t i = 0; i < nunits; i++) {
+        vec_entity_push(&out[party[i]].ents, vec_AT(sel, i));
+    }
+    STFREE(party);
+    return ret;
+}
+
+/* 'sel' are units that can all walk to one another */
+static void make_party_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target_orientation,
+                              enum formation_type type, bool attack, bool roads)
+{
+    ASSERT_IN_MAIN_THREAD();
 
     vec_entity_t layer_flocks[NAV_LAYER_MAX];
-    split_into_layers(&fsel, layer_flocks);
+    split_into_layers(sel, layer_flocks);
 
     /* One ground for the whole order: the ordered point if the widest ground
      * layer present can reach it, else the nearest point that layer can. The
@@ -2231,15 +2286,40 @@ static void make_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target
         break;
     }
 
-    /* Roads are for units going about their business on their own: a group,
-     * and anyone on the attack, keep their shape off them */
-    bool roads = (vec_size(&fsel) == 1) && !attack;
     for(int i = 0; i < NAV_LAYER_MAX; i++) {
         make_flock(layer_flocks + i, target_xz, i, attack, roads, type);
         vec_entity_destroy(layer_flocks + i);
     }
 
-    Move_Formation_Create(target_xz, target_orientation, &fsel, type);
+    Move_Formation_Create(target_xz, target_orientation, sel, type);
+}
+
+static void make_flocks(const vec_entity_t *sel, vec2_t target_xz, vec2_t target_orientation,
+                        enum formation_type type, bool attack)
+{
+    ASSERT_IN_MAIN_THREAD();
+
+    vec_entity_t fsel;
+    filter_selection_pathable(sel, &fsel);
+
+    if(vec_size(&fsel) == 0) {
+        vec_entity_destroy(&fsel);
+        return;
+    }
+
+    /* Roads are for units going about their business on their own: a group,
+     * and anyone on the attack, keep their shape off them */
+    bool roads = (vec_size(&fsel) == 1) && !attack;
+
+    /* Units cut off from one another each make for the ground nearest the
+     * ordered point that they can reach, not for what one of them can.
+     */
+    struct order_party parties[MAX_ORDER_PARTIES];
+    size_t nparties = split_by_reach(&fsel, parties, MAX_ORDER_PARTIES);
+    for(size_t i = 0; i < nparties; i++) {
+        make_party_flocks(&parties[i].ents, target_xz, target_orientation, type, attack, roads);
+        vec_entity_destroy(&parties[i].ents);
+    }
     vec_entity_destroy(&fsel);
 }
 
