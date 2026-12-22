@@ -242,6 +242,12 @@ PyAPI_FUNC(void) PyGC_SetDeferred(int on);
 PyAPI_FUNC(Py_ssize_t) PyGC_CollectDue(void);
 PyAPI_FUNC(Py_ssize_t) PyGC_CollectScheduled(void);
 PyAPI_FUNC(void) PyGC_ResetSchedule(void);
+/* Runs func over every index in [0, nitems), in ranges of chunk with both ends
+ * included, maybe on several threads, and returns when all are done. Set while
+ * a full collection may use it; func only reads the objects. */
+typedef void (*PyGC_ParallelFor)(void (*func)(int begin, int end, void *arg),
+                                 void *arg, size_t nitems, size_t chunk);
+PyAPI_FUNC(void) PyGC_SetParallelFor(PyGC_ParallelFor func);
 
 /* Test if a type has a GC head */
 #define PyType_IS_GC(t) PyType_HasFeature((t), Py_TPFLAGS_HAVE_GC)

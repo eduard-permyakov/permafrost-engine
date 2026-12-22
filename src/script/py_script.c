@@ -114,6 +114,8 @@
  */
 #define GC_TICKS        (6)
 #define GC_TICK_PHASE   (1)
+/* A collection that takes longer than this is logged */
+#define SLOW_GC_MS      (20.0)
 /* Reads of the game clock in a row, by one task in one frame, that found it unmoved */
 #define CLOCK_SPIN_MAX  (1000000)
 
@@ -2123,17 +2125,33 @@ void S_FrameUpkeep(void)
     s_on_update(NULL, NULL);
 }
 
+static void log_slow_collection(const char *kind, uint64_t t0)
+{
+    double ms = (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency();
+    if(ms < SLOW_GC_MS)
+        return;
+    printf("[gc] %s collection at tick %llu: %.1f ms\n", kind,
+        (unsigned long long)G_SimTick(), ms);
+}
+
 void S_CollectGarbageDue(void)
 {
     assert(!ST_OFF_SCRIPT());
+    uint64_t t0 = SDL_GetPerformanceCounter();
     PyGC_CollectDue();
+    log_slow_collection("due", t0);
 }
 
 void S_CollectGarbageOnTick(uint64_t tick)
 {
     assert(!ST_OFF_SCRIPT());
     if(tick % GC_TICKS == GC_TICK_PHASE) {
+        uint64_t t0 = SDL_GetPerformanceCounter();
+        /* The full ones look over the whole heap, with the workers' help */
+        PyGC_SetParallelFor(Sched_ParallelFor);
         PyGC_CollectScheduled();
+        PyGC_SetParallelFor(NULL);
+        log_slow_collection("scheduled", t0);
     }
 }
 

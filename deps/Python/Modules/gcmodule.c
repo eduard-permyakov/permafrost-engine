@@ -498,6 +498,327 @@ move_unreachable(PyGC_Head *young, PyGC_Head *unreachable)
     }
 }
 
+/*** Permafrost Engine: a full collection's passes made in parallel ***/
+
+/* The embedder's loop over ranges, set for the collections it may help with */
+static PyGC_ParallelFor parallel_for = NULL;
+
+/* Below this many objects the plain passes are as quick */
+#define PARALLEL_LEAST      20000
+/* Objects to a range */
+#define PARALLEL_CHUNK      1024
+/* A range's stack of objects reached but not looked into, half of which is
+ * handed to the next round when it is full
+ */
+#define MARK_STACK          1024
+#define MARK_BLOCK          (MARK_STACK / 2)
+
+#define REFS_LOAD(g)        __atomic_load_n(&(g)->gc.gc_refs, __ATOMIC_RELAXED)
+#define REFS_SWAP(g, v)     __atomic_exchange_n(&(g)->gc.gc_refs, (v), __ATOMIC_RELAXED)
+
+struct par_block {
+    struct par_block *next;
+    int n;
+    PyGC_Head *objs[MARK_BLOCK];
+};
+
+struct par_collect {
+    PyGC_Head **objs;
+    Py_ssize_t nobjs;
+    /* Per range, whether any of it was not reached or may be untracked */
+    char *look;
+    struct par_block *blocks;       /* handed over by the round under way */
+    struct par_block **round;       /* those the round takes up */
+    int failed;
+};
+
+struct par_marker {
+    struct par_collect *pc;
+    int n;
+    PyGC_Head *stack[MARK_STACK];
+};
+
+/* The list walked from both its ends at once, by two that take each object by
+ * setting its count, until they meet
+ */
+struct par_gather {
+    PyGC_Head *list;
+    PyGC_Head **objs;       /* room for cap from the front, then cap from the back */
+    Py_ssize_t cap;
+    Py_ssize_t n[2];
+    int full[2];
+};
+
+static void
+par_gather_from(int begin, int end, void *arg)
+{
+    struct par_gather *pg = arg;
+    int side;
+    for (side = begin; side <= end; side++) {
+        PyGC_Head **out = pg->objs + side * pg->cap;
+        PyGC_Head *gc = pg->list;
+        Py_ssize_t n = 0;
+        while ((gc = side ? gc->gc.gc_prev : gc->gc.gc_next) != pg->list) {
+            if (n == pg->cap) {
+                pg->full[side] = 1;
+                break;
+            }
+            if (REFS_LOAD(gc) >= 0
+                || REFS_SWAP(gc, Py_REFCNT(FROM_GC(gc))) >= 0)
+                break;
+            out[n++] = gc;
+        }
+        pg->n[side] = n;
+    }
+}
+
+/* Sets the list's gc_refs as update_refs does and fills objs with its objects
+ * in order. Returns how many there are, or -1, with the list as it was, when
+ * there may be more than cap. objs has room for twice as many.
+ */
+static Py_ssize_t
+par_gather(PyGC_Head *list, PyGC_Head **objs, Py_ssize_t cap)
+{
+    struct par_gather pg = { list, objs, cap, {0, 0}, {0, 0} };
+    Py_ssize_t i;
+    parallel_for(par_gather_from, &pg, 2, 1);
+    if (pg.full[0] || pg.full[1] || pg.n[0] + pg.n[1] > cap) {
+        for (i = 0; i < pg.n[0]; i++)
+            objs[i]->gc.gc_refs = GC_REACHABLE;
+        for (i = 0; i < pg.n[1]; i++)
+            objs[cap + i]->gc.gc_refs = GC_REACHABLE;
+        return -1;
+    }
+    for (i = 0; i < pg.n[1]; i++)
+        objs[pg.n[0] + i] = objs[cap + pg.n[1] - 1 - i];
+    return pg.n[0] + pg.n[1];
+}
+
+static int
+par_visit_decref(PyObject *op, void *data)
+{
+    if (PyObject_IS_GC(op)) {
+        PyGC_Head *gc = AS_GC(op);
+        /* Never below zero for the objects collected, so the sign tells them */
+        if (REFS_LOAD(gc) > 0)
+            __atomic_fetch_sub(&gc->gc.gc_refs, 1, __ATOMIC_RELAXED);
+    }
+    return 0;
+}
+
+static void
+par_subtract_refs(int begin, int end, void *arg)
+{
+    struct par_collect *pc = arg;
+    int i;
+    for (i = begin; i <= end; i++) {
+        PyObject *op = FROM_GC(pc->objs[i]);
+        (void) Py_TYPE(op)->tp_traverse(op, (visitproc)par_visit_decref, NULL);
+    }
+}
+
+static void
+par_hand_over(struct par_marker *m)
+{
+    struct par_block *b = malloc(sizeof(struct par_block));
+    if (b == NULL) {
+        __atomic_store_n(&m->pc->failed, 1, __ATOMIC_RELAXED);
+        m->n -= MARK_BLOCK;
+        return;
+    }
+    b->n = MARK_BLOCK;
+    memcpy(b->objs, m->stack, sizeof(b->objs));
+    memmove(m->stack, m->stack + MARK_BLOCK,
+            (m->n - MARK_BLOCK) * sizeof(m->stack[0]));
+    m->n -= MARK_BLOCK;
+    b->next = __atomic_load_n(&m->pc->blocks, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&m->pc->blocks, &b->next, b, 1,
+                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        ;
+}
+
+static int
+par_visit_reachable(PyObject *op, void *data)
+{
+    struct par_marker *m = data;
+    if (PyObject_IS_GC(op)) {
+        PyGC_Head *gc = AS_GC(op);
+        /* Whoever takes the count away looks into the object */
+        if (REFS_LOAD(gc) >= 0 && REFS_SWAP(gc, GC_REACHABLE) >= 0) {
+            if (m->n == MARK_STACK)
+                par_hand_over(m);
+            m->stack[m->n++] = gc;
+        }
+    }
+    return 0;
+}
+
+static void
+par_mark_from(struct par_marker *m)
+{
+    while (m->n > 0) {
+        PyObject *op = FROM_GC(m->stack[--m->n]);
+        (void) Py_TYPE(op)->tp_traverse(op, (visitproc)par_visit_reachable, m);
+    }
+}
+
+static void
+par_mark_roots(int begin, int end, void *arg)
+{
+    struct par_marker m;
+    int i;
+    m.pc = arg;
+    m.n = 0;
+    for (i = begin; i <= end; i++) {
+        PyGC_Head *gc = m.pc->objs[i];
+        if (REFS_LOAD(gc) > 0 && REFS_SWAP(gc, GC_REACHABLE) > 0) {
+            m.stack[m.n++] = gc;
+            par_mark_from(&m);
+        }
+    }
+}
+
+static void
+par_mark_blocks(int begin, int end, void *arg)
+{
+    struct par_marker m;
+    int i;
+    m.pc = arg;
+    for (i = begin; i <= end; i++) {
+        struct par_block *b = m.pc->round[i];
+        m.n = b->n;
+        memcpy(m.stack, b->objs, b->n * sizeof(b->objs[0]));
+        free(b);
+        par_mark_from(&m);
+    }
+}
+
+/* Whether the serial pass has something to do with the object. The untracking
+ * calls look for themselves: one missed or taken in vain does no harm.
+ */
+static int
+par_wants_look(PyGC_Head *gc)
+{
+    PyObject *op = FROM_GC(gc);
+    Py_ssize_t i;
+    if (gc->gc.gc_refs != GC_REACHABLE)
+        return 1;
+    if (PyTuple_CheckExact(op)) {
+        for (i = 0; i < Py_SIZE(op); i++) {
+            PyObject *elt = PyTuple_GET_ITEM(op, i);
+            if (elt == NULL || _PyObject_GC_MAY_BE_TRACKED(elt))
+                return 0;
+        }
+        return 1;
+    }
+    if (PyDict_CheckExact(op)) {
+        PyDictObject *mp = (PyDictObject *)op;
+        for (i = 0; i <= mp->ma_mask; i++) {
+            PyDictEntry *ep = &mp->ma_table[i];
+            if (ep->me_value != NULL
+                && (_PyObject_GC_MAY_BE_TRACKED(ep->me_value)
+                    || _PyObject_GC_MAY_BE_TRACKED(ep->me_key)))
+                return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static void
+par_find_looks(int begin, int end, void *arg)
+{
+    struct par_collect *pc = arg;
+    int i;
+    for (i = begin; i <= end; i++)
+        pc->look[i] = par_wants_look(pc->objs[i]);
+}
+
+/* Does for the oldest generation what update_refs, subtract_refs,
+ * move_unreachable and untrack_dicts do, with the same objects found
+ * unreachable: those are moved in the order of the list, so that nothing
+ * depends on how the work was shared. Returns how many are left in young, or
+ * -1, with young as it was, when it did nothing.
+ */
+static Py_ssize_t
+parallel_move_unreachable(PyGC_Head *young, PyGC_Head *unreachable)
+{
+    static Py_ssize_t cap = 0;
+    static PyGC_Head **objs = NULL;
+    struct par_collect pc;
+    Py_ssize_t i, left;
+
+    if (parallel_for == NULL || long_lived_total < PARALLEL_LEAST)
+        return -1;
+    /* The last full collection's count and all since, with room to spare */
+    while ((pc.nobjs = objs ? par_gather(young, objs, cap) : -1) < 0) {
+        Py_ssize_t want = cap ? cap * 2 : long_lived_total * 2;
+        PyGC_Head **grown = want < INT_MAX / 2
+            ? realloc(objs, want * 2 * sizeof(*objs)) : NULL;
+        if (grown == NULL)
+            return -1;
+        objs = grown;
+        cap = want;
+    }
+    pc.objs = objs;
+    pc.blocks = NULL;
+    pc.failed = 0;
+    pc.look = malloc(pc.nobjs + 1);
+    if (pc.look == NULL)
+        return -1;
+
+    parallel_for(par_subtract_refs, &pc, pc.nobjs, PARALLEL_CHUNK);
+    parallel_for(par_mark_roots, &pc, pc.nobjs, PARALLEL_CHUNK);
+    while (pc.blocks != NULL && !pc.failed) {
+        struct par_block *b;
+        int n = 0;
+        for (b = pc.blocks; b != NULL; b = b->next)
+            n++;
+        pc.round = malloc(n * sizeof(*pc.round));
+        if (pc.round == NULL)
+            break;
+        n = 0;
+        for (b = pc.blocks; b != NULL; b = b->next)
+            pc.round[n++] = b;
+        pc.blocks = NULL;
+        parallel_for(par_mark_blocks, &pc, n, 1);
+        free(pc.round);
+    }
+    if (pc.failed || pc.blocks != NULL) {
+        /* Out of memory: the plain passes make it from the start */
+        while (pc.blocks != NULL) {
+            struct par_block *b = pc.blocks;
+            pc.blocks = b->next;
+            free(b);
+        }
+        for (i = 0; i < pc.nobjs; i++)
+            objs[i]->gc.gc_refs = GC_REACHABLE;
+        free(pc.look);
+        return -1;
+    }
+    parallel_for(par_find_looks, &pc, pc.nobjs, PARALLEL_CHUNK);
+
+    left = pc.nobjs;
+    for (i = 0; i < pc.nobjs; i++) {
+        PyGC_Head *gc;
+        if (!pc.look[i])
+            continue;
+        gc = objs[i];
+        if (gc->gc.gc_refs != GC_REACHABLE) {
+            gc_list_move(gc, unreachable);
+            gc->gc.gc_refs = GC_TENTATIVELY_UNREACHABLE;
+            left--;
+            continue;
+        }
+        _PyTuple_MaybeUntrack(FROM_GC(gc));
+        _PyDict_MaybeUntrack(FROM_GC(gc));
+        if (gc->gc.gc_refs == GC_UNTRACKED)
+            left--;
+    }
+    free(pc.look);
+    return left;
+}
+
 /* Return true if object has a finalization method.
  * CAUTION:  An instance of an old-style class has to be checked for a
  *__del__ method, and earlier versions of this used to call PyObject_HasAttr,
@@ -873,6 +1194,7 @@ get_time(void)
 static Py_ssize_t
 collect(int generation)
 {
+    Py_ssize_t left; /* objects the parallel passes left in young, or -1 */
     int i;
     Py_ssize_t m = 0; /* # objects collected */
     Py_ssize_t n = 0; /* # unreachable objects that couldn't be collected */
@@ -923,17 +1245,22 @@ collect(int generation)
      * refcount greater than 0 when all the references within the
      * set are taken into account).
      */
-    update_refs(young);
-    subtract_refs(young);
-
-    /* Leave everything reachable from outside young in young, and move
-     * everything else (in young) to unreachable.
-     * NOTE:  This used to move the reachable objects into a reachable
-     * set instead.  But most things usually turn out to be reachable,
-     * so it's more efficient to move the unreachable things.
-     */
     gc_list_init(&unreachable);
-    move_unreachable(young, &unreachable);
+    left = -1;
+    if (generation == NUM_GENERATIONS - 1)
+        left = parallel_move_unreachable(young, &unreachable);
+    if (left < 0) {
+        update_refs(young);
+        subtract_refs(young);
+
+        /* Leave everything reachable from outside young in young, and move
+         * everything else (in young) to unreachable.
+         * NOTE:  This used to move the reachable objects into a reachable
+         * set instead.  But most things usually turn out to be reachable,
+         * so it's more efficient to move the unreachable things.
+         */
+        move_unreachable(young, &unreachable);
+    }
 
     /* Move reachable objects to next generation. */
     if (young != old) {
@@ -945,9 +1272,10 @@ collect(int generation)
     else {
         /* We only untrack dicts in full collections, to avoid quadratic
            dict build-up. See issue #14775. */
-        untrack_dicts(young);
+        if (left < 0)
+            untrack_dicts(young);
         long_lived_pending = 0;
-        long_lived_total = gc_list_size(young);
+        long_lived_total = left < 0 ? gc_list_size(young) : left;
     }
 
     /* All objects in unreachable are trash, but objects reachable from
@@ -1427,6 +1755,12 @@ initgc(void)
     ADD_INT(DEBUG_SAVEALL);
     ADD_INT(DEBUG_LEAK);
 #undef ADD_INT
+}
+
+void
+PyGC_SetParallelFor(PyGC_ParallelFor func)
+{
+    parallel_for = func;
 }
 
 void
