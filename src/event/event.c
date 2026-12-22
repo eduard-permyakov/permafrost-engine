@@ -1096,7 +1096,9 @@ void E_ServiceQueue(int nticks)
         }
         E_Timer_RunTick();
         uint64_t s0 = SDL_GetPerformanceCounter();
+        PERF_PUSH("script window");
         S_Thread_Call(e_script_window, NULL);
+        PERF_POP();
         s_service_ticks[E_TIME_SCRIPT] += SDL_GetPerformanceCounter() - s0;
         G_Det_TickEnd();
     }
