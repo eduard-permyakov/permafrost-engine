@@ -154,7 +154,11 @@ void Move_Arrival_UpdateFlock(struct arrival_state *as, const struct map *map, v
                               enum nav_layer layer, float unit_radius, int total_members,
                               const struct arrival_member *members, int nmembers, bool plan,
                               bool roads);
-void Move_Arrival_RequestField(const struct arrival_state *as, const struct map *map);
+/* The field that Move_Arrival_DesiredVelocity will steer the unit by, if any. Fields go
+ * stale with every unit that stops or sets off nearby, so none is built without a reader.
+ */
+void Move_Arrival_RequestField(const struct arrival_state *as, const struct arrival_unit_state *us,
+                               const struct map *nav_map, vec2_t pos);
 
 bool Move_Arrival_DesiredVelocity(const struct arrival_state *as, struct arrival_unit_state *us,
                                   const struct map *region_map, const struct map *nav_map,
@@ -180,7 +184,6 @@ void Move_ArrivalGroup_Update(struct arrival_group *grp, const struct map *map, 
 /* Choose and reserve the landing ground at the order, ahead of the approach. */
 void Move_ArrivalGroup_Plan(struct arrival_group *grp, const struct map *map, vec2_t target_xz,
                             const struct arrival_member *members, int nmembers, bool roads);
-void Move_ArrivalGroup_RequestFields(const struct arrival_group *grp, const struct map *map);
 bool Move_ArrivalGroup_IsActive(const struct arrival_group *grp);
 /* Whether the group holds no ground and a plan or update with 'nmembers' members builds none */
 bool Move_ArrivalGroup_Inert(const struct arrival_group *grp, int nmembers);

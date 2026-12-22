@@ -1331,9 +1331,9 @@ void M_NavRequestAsyncSurroundField(const struct map *map, enum nav_layer layer,
 }
 
 void M_NavRequestAsyncGroupArrivalField(const struct map *map, enum nav_layer layer,
-                                        vec2_t centre_pos, uint16_t radius)
+                                        vec2_t curr_pos, vec2_t centre_pos, uint16_t radius)
 {
-    N_RequestAsyncGroupArrivalField(centre_pos, map->nav_private, layer, map->pos, radius);
+    N_RequestAsyncGroupArrivalField(curr_pos, map->nav_private, layer, map->pos, centre_pos, radius);
 }
 
 void M_NavInvalidateZoneFieldsAt(const struct map *map, vec2_t xz_pos, enum nav_layer layer)

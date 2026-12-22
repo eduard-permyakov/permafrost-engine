@@ -6465,9 +6465,44 @@ void N_RequestAsyncSurroundField(vec2_t curr_pos, void *nav_private, enum nav_la
     });
 }
 
-static void request_zone_field_chunk(struct nav_private *priv, struct coord chunk,
-                                     struct field_target target, enum nav_layer layer)
+void N_RequestAsyncGroupArrivalField(vec2_t curr_pos, void *nav_private, enum nav_layer layer,
+                                     vec3_t map_pos, vec2_t centre_pos, uint16_t radius)
 {
+    struct nav_private *priv = nav_private;
+    struct map_resolution res;
+    N_GetResolution(priv, &res);
+
+    struct tile_desc curr_tile, centre_tile;
+    if(!M_Tile_DescForPoint2D(res, map_pos, curr_pos, &curr_tile))
+        return;
+    if(!M_Tile_DescForPoint2D(res, map_pos, centre_pos, &centre_tile))
+        return;
+
+    /* The footprint may span several chunks, each with a field of its own that is
+     * keyed, cached and invalidated independently. The constant-area flood can spill
+     * past the nominal radius when a wall boxes it in (up to roughly 2x into a corner),
+     * so the reach is widened to cover the spilled tiles. */
+    int reach = 2 * radius;
+    int centre_gr = centre_tile.chunk_r * (int)res.tile_h + centre_tile.tile_r;
+    int centre_gc = centre_tile.chunk_c * (int)res.tile_w + centre_tile.tile_c;
+    int min_cr = CLAMP((centre_gr - reach) / (int)res.tile_h, 0, (int)res.chunk_h - 1);
+    int max_cr = CLAMP((centre_gr + reach) / (int)res.tile_h, 0, (int)res.chunk_h - 1);
+    int min_cc = CLAMP((centre_gc - reach) / (int)res.tile_w, 0, (int)res.chunk_w - 1);
+    int max_cc = CLAMP((centre_gc + reach) / (int)res.tile_w, 0, (int)res.chunk_w - 1);
+
+    if(curr_tile.chunk_r < min_cr || curr_tile.chunk_r > max_cr
+    || curr_tile.chunk_c < min_cc || curr_tile.chunk_c > max_cc)
+        return;
+
+    n_update_dirty_local_islands(nav_private, layer);
+
+    struct coord chunk = (struct coord){curr_tile.chunk_r, curr_tile.chunk_c};
+    struct field_target target = (struct field_target){
+        .type = TARGET_ZONE,
+        .zone.centre = centre_tile,
+        .zone.radius = radius
+    };
+
     ff_id_t ffid = N_FlowFieldID(chunk, target, layer);
     if(N_FC_ContainsFlowField(priv->fieldcache, ffid))
         return;
@@ -6487,43 +6522,6 @@ static void request_zone_field_chunk(struct nav_private *priv, struct coord chun
         .layer = layer,
         .id = ffid
     });
-}
-
-void N_RequestAsyncGroupArrivalField(vec2_t centre_pos, void *nav_private, enum nav_layer layer,
-                                     vec3_t map_pos, uint16_t radius)
-{
-    struct nav_private *priv = nav_private;
-    struct map_resolution res;
-    N_GetResolution(priv, &res);
-
-    n_update_dirty_local_islands(nav_private, layer);
-
-    struct tile_desc centre_tile;
-    if(!M_Tile_DescForPoint2D(res, map_pos, centre_pos, &centre_tile))
-        return;
-
-    struct field_target target = (struct field_target){
-        .type = TARGET_ZONE,
-        .zone.centre = centre_tile,
-        .zone.radius = radius
-    };
-
-    /* The footprint may span several chunks; request a field for every chunk it
-     * overlaps. Each is keyed, cached and invalidated independently. The constant-area
-     * flood can spill past the nominal radius when a wall boxes it in (up to roughly 2x
-     * into a corner), so the request reach is widened to cover the spilled tiles. */
-    int reach = 2 * radius;
-    int centre_gr = centre_tile.chunk_r * (int)res.tile_h + centre_tile.tile_r;
-    int centre_gc = centre_tile.chunk_c * (int)res.tile_w + centre_tile.tile_c;
-    int min_cr = CLAMP((centre_gr - reach) / (int)res.tile_h, 0, (int)res.chunk_h - 1);
-    int max_cr = CLAMP((centre_gr + reach) / (int)res.tile_h, 0, (int)res.chunk_h - 1);
-    int min_cc = CLAMP((centre_gc - reach) / (int)res.tile_w, 0, (int)res.chunk_w - 1);
-    int max_cc = CLAMP((centre_gc + reach) / (int)res.tile_w, 0, (int)res.chunk_w - 1);
-
-    for(int cr = min_cr; cr <= max_cr; cr++) {
-    for(int cc = min_cc; cc <= max_cc; cc++) {
-        request_zone_field_chunk(priv, (struct coord){cr, cc}, target, layer);
-    }}
 }
 
 void N_AwaitAsyncFields(void)

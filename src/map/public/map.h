@@ -742,7 +742,7 @@ void M_NavRequestAsyncSurroundField(const struct map *map, enum nav_layer layer,
                                     vec2_t curr_pos, uint32_t ent, int faction_id, float range,
                                     bool footprint);
 void M_NavRequestAsyncGroupArrivalField(const struct map *map, enum nav_layer layer,
-                                        vec2_t centre_pos, uint16_t radius);
+                                        vec2_t curr_pos, vec2_t centre_pos, uint16_t radius);
 void M_NavInvalidateZoneFieldsAt(const struct map *map, vec2_t xz_pos, enum nav_layer layer);
 
 /* ------------------------------------------------------------------------

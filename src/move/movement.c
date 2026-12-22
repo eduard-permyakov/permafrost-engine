@@ -2194,14 +2194,6 @@ static void move_log_census(enum movement_hz hz)
     }
 }
 
-static void request_flock_arrival_fields(void)
-{
-    for(int i = 0; i < vec_size(&s_flocks); i++) {
-        const struct flock *flock = &vec_AT(&s_flocks, i);
-        Move_ArrivalGroup_RequestFields(&flock->arrival, s_move_work.gamestate.map);
-    }
-}
-
 /* Units of one order that can all walk to one another, with where one of them
  * stands on each kind of ground: land, water and air.
  */
@@ -2679,6 +2671,29 @@ static void request_async_field(uint32_t uid)
     default:;
         /* No-op */
     }
+}
+
+/* For the units that 'ent_desired_velocity' steers by their flock's arrival */
+static void request_arrival_field(uint32_t uid)
+{
+    switch(movestate_get(uid)->state) {
+    case STATE_TURNING:
+    case STATE_ARRIVING_TO_CELL:
+    case STATE_SEEK_ENEMIES:
+    case STATE_SURROUND_ENTITY:
+    case STATE_ENTER_ENTITY_RANGE:
+    case STATE_FLEEING:
+        return;
+    default:
+        break;
+    }
+
+    const struct flock *flock = flock_for_ent(uid);
+    const struct arrival_state *as = flock ? flock_arrival_for_ent(flock, uid) : NULL;
+    if(!as)
+        return;
+    Move_Arrival_RequestField(as, &movestate_aux_get(uid)->arrival, s_move_work.gamestate.map,
+        G_Pos_GetXZFrom(s_move_work.gamestate.positions, uid));
 }
 
 /* The reach an attack-move should be guided by, or zero for an order which is
@@ -6972,7 +6987,7 @@ static void compute_los_state(void)
     PERF_RETURN_VOID();
 }
 
-/* Dispatch the per-entity enemy/surround floods and the per-flock arrival
+/* Dispatch the per-entity enemy/surround floods and the arrival
  * zone floods ahead of the serial LOS phase: they read only the immutable
  * snapshot, so they overlap the record loop and the LOS chain builds, and
  * the join in compute_path_requests finds them largely complete. Returns
@@ -6986,12 +7001,12 @@ static uint64_t dispatch_async_fields(void)
     for(int i = 0; i < s_move_work.nwork; i++) {
         struct move_work_in *in = &s_move_work.in[i];
         request_async_field(in->ent_uid);
+        request_arrival_field(in->ent_uid);
         if(SDL_GetPerformanceCounter() - last_dispatch_yield > dispatch_yield_ticks) {
             Sched_TryYield();
             last_dispatch_yield = SDL_GetPerformanceCounter();
         }
     }
-    request_flock_arrival_fields();
     return SDL_GetPerformanceCounter() - phase_start;
 }
 

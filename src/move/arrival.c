@@ -936,11 +936,14 @@ void Move_Arrival_UpdateFlock(struct arrival_state *as, const struct map *map, v
     }
 }
 
-void Move_Arrival_RequestField(const struct arrival_state *as, const struct map *map)
+void Move_Arrival_RequestField(const struct arrival_state *as, const struct arrival_unit_state *us,
+                               const struct map *nav_map, vec2_t pos)
 {
     if(as->phase != ARRIVAL_PHASE_FILLING)
         return;
-    M_NavRequestAsyncGroupArrivalField(map, as->layer, as->centre, as->radius);
+    if(us->substate != ARRIVAL_SUBSTATE_APPROACH && us->substate != ARRIVAL_SUBSTATE_APPROACH_ARMED)
+        return;
+    M_NavRequestAsyncGroupArrivalField(nav_map, as->layer, pos, as->centre, as->radius);
 }
 
 bool Move_Arrival_DesiredVelocity(const struct arrival_state *as, struct arrival_unit_state *us,
@@ -1259,14 +1262,6 @@ void Move_ArrivalGroup_Plan(struct arrival_group *grp, const struct map *map, ve
                             const struct arrival_member *members, int nmembers, bool roads)
 {
     arrival_group_update(grp, map, target_xz, members, nmembers, true, roads);
-}
-
-void Move_ArrivalGroup_RequestFields(const struct arrival_group *grp, const struct map *map)
-{
-    for(int l = 0; l < NAV_LAYER_MAX; l++) {
-        if(grp->layers[l])
-            Move_Arrival_RequestField(grp->layers[l], map);
-    }
 }
 
 void Move_ArrivalGroup_RenderDebug(const struct arrival_group *grp, const struct camera *cam,

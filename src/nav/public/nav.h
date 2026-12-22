@@ -1105,12 +1105,13 @@ void N_RequestAsyncSurroundField(vec2_t curr_pos, void *nav_private, enum nav_la
                                  bool footprint);
 
 /* ------------------------------------------------------------------------
- * Start an async job computing the required TARGET_ZONE arrival field for a
- * flock, if it is not in the cache and has not been started already.
+ * Start an async job computing the TARGET_ZONE arrival field of the chunk that
+ * 'curr_pos' is in, if the footprint may reach it, and the field is not in the
+ * cache and has not been started already.
  * ------------------------------------------------------------------------
  */
-void N_RequestAsyncGroupArrivalField(vec2_t centre_pos, void *nav_private, enum nav_layer layer,
-                                     vec3_t map_pos, uint16_t radius);
+void N_RequestAsyncGroupArrivalField(vec2_t curr_pos, void *nav_private, enum nav_layer layer,
+                                     vec3_t map_pos, vec2_t centre_pos, uint16_t radius);
 
 /* ------------------------------------------------------------------------
  * Drop the cached TARGET_ZONE arrival fields overlapping 'xz_pos' so they are
