@@ -6245,6 +6245,11 @@ static bool move_consume_work_results(void)
 
 static void move_prepare_work(enum movement_hz hz)
 {
+    /* A tick in which nobody moved had no results to consume, so its memory
+     * is still taken.
+     */
+    stalloc_clear(&s_move_work.mem);
+
     /* The work set is drawn from the movement state table, which a removed
      * entity leaves a tick after the dynamic entity set (its removal is a
      * queued command), so the table is the bound, not the set.
