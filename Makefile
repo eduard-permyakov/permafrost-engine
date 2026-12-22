@@ -151,6 +151,8 @@ MIMALLOC_OPTS = $(MIMALLOC_$(TYPE)_OPTS) $($(PLAT)_MIMALLOC_OPTS) -DCMAKE_C_FLAG
 
 MIMALLOC_BUILD = $(MIMALLOC_SRC)/build$(MI_ASAN_INFIX)
 PYTHON_BUILD = $(PYTHON_SRC)/build$(PY_ASAN_INFIX)
+# CFLAGS given to its make take the place of all of Python's own: the two -f ones are what it is written for
+PYTHON_CFLAGS = -g -O3 -DNDEBUG -fwrapv -fno-strict-aliasing
 
 WARNING_FLAGS = \
 	-Wall \
@@ -169,6 +171,7 @@ ASAN_LDFLAGS = -fsanitize=address
 MI_ASAN_INFIX = -asan
 MIMALLOC_OPTS += -DMI_TRACK_ASAN=ON -DMI_OVERRIDE=OFF
 PY_ASAN_INFIX = -asan
+PYTHON_CFLAGS = -g -O1 -fwrapv -fno-strict-aliasing
 PY_ASAN_CONFIG = --without-pymalloc
 endif
 
@@ -249,7 +252,7 @@ endif
 		--without-signal-module \
 		$(PY_ASAN_CONFIG) \
 	&& cp ./pyconfig.h ../Include/. \
-	&& make $(PYTHON_TARGET) CFLAGS="-g $(PYTHON_DEFS) $(ASAN_CFLAGS)" LDFLAGS="$(PYTHON_LDFLAGS) $(ASAN_LDFLAGS)" INSTSONAME=libpython2.7$(PY_ASAN_INFIX).so.1.0
+	&& make $(PYTHON_TARGET) CFLAGS="$(PYTHON_CFLAGS) $(PYTHON_DEFS) $(ASAN_CFLAGS)" LDFLAGS="$(PYTHON_LDFLAGS) $(ASAN_LDFLAGS)" INSTSONAME=libpython2.7$(PY_ASAN_INFIX).so.1.0
 	cp $(PYTHON_BUILD)/$(PYTHON_TARGET) $@
 
 ./lib/$(OPENAL_LIB):
