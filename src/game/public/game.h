@@ -457,8 +457,8 @@ bool                  G_District_InTerritory(int faction, bool water, vec2_t pos
  */
 int                   G_District_OfNode(int faction, uint32_t node, float *out_cost);
 
-/* The district of the cell of the faction's land nearest the position for which 'pred' holds,
- * and that cell's centre; 0 for none 
+/* The district of the cell of the faction's land nearest the position for which 'pred' holds
+ * and which can be walked to from there, and that cell's centre; 0 for none 
  */
 int                   G_District_NearestCell(int faction, vec2_t pos, bool (*pred)(int district, void *arg),
                                              void *arg, vec2_t *out_pos);

@@ -353,6 +353,33 @@ static bool serves(uint32_t site, int faction, int group, const char *good)
     return site_group == 0 || site_group == group;
 }
 
+/* What a unit can walk to is told from the terrain at its narrowest: a wide
+ * unit is not kept from ground it can only come close to */
+static enum nav_layer walk_layer(uint32_t uid)
+{
+    enum nav_layer layer = Entity_NavLayer(uid);
+    return (layer <= NAV_LAYER_GROUND_7X7) ? NAV_LAYER_GROUND_1X1 : layer;
+}
+
+/* Whether the unit can walk into the reach of the store */
+static bool can_walk_into_reach(uint32_t uid, uint32_t site, float radius)
+{
+    enum nav_layer layer = walk_layer(uid);
+    vec2_t pos = G_Pos_GetXZ(uid);
+    vec2_t site_pos = G_Pos_GetXZ(site);
+    return M_NavLocationsReachable(s_map, layer, pos, site_pos)
+        || M_NavIsAdjacentToIsland(s_map, layer, site_pos, radius, pos);
+}
+
+static bool can_walk_to_store(uint32_t uid, uint32_t site)
+{
+    if(G_FlagsGet(uid) & ENTITY_FLAG_HARVESTER)
+        return G_Harvester_CanReachSite(uid, site);
+    struct obb obb;
+    Entity_CurrentOBB(site, &obb, false);
+    return M_NavIsAdjacentToIslandOBB(s_map, walk_layer(uid), &obb, G_Pos_GetXZ(uid));
+}
+
 /* The nearest store with a reach that serves the unit the good, and how far
  * the unit stands outside that reach (0 inside it) */
 static uint32_t nearest_server(uint32_t uid, const char *good, float *out_gap)
@@ -372,6 +399,8 @@ static uint32_t nearest_server(uint32_t uid, const char *good, float *out_gap)
          */
         float gap = dist_from(pos, site) - radius - REACH_SLACK;
         if(gap < best || (gap == best && site < ret)) {
+            if(gap > 0.0f && !can_walk_into_reach(uid, site, radius))
+                continue;
             best = gap;
             ret = site;
         }
@@ -400,9 +429,7 @@ static bool has_food(uint32_t site, void *arg)
         return false;
     if(spare_of(site, fs->good) <= 0)
         return false;
-    if((G_FlagsGet(fs->eater) & ENTITY_FLAG_HARVESTER) && !G_Harvester_CanReachSite(fs->eater, site))
-        return false;
-    return true;
+    return can_walk_to_store(fs->eater, site);
 }
 
 static uint32_t nearest_food(uint32_t uid, const char *good)

@@ -1716,6 +1716,9 @@ int G_District_NearestCell(int faction, vec2_t pos, bool (*pred)(int district, v
     r0 = MIN(MAX(r0, 0), s_rows - 1);
     c0 = MIN(MAX(c0, 0), s_cols - 1);
 
+    /* From a spot nobody could walk off, every cell counts as within reach */
+    bool on_ground = M_NavPositionPathable(s_map, NAV_LAYER_GROUND_1X1, pos);
+
     /* Rings of cells outwards, one ring past the first that holds any, as a
      * cell of the next can still lie nearer */
     int ret = 0;
@@ -1732,6 +1735,8 @@ int G_District_NearestCell(int faction, vec2_t pos, bool (*pred)(int district, v
             int region = DistrictGround_Exact(&s_ground[LAYER_GROUND], center);
             int owner = (region >= 0) ? f->owner[region] : 0;
             if(!owner || !M_NavPositionPathable(s_map, NAV_LAYER_GROUND_1X1, center))
+                continue;
+            if(on_ground && !M_NavLocationsReachable(s_map, NAV_LAYER_GROUND_1X1, pos, center))
                 continue;
             if(!pred(owner, arg))
                 continue;
