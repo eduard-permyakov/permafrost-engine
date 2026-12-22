@@ -7874,7 +7874,8 @@ static bool n_closest_connected_tile(struct nav_private *priv, enum nav_layer la
 }
 
 /* The local island of the free tile nearest the point, within 'reach' tiles: a
- * standing unit's own tile lies under its own stamp */
+ * standing unit's own tile lies under its own stamp. A hole that the units about
+ * it shut in, with no way out of its own, is passed over for ground that has one */
 static bool n_free_island_near(struct nav_private *priv, enum nav_layer layer, vec3_t map_pos,
                                vec2_t xz, int reach, struct island_ref *out)
 {
@@ -7884,6 +7885,9 @@ static bool n_free_island_near(struct nav_private *priv, enum nav_layer layer, v
     struct tile_desc base;
     if(!M_Tile_DescForPoint2D(res, map_pos, xz, &base))
         return false;
+
+    bool shut_in = false;
+    struct tile_desc hole;
 
     for(int ring = 0; ring <= reach; ring++) {
     for(int dr = -ring; dr <= ring; dr++) {
@@ -7898,10 +7902,28 @@ static bool n_free_island_near(struct nav_private *priv, enum nav_layer layer, v
         uint16_t liid = chunk->local_islands[td.tile_r][td.tile_c];
         if(liid == ISLAND_NONE)
             continue;
-        *out = (struct island_ref){(struct coord){td.chunk_r, td.chunk_c}, liid};
-        return true;
+
+        struct island_ref isl = (struct island_ref){(struct coord){td.chunk_r, td.chunk_c}, liid};
+        if(shut_in && isl.liid == out->liid && isl.chunk.r == out->chunk.r && isl.chunk.c == out->chunk.c)
+            continue;
+        int comp;
+        bool leads_out = n_island_components(priv, layer, isl, 1, &comp) > 0;
+        if(!shut_in) {
+            *out = isl;
+            if(leads_out)
+                return true;
+            shut_in = true;
+            hole = td;
+            continue;
+        }
+        if(leads_out && td.chunk_r == hole.chunk_r && td.chunk_c == hole.chunk_c
+        && n_statically_joined(chunk, (struct coord){hole.tile_r, hole.tile_c},
+                               (struct coord){td.tile_r, td.tile_c})) {
+            *out = isl;
+            return true;
+        }
     }}}
-    return false;
+    return shut_in;
 }
 
 uint64_t N_ReachNowSourceKey(void *nav_private, enum nav_layer layer, vec3_t map_pos, vec2_t xz_src)
