@@ -829,34 +829,38 @@ void G_Fog_OnTileUpdated(int chunk_r, int chunk_c)
     s_chunk_maxh[chunk_r * s_res.chunk_w + chunk_c] = maxh;
 }
 
-void G_Fog_ExploreCircle(vec2_t xz_pos, int faction_id, float radius)
+/* The tiles of a stretch this wide and high, wherever it lies */
+static size_t max_tiles_over(float xlen, float zlen)
 {
-    assert(Sched_UsingBigStack());
+    return (size_t)(xlen / X_COORDS_PER_TILE + 3) * (size_t)(zlen / Z_COORDS_PER_TILE + 3);
+}
 
-    struct map_resolution res = s_res;
-
-    struct tile_desc tds[4096];
-    size_t ntiles = M_Tile_AllUnderCircle(res, xz_pos, radius, s_map_pos, tds, ARR_SIZE(tds));
-
+static void explore_tiles(int faction_id, const struct tile_desc *tds, size_t ntiles)
+{
     for(int i = 0; i < ntiles; i++) {
         update_tile(faction_id, tds[i], +1);
         update_tile(faction_id, tds[i], -1);
     }
 }
 
+void G_Fog_ExploreCircle(vec2_t xz_pos, int faction_id, float radius)
+{
+    size_t max = max_tiles_over(radius * 2.0f, radius * 2.0f);
+    struct tile_desc *tds = PF_MALLOC(max * sizeof(struct tile_desc));
+    if(!tds)
+        return;
+    explore_tiles(faction_id, tds, M_Tile_AllUnderCircle(s_res, xz_pos, radius, s_map_pos, tds, max));
+    PF_FREE(tds);
+}
+
 void G_Fog_ExploreRectangle(vec2_t xz_pos, int faction_id, float halfx, float halfz)
 {
-    assert(Sched_UsingBigStack());
-
-    struct map_resolution res = s_res;
-
-    struct tile_desc tds[4096];
-    size_t ntiles = M_Tile_AllUnderAABB(res, xz_pos, halfx, halfz, s_map_pos, tds, ARR_SIZE(tds));
-
-    for(int i = 0; i < ntiles; i++) {
-        update_tile(faction_id, tds[i], +1);
-        update_tile(faction_id, tds[i], -1);
-    }
+    size_t max = max_tiles_over(halfx * 2.0f, halfz * 2.0f);
+    struct tile_desc *tds = PF_MALLOC(max * sizeof(struct tile_desc));
+    if(!tds)
+        return;
+    explore_tiles(faction_id, tds, M_Tile_AllUnderAABB(s_res, xz_pos, halfx, halfz, s_map_pos, tds, max));
+    PF_FREE(tds);
 }
 
 bool G_Fog_Visible(int faction_id, vec2_t xz_pos)
