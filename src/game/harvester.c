@@ -4293,15 +4293,24 @@ int G_Harvester_EnRoute(uint32_t dest, const char *rname)
     return amount_en_route(dest, rname, NULL_UID, INFINITY);
 }
 
-size_t G_Harvester_EnRouteGoods(uint32_t dest, size_t maxout, const char *out_names[], int out_amounts[])
+size_t G_Harvester_EnRouteGoods(uint32_t dest, size_t maxout, const char *out_names[], int out_amounts[],
+                                bool *out_stale)
 {
     size_t ret = 0;
-    vec_entity_t *bound = bound_for(s_enroute, dest, BOUND_DEST);
-    for(int i = 0; bound && i < vec_size(bound); i++) {
+    *out_stale = false;
+    khiter_t k = kh_get(enroute, s_enroute, dest);
+    if(k == kh_end(s_enroute))
+        return 0;
+    const vec_entity_t *bound = &kh_value(s_enroute, k);
+    for(int i = 0; i < vec_size(bound); i++) {
 
-        uint32_t uid = vec_AT(bound, i);
+        uint32_t uid = bound->array[i];
         struct hstate *hs = hstate_get(uid);
-        if(hs->transport_dest_uid != dest || !hs->res_name)
+        if(!hs || bound_target(hs, BOUND_DEST) != dest) {
+            *out_stale = true;
+            continue;
+        }
+        if(!hs->res_name)
             continue;
 
         int amount = 0;
@@ -4315,14 +4324,21 @@ size_t G_Harvester_EnRouteGoods(uint32_t dest, size_t maxout, const char *out_na
             j++;
         }
         if(j == ret) {
-            if(ret == maxout)
+            if(ret == maxout) {
+                *out_stale = true;
                 return maxout + 1;
+            }
             out_names[ret] = hs->res_name;
             out_amounts[ret++] = 0;
         }
         out_amounts[j] += amount;
     }
     return ret;
+}
+
+void G_Harvester_DropStaleEnRoute(uint32_t dest)
+{
+    bound_for(s_enroute, dest, BOUND_DEST);
 }
 
 const char *G_Harvester_Gathering(uint32_t uid)

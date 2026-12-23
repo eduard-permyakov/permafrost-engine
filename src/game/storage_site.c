@@ -148,8 +148,8 @@ struct ss_good{
 };
 
 /* The site's tables again, by good, kept in step with them so that a good's
- * entries are found in one short walk over the names; the tables are what is
- * walked over and saved
+ * entries are found in one short walk over the names, which are in order; the
+ * tables are what is saved
  */
 struct ss_goods{
     size_t                 n;
@@ -370,11 +370,14 @@ struct strip_at{
 static mpa_buff_t       s_mpool;
 static khash_t(stridx) *s_stridx;
 static mp_strbuff_t     s_stringpool;
-/* The name last interned for a lookup, which the lookups of one good's settings ask for in turn,
- * and the name it was asked for by, which another module may have interned as its own
+/* The name last interned for a lookup on the thread, which the lookups of one good's settings
+ * ask for in turn, the name it was asked for by, which another module may have interned as its
+ * own, and the string pool it is from
  */
-static const char      *s_last_key;
-static const char      *s_last_name;
+static __thread const char *t_last_key;
+static __thread const char *t_last_name;
+static __thread uint32_t    t_last_pool;
+static uint32_t             s_stringpool_id;
 /* Whether a call that found no site state was told of */
 static bool             s_stateless_told;
 static struct event_args s_eventargs;
@@ -675,30 +678,19 @@ static int draw_hold(struct ss_state *ss, const char *rname)
     return MIN(working, cap);
 }
 
-static int compare_keys(const void *a, const void *b)
-{
-    char *stra = *(char**)a;
-    char *strb = *(char**)b;
-    return strcmp(stra, strb);
-}
-
+/* The goods the site has room for, in the order of their names */
 static size_t ss_get_keys(struct ss_state *hs, const char **out, size_t maxout)
 {
     size_t ret = 0;
+    const enum ss_col col = hs->use_alt ? SS_COL_ALT_CAPACITY : SS_COL_CAPACITY;
+    const struct ss_goods *goods = hs->goods;
 
-    const char *key;
-    int amount;
-    khash_t(int) *table = (hs->use_alt) ? hs->alt_capacity : hs->capacity;
-
-    kh_foreach(table, key, amount, {
-        if(ret == maxout)
-            break;
-        if(amount == 0)
-            continue;
-        out[ret++] = key;
-    });
-
-    qsort(out, ret, sizeof(char*), compare_keys);
+    for(size_t i = 0; i < goods->n && ret < maxout; i++) {
+        const struct ss_good *row = &goods->rows[i];
+        if((row->has & (1u << col)) && row->vals[col] != 0) {
+            out[ret++] = goods->names[i];
+        }
+    }
     return ret;
 }
 
@@ -745,8 +737,15 @@ static struct ss_good *good_row_add(struct ss_goods *goods, const char *key)
         goods->rows = rows;
         goods->cap = cap;
     }
-    goods->names[goods->n] = key;
-    ret = &goods->rows[goods->n++];
+    size_t at = goods->n;
+    while(at > 0 && strcmp(goods->names[at - 1], key) > 0) {
+        at--;
+    }
+    memmove(goods->names + at + 1, goods->names + at, (goods->n - at) * sizeof(const char*));
+    memmove(goods->rows + at + 1, goods->rows + at, (goods->n - at) * sizeof(struct ss_good));
+    goods->n++;
+    goods->names[at] = key;
+    ret = &goods->rows[at];
     *ret = (struct ss_good){0};
     return ret;
 }
@@ -803,15 +802,20 @@ static void ss_state_clear_col(struct ss_state *ss, enum ss_col col)
 /* An interned name is its own key */
 static const char *lookup_key(const char *name)
 {
-    if(name == s_last_key)
+    if(t_last_pool != s_stringpool_id) {
+        t_last_key = NULL;
+        t_last_name = NULL;
+        t_last_pool = s_stringpool_id;
+    }
+    if(name == t_last_key)
         return name;
     /* The same pointer may since hold another name */
-    if(name == s_last_name && s_last_key && !strcmp(name, s_last_key))
-        return s_last_key;
+    if(name == t_last_name && t_last_key && !strcmp(name, t_last_key))
+        return t_last_key;
     const char *ret = si_intern(name, &s_stringpool, s_stridx);
     if(ret) {
-        s_last_key = ret;
-        s_last_name = name;
+        t_last_key = ret;
+        t_last_name = name;
     }
     return ret;
 }
@@ -2319,8 +2323,7 @@ bool G_StorageSite_Init(void)
 
     if(!si_init(&s_stringpool, &s_stridx, 512))
         goto fail_strintern;
-    s_last_key = NULL;
-    s_last_name = NULL;
+    s_stringpool_id++;
 
     if(!E_Args_Init(&s_eventargs))
         goto fail_eventargs;
@@ -2419,8 +2422,7 @@ void G_StorageSite_Shutdown(void)
     kh_destroy(flow, s_flows);
     E_Args_Destroy(&s_eventargs);
     si_shutdown(&s_stringpool, s_stridx);
-    s_last_key = NULL;
-    s_last_name = NULL;
+    s_stringpool_id++;
 
     struct ss_state *curr;
     if(s_pools) {

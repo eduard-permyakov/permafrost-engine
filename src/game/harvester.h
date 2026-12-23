@@ -84,8 +84,12 @@ void G_Harvester_UpdateFaction(uint32_t uid);
 uint64_t G_Harvester_ReachMemoClears(void);
 /* What G_Harvester_EnRoute gives for each good on its way to the target, in
  * one look over those bound there: the number of goods, or 'maxout' + 1 where
- * there are more */
-size_t G_Harvester_EnRouteGoods(uint32_t dest, size_t maxout, const char *out_names[], int out_amounts[]);
+ * there are more. 'out_stale' tells whether any listed is no longer on its way.
+ * Only reads, so that worker threads may ask */
+size_t G_Harvester_EnRouteGoods(uint32_t dest, size_t maxout, const char *out_names[], int out_amounts[],
+                                bool *out_stale);
+/* Forgets the carriers listed for the site that are no longer on their way to it */
+void   G_Harvester_DropStaleEnRoute(uint32_t dest);
 /* A gatherer brings the load in its hands to 'site', or the nearest site that
  * takes it with NULL_UID, and stops there unless 'and_back' sends it back to
  * gathering. Fails for a carrier on a transport job or a site that does not

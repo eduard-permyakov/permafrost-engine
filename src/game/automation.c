@@ -244,6 +244,8 @@
 #define HOMED_FIRST_TICKS            (100)
 /* The table slots one worker thread looks the workers over at a time */
 #define IDLE_LOOK_CHUNK              (256)
+/* The sites one worker thread rules goods out for at a time */
+#define ASKS_CHUNK                   (8)
 
 #define CHK_TRUE_RET(_pred)             \
     do{                                 \
@@ -1579,7 +1581,11 @@ static int en_route(khash_t(en_route) *memo, uint32_t site, const char *rname)
         return G_Harvester_EnRoute(site, rname);
     struct en_route_memo *curr = &kh_value(memo, k);
     if(status != 0) {
-        curr->n = G_Harvester_EnRouteGoods(site, EN_ROUTE_GOODS, curr->names, curr->amounts);
+        bool stale;
+        curr->n = G_Harvester_EnRouteGoods(site, EN_ROUTE_GOODS, curr->names, curr->amounts, &stale);
+        if(stale) {
+            G_Harvester_DropStaleEnRoute(site);
+        }
     }
     if(curr->n > EN_ROUTE_GOODS)
         return G_Harvester_EnRoute(site, rname);
@@ -2127,8 +2133,126 @@ static bool collect_group(vec_request_t *out, const vec_entity_t *sites, khash_t
     return ret;
 }
 
+/* What is on its way to the site's pool, by good; false for more goods than
+ * there is room for. 'out_stale' tells of carriers listed that are no longer
+ * on their way.
+ */
+static bool pool_goods_en_route(uint32_t site, struct en_route_memo *out, bool *out_stale)
+{
+    uint32_t members[64];
+    size_t nmembers = 1;
+    members[0] = site;
+    int cid = G_Cluster_Of(site);
+    if(cid != 0) {
+        nmembers = G_Cluster_Members(cid, ARR_SIZE(members), members);
+    }
+    out->n = 0;
+    *out_stale = false;
+    for(int i = 0; i < nmembers; i++) {
+        struct en_route_memo curr;
+        bool stale;
+        curr.n = G_Harvester_EnRouteGoods(members[i], EN_ROUTE_GOODS, curr.names, curr.amounts, &stale);
+        *out_stale = *out_stale || stale;
+        if(curr.n > EN_ROUTE_GOODS) {
+            *out_stale = true;
+            return false;
+        }
+        for(size_t j = 0; j < curr.n; j++) {
+            size_t k = 0;
+            while(k < out->n && strcmp(out->names[k], curr.names[j])) {
+                k++;
+            }
+            if(k == EN_ROUTE_GOODS) {
+                *out_stale = true;
+                return false;
+            }
+            if(k == out->n) {
+                out->names[out->n] = curr.names[j];
+                out->amounts[out->n++] = 0;
+            }
+            out->amounts[k] += curr.amounts[j];
+        }
+    }
+    return true;
+}
+
+static void pool_drop_stale(uint32_t site)
+{
+    int cid = G_Cluster_Of(site);
+    if(cid == 0) {
+        G_Harvester_DropStaleEnRoute(site);
+        return;
+    }
+    uint32_t members[64];
+    size_t nmembers = G_Cluster_Members(cid, ARR_SIZE(members), members);
+    for(int i = 0; i < nmembers; i++) {
+        G_Harvester_DropStaleEnRoute(members[i]);
+    }
+}
+
+struct asks_arg{
+    const vec_entity_t *sites;
+    /* By site, a bit for each of its goods it may ask for; none going in for one passed over */
+    uint64_t           *may;
+    /* By site, whether carriers no longer on their way to it are listed */
+    bool               *stale;
+};
+
+/* Rules out the goods the sites want none of, on the worker threads: what is
+ * left is asked for or not in the order of the sites. Only reads.
+ */
+static void rule_out_range(int begin, int end, void *arg)
+{
+    const struct asks_arg *asks = arg;
+    for(int i = begin; i <= end; i++) {
+
+        uint32_t site = asks->sites->array[i];
+        if(asks->may[i] == 0)
+            continue;
+        asks->may[i] = 0;
+        struct en_route_memo on_way;
+        const char *names[MAX_RESOURCES];
+        size_t nnames = G_StorageSite_GetStorableResources(site, ARR_SIZE(names), names);
+        if(nnames == 0)
+            continue;
+        if(!pool_goods_en_route(site, &on_way, &asks->stale[i])) {
+            asks->may[i] = UINT64_MAX;
+            continue;
+        }
+        for(int j = 0; j < nnames; j++) {
+
+            const char *members[MAX_RESOURCES];
+            if(G_StorageSite_DrawMembers(site, names[j], ARR_SIZE(members), members) > 1) {
+                asks->may[i] |= (UINT64_C(1) << j);
+                continue;
+            }
+            int have = G_StorageSite_GetCurr(site, names[j]);
+            for(size_t k = 0; k < on_way.n; k++) {
+                if(!strcmp(on_way.names[k], names[j])) {
+                    have += on_way.amounts[k];
+                }
+            }
+            int want = G_StorageSite_Request(site, names[j]);
+            bool may = (want > have) ? worth_asking(site, names[j], want, want - have)
+                     : G_StorageSite_GetDraw(site, names[j]) > 0.0f
+                        && G_StorageSite_GetCapacity(site, names[j]) - have >= MIN_LOAD;
+            asks->may[i] |= ((uint64_t)may << j);
+        }
+    }
+}
+
 static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
 {
+    STALLOC(uint64_t, may, MAX(vec_size(sites), 1));
+    STALLOC(bool, stale, MAX(vec_size(sites), 1));
+    for(int i = 0; i < vec_size(sites); i++) {
+        uint32_t site = vec_AT(sites, i);
+        may[i] = !G_EntityIsZombie(site) && is_representative(site);
+        stale[i] = false;
+    }
+    struct asks_arg asks = (struct asks_arg){ sites, may, stale };
+    Sched_ParallelFor(rule_out_range, &asks, vec_size(sites), ASKS_CHUNK);
+
     for(khint_t k = kh_begin(s_pending); k != kh_end(s_pending); k++) {
         if(kh_exist(s_pending, k)) {
             kh_value(s_pending, k).touched = false;
@@ -2144,7 +2268,10 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
     for(int i = 0; i < vec_size(sites); i++) {
 
         uint32_t site = vec_AT(sites, i);
-        if(G_EntityIsZombie(site) || !is_representative(site))
+        if(stale[i]) {
+            pool_drop_stale(site);
+        }
+        if(may[i] == 0)
             continue;
 
         const char *names[MAX_RESOURCES];
@@ -2154,7 +2281,7 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
         bool done[MAX_RESOURCES] = {0};
         for(int j = 0; j < nnames; j++) {
 
-            if(done[j])
+            if(done[j] || !(may[i] & (UINT64_C(1) << j)))
                 continue;
             /* Goods eaten in one another's stead are asked for as one */
             const char *rname = names[j];
@@ -2238,6 +2365,8 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
         kh_destroy(en_route, memo);
     }
     spare_release();
+    STFREE(stale);
+    STFREE(may);
 
     /* Requests that are met are no longer waiting */
     for(khint_t k = kh_begin(s_pending); k != kh_end(s_pending); k++) {
