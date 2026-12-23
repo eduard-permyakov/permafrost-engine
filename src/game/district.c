@@ -46,6 +46,7 @@
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
 #include "../phys/public/collision.h"
+#include "../sched/public/sched.h"
 #include "../map/public/map.h"
 #include "../map/public/tile.h"
 #include "../lib/public/pqueue.h"
@@ -99,6 +100,8 @@
 /* How far from a corner of the edge the line leaves it to turn, and in how many pieces */
 #define BORDER_ROUND        (2.0f)
 #define BORDER_TURN_SEGS    (4)
+/* The rows of tiles the workers lay out at a time */
+#define BORDER_ROWS_CHUNK   (16)
 /* The district shown alone: its tint, and how far it lies over every district's edge */
 #define FOCUS_FILL_ALPHA    (0.15f)
 #define FOCUS_LIFT          (0.1f)
@@ -1736,6 +1739,37 @@ static void emit_fill_row(vec_overlay_t *tris, const struct border_tile *tiles, 
     }
 }
 
+struct borders_work{
+    const struct border_tile  *tiles;
+    const int                 *owner;
+    const float               *fade;
+    const struct border_style *style;
+    struct tile_rect           rect;
+    int                        trows, tcols;
+    vec_overlay_t             *parts;   /* one per chunk of rows, joined in their order */
+};
+
+static void borders_range(int begin, int end, void *arg)
+{
+    const struct borders_work *w = arg;
+    for(int part = begin; part <= end; part++) {
+        const int first = w->rect.r0 + part * BORDER_ROWS_CHUNK;
+        vec_overlay_t *tris = &w->parts[part];
+
+        for(int tr = first; tr < MIN(first + BORDER_ROWS_CHUNK, w->rect.r1); tr++) {
+            if(w->style->fill >= 0.0f) {
+                emit_fill_row(tris, w->tiles, w->owner, w->tcols, tr, w->rect, w->style);
+            }
+            for(int tc = w->rect.c0; tc < w->rect.c1; tc++) {
+                int cluster = w->owner[tr * w->tcols + tc];
+                if(cluster && (!w->style->only || cluster == w->style->only)) {
+                    emit_border_tile(tris, w->tiles, w->owner, w->fade, w->trows, w->tcols, tr, tc, w->style);
+                }
+            }
+        }
+    }
+}
+
 static void emit_borders(vec_overlay_t *tris, const int *owners, const struct border_style *style)
 {
     if(!border_tiles_read())
@@ -1747,27 +1781,37 @@ static void emit_borders(vec_overlay_t *tris, const int *owners, const struct bo
     int *owner = PF_MALLOC(ntiles * sizeof(int));
     bool *edge = PF_MALLOC(ncorners * sizeof(bool));
     float *fade = PF_CALLOC(ncorners, sizeof(float));
+    const int nparts = (MAX(rect.r1 - rect.r0, 0) + BORDER_ROWS_CHUNK - 1) / BORDER_ROWS_CHUNK;
+    vec_overlay_t *parts = PF_CALLOC(MAX(nparts, 1), sizeof(vec_overlay_t));
 
-    if(owner && edge && fade) {
+    if(owner && edge && fade && parts) {
         border_tiles_owner(owners, tiles, trows, tcols, rect, owner);
         if(style->fill < 0.0f) {
             border_fade(owner, trows, tcols, edge, fade);
         }
-        for(int tr = rect.r0; tr < rect.r1; tr++) {
-            if(style->fill >= 0.0f) {
-                emit_fill_row(tris, tiles, owner, tcols, tr, rect, style);
+        for(int i = 0; i < nparts; i++) {
+            vec_overlay_init(&parts[i]);
+        }
+        struct borders_work work = {tiles, owner, fade, style, rect, trows, tcols, parts};
+        Sched_ParallelFor(borders_range, &work, nparts, 1);
+
+        size_t nverts = vec_size(tris);
+        for(int i = 0; i < nparts; i++) {
+            nverts += vec_size(&parts[i]);
+        }
+        const bool room = vec_overlay_resize(tris, nverts);
+        for(int i = 0; i < nparts; i++) {
+            if(room && vec_size(&parts[i]) > 0) {
+                memcpy(tris->array + tris->size, parts[i].array, vec_size(&parts[i]) * sizeof(struct overlay_vert));
+                tris->size += vec_size(&parts[i]);
             }
-            for(int tc = rect.c0; tc < rect.c1; tc++) {
-                int cluster = owner[tr * tcols + tc];
-                if(cluster && (!style->only || cluster == style->only)) {
-                    emit_border_tile(tris, tiles, owner, fade, trows, tcols, tr, tc, style);
-                }
-            }
+            vec_overlay_destroy(&parts[i]);
         }
     }
     PF_FREE(owner);
     PF_FREE(edge);
     PF_FREE(fade);
+    PF_FREE(parts);
 }
 
 /* The land a hub being placed would take, all in white */
