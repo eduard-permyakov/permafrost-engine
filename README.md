@@ -123,6 +123,14 @@ Now you can invoke `make run` to launch the demo or `make run_editor` to launch 
 Optionally, invoke `make launchers` to create the `./demo` and `./editor` binaries which don't 
 require any arguments.
 
+For the fastest release build, let the compiler learn from a recorded game (GCC only):
+
+1. `make python PGO=GEN && make pf TYPE=RELEASE PGO=GEN`
+2. Play a busy game with it and quit from the menu. It runs very slowly, and writes its counts to `./prof` as it exits.
+3. `make clean && make python PGO=USE && make pf TYPE=RELEASE PGO=USE LTO=1`
+
+Empty `./prof` before recording anew, which is worthwhile after larger changes to the code.
+
 #### For Windows ####
 
 The source code can be built using the mingw-w64 cross-compilation toolchain 
