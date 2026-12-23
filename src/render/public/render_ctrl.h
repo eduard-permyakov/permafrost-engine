@@ -327,6 +327,15 @@ int         R_TileGetTopFace(const struct map *map, struct tile_desc *td, mat4x4
 /* UI */
 int         R_UI_GetFontTexID(void);
 
+/* Before R_GL_UI_Init, whose R_GL_UI_Shutdown ends it */
+bool        R_UI_InitPictures(void);
+
+/* Whether the picture is ready to be drawn without a wait. One asked for the
+ * first time is read on a thread of its own, and is ready some frames later, so
+ * long as R_GL_UI_LoadPictures runs. From any thread.
+ */
+bool        R_UI_PictureReady(const char *texpath);
+
 
 #endif
 

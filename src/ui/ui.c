@@ -219,6 +219,8 @@ static vec_sdlev_t                  s_script_events;
 static struct engine_frame          s_engine_kept;
 static struct script_frame          s_script_frames[2];
 static int                          s_script_shown = -1;
+/* The other one is whole, and is shown once its pictures are read */
+static bool                         s_script_pending;
 static vec_td_t                     s_script_labels;
 static vec_td_t                     s_script_labels_prev;
 /* The script labels by what they are kept to, where and how large */
@@ -464,6 +466,20 @@ static void draw_list_copy_userdata(struct nk_draw_list *dl)
             memcpy(copy, cmd->userdata.ptr, sizeof(struct nk_command_userdata));
         ((struct nk_draw_command*)cmd)->userdata.ptr = copy;
     }
+}
+
+/* Asks for all of the pictures drawn, and tells whether every one is ready */
+static bool draw_list_pictures_ready(const struct nk_draw_list *dl)
+{
+    bool ret = true;
+    const struct nk_draw_command *cmd;
+    nk_draw_list_foreach(cmd, dl, dl->buffer) {
+        const struct nk_command_userdata *ud = cmd->userdata.ptr;
+        if(ud && ud->type == NK_COMMAND_IMAGE_TEXPATH && !R_UI_PictureReady(ud->image.texpath)) {
+            ret = false;
+        }
+    }
+    return ret;
 }
 
 static void *push_draw_list(const struct nk_draw_list *dl)
@@ -894,6 +910,7 @@ static void *ui_convert(struct nk_context *ctx)
     nk_buffer_init(&cmds, &s_nk_alloc, 4096);
 
     nk_convert(ctx, &cmds, &vbuf, &ebuf, &config);
+    draw_list_pictures_ready(&ctx->draw_list);
 
     /* A replay's frame may be held, and is drawn again with nothing of it run */
     if(ctx == &s_ctx && Input_Viewing())
@@ -1218,6 +1235,10 @@ static void *script_frame_push(bool hud_only)
      * not shown again
      */
     bool stale = (g_frame_idx - s_script_asked_frame > 1);
+    if(s_script_pending && draw_list_pictures_ready(&s_script_frames[1 - s_script_shown].list)) {
+        s_script_shown = 1 - s_script_shown;
+        s_script_pending = false;
+    }
     struct script_frame *sf = (s_script_shown >= 0) ? &s_script_frames[s_script_shown] : NULL;
     const struct nk_draw_list *list = !sf ? NULL : !hud_only ? &sf->list : sf->has_hud ? &sf->hud : NULL;
     if(list && !stale && list->element_count > 0) {
@@ -1245,6 +1266,7 @@ static void ui_render(void *user, void *event)
 
     switch(mode) {
     case UI_RENDER_MODE_NORMAL: {
+        R_PushCmd((struct rcmd){ R_GL_UI_LoadPictures, 0 });
         void *lists[] = {engine, script, view};
         for(int i = 0; i < ARR_SIZE(lists); i++) {
             if(!lists[i])
@@ -1324,6 +1346,7 @@ bool UI_Init(const char *basedir, SDL_Window *win)
     vec_run_init(&s_script_anchors);
     s_script_anchor_open = -1;
     s_script_shown = -1;
+    s_script_pending = false;
     for(int i = 0; i < ARR_SIZE(s_script_frames); i++) {
         memset(&s_script_frames[i], 0, sizeof(s_script_frames[i]));
         s_script_frames[i].vmem = PF_MALLOC(MAX_VERTEX_MEMORY);
@@ -1346,6 +1369,8 @@ bool UI_Init(const char *basedir, SDL_Window *win)
     s_view_ctx.screen.get_drawable_size = ui_view_drawable_size;
     s_view_ctx.screen.get_screen_size = ui_view_screen_size;
 
+    if(!R_UI_InitPictures())
+        return false;
     R_PushCmd((struct rcmd) { R_GL_UI_Init, 0 });
 
     ui_init_font_stash(&s_ctx);
@@ -1586,6 +1611,7 @@ void UI_ScriptFrameEnd(void)
 {
     SDL_LockMutex(s_script_lock);
     int back = (s_script_shown < 0) ? 0 : 1 - s_script_shown;
+    s_script_pending = false;
     SDL_UnlockMutex(s_script_lock);
 
     struct script_frame *sf = &s_script_frames[back];
@@ -1620,8 +1646,13 @@ void UI_ScriptFrameEnd(void)
         script_frame_convert_hud(sf);
     nk_clear(&s_script_ctx);
 
+    bool ready = draw_list_pictures_ready(&sf->list);
     SDL_LockMutex(s_script_lock);
-    s_script_shown = back;
+    if(ready || s_script_shown < 0) {
+        s_script_shown = back;
+    }else{
+        s_script_pending = true;
+    }
     SDL_UnlockMutex(s_script_lock);
 }
 

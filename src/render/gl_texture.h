@@ -79,6 +79,9 @@ void R_GL_Texture_BindArrayNormal(const struct texture_arr *arr, GLuint shader_p
 bool R_GL_Texture_Load(const char *basedir, const char *name, GLuint *out);
 void R_GL_Texture_Free(const char *basedir, const char *name);
 void R_GL_Texture_GetOrLoad(const char *basedir, const char *name, GLuint *out);
+/* Makes the texture of the name out of RGBA pixels, every mip level after the one before it */
+bool R_GL_Texture_LoadLevels(const char *basedir, const char *name, int width, int height,
+                             const GLubyte *levels);
 void R_GL_Texture_GetOrLoadBaked(const char *basedir, const char *name, GLuint *out);
 bool R_GL_Texture_GetForName(const char *basedir, const char *name, GLuint *out);
 bool R_GL_Texture_GetForNameUnqualified(const char *name, GLuint *out);

@@ -1086,6 +1086,42 @@ void R_GL_Texture_GetSize(GLuint texid, int *out_w, int *out_h, int *out_d)
     GL_ASSERT_OK();
 }
 
+bool R_GL_Texture_LoadLevels(const char *basedir, const char *name, int width, int height,
+                             const GLubyte *levels)
+{
+    ASSERT_IN_RENDER_THREAD();
+
+    char qualname[512];
+    pf_snprintf(qualname, sizeof(qualname), "%s/%s", basedir, name);
+
+    GLuint id;
+    glActiveTexture(GL_TEXTURE0);
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
+
+    int nlevels = 0;
+    for(int w = width, h = height;; w = MAX(w / 2, 1), h = MAX(h / 2, 1)) {
+        glTexImage2D(GL_TEXTURE_2D, nlevels++, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, levels);
+        levels += (size_t)w * h * 4;
+        if(w == 1 && h == 1)
+            break;
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, nlevels - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, LOD_BIAS);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    GL_ASSERT_OK();
+
+    if(!R_GL_Texture_AddExisting(qualname, id)) {
+        glDeleteTextures(1, &id);
+        return false;
+    }
+    return true;
+}
+
 void R_GL_Texture_GetOrLoad(const char *basedir, const char *name, GLuint *out)
 {
     ASSERT_IN_RENDER_THREAD();

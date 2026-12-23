@@ -49,11 +49,15 @@
 #include "../main.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../lib/public/stb_image.h"
+#include "../lib/public/khash.h"
+#include "../lib/public/pf_string.h"
 #include "../perf/public/mem.h"
 
 #include <assert.h>
 
 #include <GL/glew.h>
+#include <SDL.h>
+#include <string.h>
 
 #undef PF_MALLOC
 #undef PF_CALLOC
@@ -61,6 +65,31 @@
 #define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_RENDER, MEM_SUB_RENDER_GL_UI)
 #define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_RENDER, MEM_SUB_RENDER_GL_UI)
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_RENDER, MEM_SUB_RENDER_GL_UI)
+
+#define PICTURE_UPLOAD_MS (2.0)
+#define MIN(a, b)         ((a) < (b) ? (a) : (b))
+#define MAX(a, b)         ((a) > (b) ? (a) : (b))
+
+struct picture{
+    enum{
+        PICTURE_ASKED,
+        PICTURE_READ,
+        /* It has its texture, or could not be read and is left to R_GL_Texture_GetOrLoad */
+        PICTURE_DONE
+    }               status;
+    char           *path;
+    int             width, height;
+    /* RGBA, each mip level after the one before it */
+    unsigned char  *levels;
+    /* The next of those asked for, then of those read */
+    struct picture *next;
+};
+
+struct picture_list{
+    struct picture *first, *last;
+};
+
+KHASH_MAP_INIT_STR(picture, struct picture*)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -73,9 +102,197 @@ static struct render_ui_ctx{
     GLuint VAO;
 }s_ctx;
 
+/* The pictures of the interface are read ahead of their first showing. The lock
+ * guards all of it, but the pixels of a picture read, which are the render thread's
+ */
+static struct{
+    SDL_mutex           *lock;
+    SDL_cond            *asked_cond;
+    SDL_cond            *read_cond;
+    SDL_Thread          *thread;
+    khash_t(picture)    *by_path;
+    struct picture_list  asked;
+    struct picture_list  read;
+    bool                 quit;
+}s_pics;
+
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
+
+static void picture_push(struct picture_list *list, struct picture *pic)
+{
+    pic->next = NULL;
+    if(list->last) {
+        list->last->next = pic;
+    }else{
+        list->first = pic;
+    }
+    list->last = pic;
+}
+
+static struct picture *picture_pop(struct picture_list *list)
+{
+    struct picture *ret = list->first;
+    if(ret) {
+        list->first = ret->next;
+        if(!list->first)
+            list->last = NULL;
+    }
+    return ret;
+}
+
+static void picture_unlink(struct picture_list *list, struct picture *pic)
+{
+    struct picture *prev = NULL;
+    for(struct picture *curr = list->first; curr; prev = curr, curr = curr->next) {
+        if(curr != pic)
+            continue;
+        *(prev ? &prev->next : &list->first) = pic->next;
+        if(list->last == pic)
+            list->last = prev;
+        return;
+    }
+}
+
+/* Each texel is the mean of those under it, by how much of each it covers */
+static void picture_halve(const unsigned char *src, int w, int h, unsigned char *dst, int dw, int dh)
+{
+    for(int r = 0; r < dh; r++) {
+    for(int c = 0; c < dw; c++) {
+
+        const int top = r * h, left = c * w;
+        uint64_t sums[4] = {0};
+        for(int sr = top / dh; sr * dh < top + h; sr++) {
+        for(int sc = left / dw; sc * dw < left + w; sc++) {
+            const int down = MIN((sr + 1) * dh, top + h) - MAX(sr * dh, top);
+            const int across = MIN((sc + 1) * dw, left + w) - MAX(sc * dw, left);
+            const unsigned char *texel = &src[((size_t)sr * w + sc) * 4];
+            for(int i = 0; i < 4; i++) {
+                sums[i] += (uint64_t)texel[i] * down * across;
+            }
+        }}
+        const uint64_t area = (uint64_t)w * h;
+        for(int i = 0; i < 4; i++) {
+            *dst++ = (sums[i] + area / 2) / area;
+        }
+    }}
+}
+
+static unsigned char *picture_read(const char *texpath, int *out_w, int *out_h)
+{
+    char path[512];
+    pf_snprintf(path, sizeof(path), "%s/%s", g_basepath, texpath);
+    int width, height, nchannels;
+    unsigned char *data = stbi_load(path, &width, &height, &nchannels, 4);
+    if(!data)
+        return NULL;
+
+    size_t size = 0;
+    for(int w = width, h = height;; w = MAX(w / 2, 1), h = MAX(h / 2, 1)) {
+        size += (size_t)w * h * 4;
+        if(w == 1 && h == 1)
+            break;
+    }
+    unsigned char *ret = PF_MALLOC(size);
+    if(ret) {
+        memcpy(ret, data, (size_t)width * height * 4);
+        unsigned char *level = ret;
+        for(int w = width, h = height; w > 1 || h > 1;) {
+            const int dw = MAX(w / 2, 1), dh = MAX(h / 2, 1);
+            unsigned char *next = level + (size_t)w * h * 4;
+            picture_halve(level, w, h, next, dw, dh);
+            level = next;
+            w = dw;
+            h = dh;
+        }
+        *out_w = width;
+        *out_h = height;
+    }
+    stbi_image_free(data);
+    return ret;
+}
+
+static int picture_threadfn(void *unused)
+{
+    stbi_set_flip_vertically_on_load_thread(false);
+    SDL_LockMutex(s_pics.lock);
+    while(true) {
+        while(!s_pics.quit && !s_pics.asked.first)
+            SDL_CondWait(s_pics.asked_cond, s_pics.lock);
+        if(s_pics.quit)
+            break;
+        struct picture *pic = picture_pop(&s_pics.asked);
+        SDL_UnlockMutex(s_pics.lock);
+
+        pic->levels = picture_read(pic->path, &pic->width, &pic->height);
+
+        SDL_LockMutex(s_pics.lock);
+        pic->status = pic->levels ? PICTURE_READ : PICTURE_DONE;
+        if(pic->levels) {
+            picture_push(&s_pics.read, pic);
+        }
+        SDL_CondBroadcast(s_pics.read_cond);
+    }
+    SDL_UnlockMutex(s_pics.lock);
+    return 0;
+}
+
+static void picture_free(struct picture *pic)
+{
+    PF_FREE(pic->levels);
+    PF_FREE(pic->path);
+    PF_FREE(pic);
+}
+
+static void pictures_shutdown(void)
+{
+    SDL_LockMutex(s_pics.lock);
+    s_pics.quit = true;
+    SDL_CondBroadcast(s_pics.asked_cond);
+    SDL_UnlockMutex(s_pics.lock);
+    if(s_pics.thread) {
+        SDL_WaitThread(s_pics.thread, NULL);
+    }
+
+    const char *key;
+    struct picture *curr;
+    (void)key;
+    kh_foreach(s_pics.by_path, key, curr, { picture_free(curr); });
+    kh_destroy(picture, s_pics.by_path);
+    SDL_DestroyCond(s_pics.read_cond);
+    SDL_DestroyCond(s_pics.asked_cond);
+    SDL_DestroyMutex(s_pics.lock);
+    memset(&s_pics, 0, sizeof(s_pics));
+}
+
+/* The picture is on neither list. The lock is let go for the time it takes */
+static void picture_upload(struct picture *pic)
+{
+    SDL_UnlockMutex(s_pics.lock);
+    R_GL_Texture_LoadLevels(g_basepath, pic->path, pic->width, pic->height, pic->levels);
+    PF_FREE(pic->levels);
+    pic->levels = NULL;
+    SDL_LockMutex(s_pics.lock);
+    pic->status = PICTURE_DONE;
+}
+
+/* Sees to it that a picture being read has its texture, and waits for it if need be */
+static void picture_finish(const char *texpath)
+{
+    SDL_LockMutex(s_pics.lock);
+    khiter_t k = kh_get(picture, s_pics.by_path, texpath);
+    if(k != kh_end(s_pics.by_path)) {
+        struct picture *pic = kh_value(s_pics.by_path, k);
+        while(pic->status == PICTURE_ASKED)
+            SDL_CondWait(s_pics.read_cond, s_pics.lock);
+        if(pic->status == PICTURE_READ) {
+            picture_unlink(&s_pics.read, pic);
+            picture_upload(pic);
+        }
+    }
+    SDL_UnlockMutex(s_pics.lock);
+}
 
 static void exec_draw_commands(const struct nk_draw_list *dl, GLuint shader_prog)
 {
@@ -121,6 +338,10 @@ static void exec_draw_commands(const struct nk_draw_list *dl, GLuint shader_prog
             }
             case NK_COMMAND_IMAGE_TEXPATH: {
 
+                GLuint id;
+                if(!R_GL_Texture_GetForName(g_basepath, ud->image.texpath, &id)) {
+                    picture_finish(ud->image.texpath);
+                }
                 stbi_set_flip_vertically_on_load(false);
                 R_GL_Texture_GetOrLoad(g_basepath, ud->image.texpath, (GLuint*)&cmd->texture.id);
                 stbi_set_flip_vertically_on_load(true);
@@ -161,6 +382,69 @@ int R_UI_GetFontTexID(void)
     return s_ctx.font_tex;
 }
 
+bool R_UI_InitPictures(void)
+{
+    s_pics.lock = SDL_CreateMutex();
+    s_pics.asked_cond = SDL_CreateCond();
+    s_pics.read_cond = SDL_CreateCond();
+    s_pics.by_path = kh_init(picture);
+    return s_pics.lock && s_pics.asked_cond && s_pics.read_cond && s_pics.by_path;
+}
+
+bool R_UI_PictureReady(const char *texpath)
+{
+    bool ret = false;
+    SDL_LockMutex(s_pics.lock);
+    khiter_t k = kh_get(picture, s_pics.by_path, texpath);
+    if(k != kh_end(s_pics.by_path)) {
+        ret = (kh_value(s_pics.by_path, k)->status == PICTURE_DONE);
+        goto out;
+    }
+
+    /* One that cannot be read ahead is read as it is drawn */
+    ret = true;
+    if(!s_pics.thread) {
+        s_pics.thread = SDL_CreateThread(picture_threadfn, "pictures", NULL);
+        if(!s_pics.thread)
+            goto out;
+    }
+    struct picture *pic = PF_CALLOC(1, sizeof(struct picture));
+    if(!pic)
+        goto out;
+    pic->path = pf_strdup(texpath);
+    int status = -1;
+    if(pic->path) {
+        k = kh_put(picture, s_pics.by_path, pic->path, &status);
+    }
+    if(status == -1) {
+        picture_free(pic);
+        goto out;
+    }
+    kh_value(s_pics.by_path, k) = pic;
+    picture_push(&s_pics.asked, pic);
+    SDL_CondSignal(s_pics.asked_cond);
+    ret = false;
+out:
+    SDL_UnlockMutex(s_pics.lock);
+    return ret;
+}
+
+void R_GL_UI_LoadPictures(void)
+{
+    ASSERT_IN_RENDER_THREAD();
+    const uint64_t begin = SDL_GetPerformanceCounter();
+    const uint64_t budget = SDL_GetPerformanceFrequency() * (PICTURE_UPLOAD_MS / 1000.0);
+
+    SDL_LockMutex(s_pics.lock);
+    struct picture *pic;
+    while((pic = picture_pop(&s_pics.read))) {
+        picture_upload(pic);
+        if(SDL_GetPerformanceCounter() - begin >= budget)
+            break;
+    }
+    SDL_UnlockMutex(s_pics.lock);
+}
+
 void R_GL_UI_Init(void)
 {
     ASSERT_IN_RENDER_THREAD();
@@ -199,6 +483,7 @@ void R_GL_UI_Init(void)
 void R_GL_UI_Shutdown(void)
 {
     ASSERT_IN_RENDER_THREAD();
+    pictures_shutdown();
 
     if(s_ctx.font_tex) {
         glDeleteTextures(1, &s_ctx.font_tex);
