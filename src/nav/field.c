@@ -657,7 +657,8 @@ static void region_cost_grid(
  * queued once, in a ring of buckets by total. The frontier may name a tile twice.
  * Returns false if the flood was cut short by engine shutdown, leaving
  * the integration field incomplete. The caller must not derive a flow
- * field from it in that case.
+ * field from it in that case. It does not yield: callers do so before they take
+ * scratch for it, or as many as are queued would each hold theirs at once.
  */
 static bool field_build_integration_region(
     pq_td_t                  *frontier,
@@ -675,8 +676,6 @@ static bool field_build_integration_region(
 
     if(Engine_ShuttingDown())
         return false;
-    /* Higher-priority tasks are not kept waiting for a worker by many floods in a row */
-    Sched_TryYield();
 
     struct map_resolution res;
     N_GetResolution(priv, &res);
@@ -2042,6 +2041,9 @@ static void field_update_enemies(
     struct nav_unit_query_ctx *ctx,
     struct flow_field         *inout_flow)
 {
+    /* Higher-priority tasks are not kept waiting for a worker by many fields in a row */
+    Sched_TryYield();
+
     struct map_resolution res;
     N_GetResolution(priv, &res);
 
@@ -2119,6 +2121,9 @@ static void field_update_entity(
     struct nav_unit_query_ctx *ctx,
     struct flow_field         *inout_flow)
 {
+    /* Higher-priority tasks are not kept waiting for a worker by many fields in a row */
+    Sched_TryYield();
+
     struct map_resolution res;
     N_GetResolution(priv, &res);
 
@@ -2333,6 +2338,9 @@ static void field_update_zone(
     struct zone_desc          target,
     struct flow_field         *inout_flow)
 {
+    /* Higher-priority tasks are not kept waiting for a worker by many fields in a row */
+    Sched_TryYield();
+
     struct map_resolution res;
     N_GetResolution(priv, &res);
 

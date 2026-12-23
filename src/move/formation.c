@@ -3737,10 +3737,6 @@ static struct result cell_field_task(void *arg)
     int arrival_res = input->field_res + 1;
     size_t size = workspace_size(arrival_res);
 
-    /* The scratch must be private to this task: the field generation
-     * yields, so a shared buffer could be picked up by another field
-     * task interleaved on the same thread.
-     */
     void *workspace = scratch_take();
     if(!workspace) {
         memset(result, 0, (size_t)arrival_res * arrival_res / 2);
