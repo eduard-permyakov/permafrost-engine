@@ -37,7 +37,6 @@
 #define MEM_FILE_SUB MEM_SUB_GAME_DISTRICT
 
 #include "district.h"
-#include "district_ground.h"
 #include "../main.h"
 #include "public/game.h"
 #include "game_private.h"
@@ -68,7 +67,16 @@
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_GAME, MEM_SUB_GAME_DISTRICT)
 
 /* A district cell is 4x4 map tiles */
-#define CELL_SIZE           (DISTRICT_CELL_SIZE)
+#define CELL_SIZE           (32.0f)
+/* As fine as the navigation's own tiles */
+#define POINTS              (8)
+#define POINT_SIZE          (CELL_SIZE / POINTS)
+#define CELL_POINTS         (POINTS * POINTS)
+/* Walkable ground of fewer points than this with no way out, such as between
+ * a few rocks, is as good as shut
+ */
+#define MIN_OPEN_POINTS     (CELL_POINTS)
+#define DIAGONAL            (1.41421356f)
 #define UNREACHED           (1e30f)
 /* Floods wait this long after a change, so that a burst of them is one */
 #define DEBOUNCE_TICKS      (20)
@@ -112,6 +120,44 @@ enum{
     LAYER_GROUND = 0,
     LAYER_WATER,
     NUM_LAYERS
+};
+
+struct region_link{
+    int   to;
+    /* In cells, from middle to middle */
+    float len;
+};
+
+/* A layer of the map as the districts spread over it. A cell of it falls into
+ * regions, each a piece of ground one can walk about in without leaving the
+ * cell, so that the two sides of a cliff that runs through it are two. Level
+ * ground that is shut, as under a rock, is of the region it lies against, or
+ * one of its own which a district takes up but does not get across.
+ */
+struct district_ground{
+    vec3_t              map_pos;
+    int                 rows, cols;     /* in cells */
+    int                 nregions;
+    int                *region;         /* per point, a few to a cell's side: or -1 */
+    int                *main;           /* per cell: the one of the most ground, or -1 */
+    int                *cell;           /* per region */
+    bool               *open;           /* per region: whether one can walk on it and across */
+    int                *first_link;     /* per region, and one past the last */
+    struct region_link *links;
+};
+
+enum{
+    POINT_NONE = 0,
+    POINT_OPEN,
+    POINT_SHUT,
+};
+
+struct ground_build{
+    const struct map      *map;
+    enum nav_layer         layer;
+    struct map_resolution  res;
+    struct district_ground *out;
+    uint8_t               *kind;    /* per point */
 };
 
 struct field{
@@ -164,6 +210,12 @@ PQUEUE_IMPL(static, cell, struct cell_node)
 
 VEC_TYPE(overlay, struct overlay_vert)
 VEC_IMPL(static inline, overlay, struct overlay_vert)
+
+VEC_TYPE(link, struct region_link)
+VEC_IMPL(static inline, link, struct region_link)
+
+VEC_TYPE(num, int)
+VEC_IMPL(static inline, num, int)
 
 static void on_cluster_changed(void *user, void *event);
 static void on_20hz_tick(void *user, void *event);
@@ -227,6 +279,9 @@ static size_t            s_mesh_inputs_size;
  * distinct first */
 static const float       s_palette[] = {0.0f, 130.0f, 230.0f, 60.0f, 305.0f,
                                         180.0f, 30.0f, 270.0f, 90.0f, 340.0f};
+/* The eight ways to the points and cells about one, the straight ones first */
+static const int s_dr[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
+static const int s_dc[8] = {0, 0, -1, 1, -1, 1, -1, 1};
 /* The districts with cells in a field, by id, each with its palette slot */
 static struct district   s_districts[MAX_SEED_CLUSTERS];
 static size_t            s_ndistricts;
@@ -252,6 +307,404 @@ static bool cell_for_pos(vec2_t pos, int *out_r, int *out_c)
     *out_r = r;
     *out_c = c;
     return true;
+}
+
+/* Whether the tile is a cliff's face: no ground of the layer's, but for what
+ * can be walked at the foot or the top of it
+ */
+static bool ground_steep(const struct tile *tile)
+{
+    return (tile->type != TILETYPE_FLAT && tile->ramp_height > 1);
+}
+
+static void ground_free(struct district_ground *ground)
+{
+    PF_FREE(ground->region);
+    PF_FREE(ground->main);
+    PF_FREE(ground->cell);
+    PF_FREE(ground->open);
+    PF_FREE(ground->first_link);
+    PF_FREE(ground->links);
+    memset(ground, 0, sizeof(*ground));
+}
+
+static vec2_t point_center(const struct district_ground *g, int pr, int pc)
+{
+    return (vec2_t){
+        g->map_pos.x - (pc + 0.5f) * POINT_SIZE,
+        g->map_pos.z + (pr + 0.5f) * POINT_SIZE
+    };
+}
+
+static int point_idx(const struct district_ground *g, int pr, int pc)
+{
+    return pr * g->cols * POINTS + pc;
+}
+
+static uint8_t point_kind(const struct ground_build *b, vec2_t pos)
+{
+    if(M_NavPositionPathable(b->map, b->layer, pos))
+        return POINT_OPEN;
+    struct tile_desc desc;
+    struct tile *tile;
+    if(b->layer != NAV_LAYER_GROUND_1X1
+    || !M_Tile_DescForPoint2D(b->res, b->out->map_pos, pos, &desc)
+    || !M_TileForDesc(b->map, desc, &tile)
+    || tile->base_height < 0
+    || ground_steep(tile))
+        return POINT_NONE;
+    return POINT_SHUT;
+}
+
+/* Whether the ground is at one height where two points side by side meet */
+static bool points_level(const struct ground_build *b, int ar, int ac, int br, int bc)
+{
+    vec2_t p = point_center(b->out, ar, ac), q = point_center(b->out, br, bc);
+    vec2_t mid = (vec2_t){(p.x + q.x) * 0.5f, (p.z + q.z) * 0.5f};
+    vec2_t dir = (vec2_t){(q.x - p.x) / POINT_SIZE, (q.z - p.z) / POINT_SIZE};
+    float hp = M_HeightAtPoint(b->map, (vec2_t){mid.x - dir.x * 0.5f, mid.z - dir.z * 0.5f});
+    float hq = M_HeightAtPoint(b->map, (vec2_t){mid.x + dir.x * 0.5f, mid.z + dir.z * 0.5f});
+    return (fabsf(hp - hq) < Y_COORDS_PER_TILE * 0.5f);
+}
+
+/* Spreads the regions of the queued points over the cell's points of a kind
+ * that have none yet. Returns how many it took.
+ */
+static int cell_spread(const struct ground_build *b, int r, int c, uint8_t kind, int queue[], int tail)
+{
+    struct district_ground *g = b->out;
+    const int pcols = g->cols * POINTS;
+    int head = 0;
+    const int start = tail;
+
+    while(head < tail) {
+        int pr = queue[head] / pcols, pc = queue[head] % pcols;
+        head++;
+        for(int k = 0; k < 4; k++) {
+            int nr = pr + s_dr[k], nc = pc + s_dc[k];
+            if(nr < r * POINTS || nr >= (r + 1) * POINTS || nc < c * POINTS || nc >= (c + 1) * POINTS)
+                continue;
+            int n = point_idx(g, nr, nc);
+            if(g->region[n] >= 0 || b->kind[n] != kind)
+                continue;
+            if(kind == POINT_SHUT && !points_level(b, pr, pc, nr, nc))
+                continue;
+            g->region[n] = g->region[point_idx(g, pr, pc)];
+            queue[tail++] = n;
+        }
+    }
+    return tail - start;
+}
+
+/* Parts a cell into its regions: what can be walked first, then the shut
+ * ground about each, then what shut ground is left
+ */
+static bool cell_regions(const struct ground_build *b, int r, int c, vec_num_t *sizes)
+{
+    struct district_ground *g = b->out;
+    int queue[CELL_POINTS];
+    const int first = vec_size(sizes);
+
+    for(int kind = POINT_OPEN; kind <= POINT_SHUT; kind++) {
+        for(int i = 0; i < CELL_POINTS; i++) {
+            int p = point_idx(g, r * POINTS + i / POINTS, c * POINTS + i % POINTS);
+            if(b->kind[p] != kind || g->region[p] >= 0)
+                continue;
+            g->region[p] = vec_size(sizes);
+            queue[0] = p;
+            int size = 1 + cell_spread(b, r, c, kind, queue, 1);
+            /* Shut regions count for nothing beside open ones */
+            if(!vec_num_push(sizes, (kind == POINT_OPEN) ? size : -1))
+                return false;
+        }
+        if(kind == POINT_SHUT)
+            break;
+        int nqueued = 0;
+        for(int i = 0; i < CELL_POINTS; i++) {
+            int p = point_idx(g, r * POINTS + i / POINTS, c * POINTS + i % POINTS);
+            if(g->region[p] >= 0) {
+                queue[nqueued++] = p;
+            }
+        }
+        cell_spread(b, r, c, POINT_SHUT, queue, nqueued);
+    }
+
+    int best = -1;
+    for(int i = first; i < vec_size(sizes); i++) {
+        if(best < 0 || vec_AT(sizes, i) > vec_AT(sizes, best)) {
+            best = i;
+        }
+    }
+    g->main[r * g->cols + c] = best;
+    return true;
+}
+
+static bool link_add(vec_link_t *links, int first, int to, float len)
+{
+    for(int i = first; i < vec_size(links); i++) {
+        if(vec_AT(links, i).to == to)
+            return true;
+    }
+    return vec_link_push(links, (struct region_link){to, len});
+}
+
+static bool linked(const struct ground_build *b, int from, int to)
+{
+    const struct district_ground *g = b->out;
+    for(int i = g->first_link[from]; i < g->first_link[from + 1]; i++) {
+        if(g->links[i].to == to)
+            return true;
+    }
+    return false;
+}
+
+/* The links of a region to those beside it in its cell and the four about it:
+ * to open ones where one can walk over, and with 'shut' to shut ones it is
+ * level with
+ */
+static bool region_sides(const struct ground_build *b, int region, bool shut, vec_link_t *links)
+{
+    const struct district_ground *g = b->out;
+    const int prows = g->rows * POINTS, pcols = g->cols * POINTS;
+    const int r = g->cell[region] / g->cols, c = g->cell[region] % g->cols;
+    const int first = vec_size(links);
+
+    for(int k = 0; k < 4; k++) {
+        for(int i = 0; i < CELL_POINTS; i++) {
+            int pr = r * POINTS + i / POINTS, pc = c * POINTS + i % POINTS;
+            int nr = pr + s_dr[k], nc = pc + s_dc[k];
+            int p = point_idx(g, pr, pc);
+            if(g->region[p] != region || nr < 0 || nr >= prows || nc < 0 || nc >= pcols)
+                continue;
+            int n = point_idx(g, nr, nc);
+            int to = g->region[n];
+            if(to < 0 || to == region)
+                continue;
+            bool walks = (b->kind[p] == POINT_OPEN && b->kind[n] == POINT_OPEN);
+            if(!walks && !(shut && !g->open[to] && points_level(b, pr, pc, nr, nc)))
+                continue;
+            if(!link_add(links, first, to, (g->cell[to] == g->cell[region]) ? 0.5f : 1.0f))
+                return false;
+        }
+    }
+    return true;
+}
+
+/* A region of the cell that can be walked to from 'from' and on to 'to' */
+static bool passes_through(const struct ground_build *b, int cell, int from, int to)
+{
+    const struct district_ground *g = b->out;
+    for(int i = g->first_link[from]; i < g->first_link[from + 1]; i++) {
+        int mid = g->links[i].to;
+        if(g->cell[mid] == cell && g->open[mid] && linked(b, mid, to))
+            return true;
+    }
+    return false;
+}
+
+/* Links to the regions of the cells at the corners, where one can walk there
+ * through both cells between
+ */
+static bool region_corners(const struct ground_build *b, int region, vec_link_t *links)
+{
+    const struct district_ground *g = b->out;
+    const int r = g->cell[region] / g->cols, c = g->cell[region] % g->cols;
+    const int first = vec_size(links);
+
+    for(int k = 4; k < 8; k++) {
+        int nr = r + s_dr[k], nc = c + s_dc[k];
+        if(nr < 0 || nr >= g->rows || nc < 0 || nc >= g->cols)
+            continue;
+        const int side = r * g->cols + nc;
+        for(int i = g->first_link[region]; i < g->first_link[region + 1]; i++) {
+            int mid = g->links[i].to;
+            if(g->cell[mid] != side || !g->open[mid])
+                continue;
+            for(int j = g->first_link[mid]; j < g->first_link[mid + 1]; j++) {
+                int to = g->links[j].to;
+                if(g->cell[to] != nr * g->cols + nc || !g->open[to])
+                    continue;
+                if(!passes_through(b, nr * g->cols + c, region, to))
+                    continue;
+                if(!link_add(links, first, to, DIAGONAL))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* Makes each region's links over into 'out->links', with 'corners' those to
+ * the corners after the ones that are there
+ */
+static bool links_build(struct ground_build *b, bool shut, bool corners)
+{
+    struct district_ground *g = b->out;
+    int *first = PF_MALLOC((g->nregions + 1) * sizeof(int));
+    vec_link_t links;
+    vec_link_init(&links);
+    bool ok = (first != NULL);
+
+    for(int i = 0; ok && i < g->nregions; i++) {
+        first[i] = vec_size(&links);
+        if(!corners) {
+            ok = region_sides(b, i, shut, &links);
+            continue;
+        }
+        for(int j = g->first_link[i]; ok && j < g->first_link[i + 1]; j++) {
+            ok = vec_link_push(&links, g->links[j]);
+        }
+        ok = ok && (!g->open[i] || region_corners(b, i, &links));
+    }
+    struct region_link *copy = ok ? PF_MALLOC((vec_size(&links) + 1) * sizeof(struct region_link)) : NULL;
+    if(!copy) {
+        PF_FREE(first);
+        vec_link_destroy(&links);
+        return false;
+    }
+    first[g->nregions] = vec_size(&links);
+    if(vec_size(&links) > 0) {
+        memcpy(copy, links.array, vec_size(&links) * sizeof(struct region_link));
+    }
+    vec_link_destroy(&links);
+    PF_FREE(g->first_link);
+    PF_FREE(g->links);
+    g->first_link = first;
+    g->links = copy;
+    return true;
+}
+
+/* Shuts the regions that make up a piece of open ground too small to count */
+static bool shut_pockets(struct ground_build *b, const vec_num_t *sizes)
+{
+    struct district_ground *g = b->out;
+    bool *seen = PF_CALLOC(g->nregions + 1, sizeof(bool));
+    int *queue = PF_MALLOC((g->nregions + 1) * sizeof(int));
+    bool ok = (seen && queue);
+
+    for(int i = 0; ok && i < g->nregions; i++) {
+        if(seen[i] || !g->open[i])
+            continue;
+        int head = 0, tail = 0, size = 0;
+        queue[tail++] = i;
+        seen[i] = true;
+        while(head < tail) {
+            int curr = queue[head++];
+            size += vec_AT(sizes, curr);
+            for(int j = g->first_link[curr]; j < g->first_link[curr + 1]; j++) {
+                int to = g->links[j].to;
+                if(!seen[to]) {
+                    seen[to] = true;
+                    queue[tail++] = to;
+                }
+            }
+        }
+        for(int j = 0; size < MIN_OPEN_POINTS && j < tail; j++) {
+            g->open[queue[j]] = false;
+        }
+    }
+    PF_FREE(seen);
+    PF_FREE(queue);
+    return ok;
+}
+
+static bool ground_make(struct district_ground *out, const struct map *map, enum nav_layer layer)
+{
+    struct ground_build b = (struct ground_build){.map = map, .layer = layer, .out = out};
+    M_GetResolution(map, &b.res);
+
+    memset(out, 0, sizeof(*out));
+    out->map_pos = M_GetPos(map);
+    out->cols = (int)ceilf(b.res.chunk_w * b.res.field_w / CELL_SIZE);
+    out->rows = (int)ceilf(b.res.chunk_h * b.res.field_h / CELL_SIZE);
+    const size_t ncells = (size_t)out->rows * out->cols;
+    const size_t npoints = ncells * CELL_POINTS;
+
+    vec_num_t sizes;
+    vec_num_init(&sizes);
+    b.kind = PF_MALLOC(npoints);
+    out->region = PF_MALLOC(npoints * sizeof(int));
+    out->main = PF_MALLOC(ncells * sizeof(int));
+    bool ok = (b.kind && out->region && out->main);
+
+    for(int i = 0; ok && i < npoints; i++) {
+        const int pcols = out->cols * POINTS;
+        b.kind[i] = point_kind(&b, point_center(out, i / pcols, i % pcols));
+        out->region[i] = -1;
+    }
+    for(int i = 0; ok && i < ncells; i++) {
+        ok = cell_regions(&b, i / out->cols, i % out->cols, &sizes);
+    }
+    if(ok) {
+        out->nregions = vec_size(&sizes);
+        out->cell = PF_MALLOC((out->nregions + 1) * sizeof(int));
+        out->open = PF_MALLOC((out->nregions + 1) * sizeof(bool));
+        ok = (out->cell && out->open);
+    }
+    for(int i = 0; ok && i < npoints; i++) {
+        const int pcols = out->cols * POINTS;
+        int region = out->region[i];
+        if(region >= 0) {
+            out->cell[region] = (i / pcols / POINTS) * out->cols + (i % pcols) / POINTS;
+            out->open[region] = (vec_AT(&sizes, region) > 0);
+        }
+    }
+    ok = ok && links_build(&b, false, false)
+            && shut_pockets(&b, &sizes)
+            && links_build(&b, true, false)
+            && links_build(&b, true, true);
+
+    PF_FREE(b.kind);
+    vec_num_destroy(&sizes);
+    if(!ok) {
+        ground_free(out);
+    }
+    return ok;
+}
+
+/* Copies what ground_at needs, and no more */
+static bool ground_copy_places(struct district_ground *dst, const struct district_ground *src)
+{
+    ground_free(dst);
+    if(!src->region)
+        return false;
+    const size_t ncells = (size_t)src->rows * src->cols;
+    dst->region = PF_MALLOC(ncells * CELL_POINTS * sizeof(int));
+    dst->main = PF_MALLOC(ncells * sizeof(int));
+    if(!dst->region || !dst->main) {
+        ground_free(dst);
+        return false;
+    }
+    memcpy(dst->region, src->region, ncells * CELL_POINTS * sizeof(int));
+    memcpy(dst->main, src->main, ncells * sizeof(int));
+    dst->map_pos = src->map_pos;
+    dst->rows = src->rows;
+    dst->cols = src->cols;
+    dst->nregions = src->nregions;
+    return true;
+}
+
+/* The region right at the position, or -1 where there is none: out on the
+ * water, for the layer of the ground
+ */
+static int ground_exact(const struct district_ground *ground, vec2_t pos)
+{
+    int pc = (int)floorf((ground->map_pos.x - pos.x) / POINT_SIZE);
+    int pr = (int)floorf((pos.z - ground->map_pos.z) / POINT_SIZE);
+    if(pr < 0 || pr >= ground->rows * POINTS || pc < 0 || pc >= ground->cols * POINTS)
+        return -1;
+    return ground->region[point_idx(ground, pr, pc)];
+}
+
+/* The same, with the cell's main one where there is none */
+static int ground_at(const struct district_ground *ground, vec2_t pos)
+{
+    int ret = ground_exact(ground, pos);
+    int c = (int)floorf((ground->map_pos.x - pos.x) / CELL_SIZE);
+    int r = (int)floorf((pos.z - ground->map_pos.z) / CELL_SIZE);
+    if(ret >= 0 || r < 0 || r >= ground->rows || c < 0 || c >= ground->cols)
+        return ret;
+    return ground->main[r * ground->cols + c];
 }
 
 static int layer_for_entity(uint32_t uid)
@@ -300,15 +753,15 @@ static bool update_ground(void)
     PF_FREE(s_border_tiles);
     s_border_tiles = NULL;
     for(int layer = 0; layer < NUM_LAYERS; layer++) {
-        DistrictGround_Free(&s_ground[layer]);
+        ground_free(&s_ground[layer]);
     }
     PF_FREE(s_preview_taken);
     PF_FREE(s_preview_prev);
     s_preview_taken = NULL;
     s_preview_prev = NULL;
 
-    if(!DistrictGround_Build(&s_ground[LAYER_GROUND], s_map, NAV_LAYER_GROUND_1X1)
-    || !DistrictGround_Build(&s_ground[LAYER_WATER], s_map, NAV_LAYER_WATER_1X1))
+    if(!ground_make(&s_ground[LAYER_GROUND], s_map, NAV_LAYER_GROUND_1X1)
+    || !ground_make(&s_ground[LAYER_WATER], s_map, NAV_LAYER_WATER_1X1))
         return false;
     s_preview_taken = PF_CALLOC(s_ground[LAYER_GROUND].nregions + 1, sizeof(bool));
     s_preview_prev = PF_CALLOC(s_ground[LAYER_GROUND].nregions + 1, sizeof(bool));
@@ -425,7 +878,7 @@ static bool seed_footprint(int layer, uint32_t uid, int cluster, float reach, co
     for(int r = r_min; r <= r_max; r++) {
     for(int c = c_min; c <= c_max; c++) {
         vec2_t center = cell_center(r, c);
-        int region = DistrictGround_Exact(ground, center);
+        int region = ground_exact(ground, center);
         if(region < 0 || !ground->open[region])
             continue;
         if(!C_PointInsideOBB((vec3_t){center.x, obb.center.y, center.z}, obb))
@@ -442,7 +895,7 @@ static void seed(int layer, uint32_t uid, int cluster, float reach, const struct
     int r, c;
     if(!cell_for_pos(G_Pos_GetXZ(uid), &r, &c))
         return;
-    int region = DistrictGround_Exact(ground, G_Pos_GetXZ(uid));
+    int region = ground_exact(ground, G_Pos_GetXZ(uid));
     const bool open = (region >= 0 && ground->open[region]);
     if(open) {
         seed_region(region, 0.0f, cluster, reach, sd);
@@ -457,7 +910,7 @@ static void seed(int layer, uint32_t uid, int cluster, float reach, const struct
         int nr = r + dr, nc = c + dc;
         if(nr < 0 || nr >= s_rows || nc < 0 || nc >= s_cols)
             continue;
-        int near = DistrictGround_Exact(ground, cell_center(nr, nc));
+        int near = ground_exact(ground, cell_center(nr, nc));
         if(near < 0 || !ground->open[near])
             continue;
         seed_region(near, sqrtf(dr * dr + dc * dc) * CELL_SIZE, cluster, reach, sd);
@@ -478,7 +931,7 @@ static int building_district(const struct field *f, uint32_t uid)
     vec2_t pos = G_Pos_GetXZ(uid);
     if(!f->owner)
         return 0;
-    int region = DistrictGround_At(ground, pos);
+    int region = ground_at(ground, pos);
     int ret = (region >= 0) ? f->owner[region] : 0;
     if(ret)
         return ret;
@@ -487,7 +940,7 @@ static int building_district(const struct field *f, uint32_t uid)
     for(int i = 0; i < 16; i++) {
         float angle = i * (2.0f * M_PI / 16);
         vec2_t probe = (vec2_t){pos.x + cosf(angle) * reach, pos.z + sinf(angle) * reach};
-        region = DistrictGround_At(ground, probe);
+        region = ground_at(ground, probe);
         if(region >= 0 && f->owner[region] && f->norm[region] < best) {
             best = f->norm[region];
             ret = f->owner[region];
@@ -833,7 +1286,7 @@ static void preview_flood(void)
     memset(s_preview_taken, 0, s_ground[LAYER_GROUND].nregions * sizeof(bool));
     if(!s_preview_on)
         return;
-    int region = DistrictGround_At(&s_ground[LAYER_GROUND], s_preview_pos);
+    int region = ground_at(&s_ground[LAYER_GROUND], s_preview_pos);
     if(region < 0)
         return;
 
@@ -1003,7 +1456,7 @@ static bool border_tiles_read(void)
         struct border_tile *bt = &s_border_tiles[tr * tcols + tc];
         bt->valid = M_Tile_DescForPoint2D(s_res, s_map_pos, tile_center(tr, tc), &bt->desc)
                  && M_TileForDesc(s_map, bt->desc, &bt->tile)
-                 && !DistrictGround_Steep(bt->tile)
+                 && !ground_steep(bt->tile)
                  && (bt->tile->base_height >= 0
                     || M_NavPositionPathable(s_map, NAV_LAYER_GROUND_1X1, tile_center(tr, tc)));
     }}
@@ -1044,7 +1497,7 @@ static void border_tiles_owner(const int *owners, const struct border_tile *tile
         const vec2_t center = tile_center(tr, tc);
         /* The navigation parts a tile in four */
         for(int i = 0; i < 4 && tiles[t].valid && !owner[t]; i++) {
-            int region = DistrictGround_Exact(&s_ground[LAYER_GROUND], (vec2_t){
+            int region = ground_exact(&s_ground[LAYER_GROUND], (vec2_t){
                 center.x + ((i % 2) ? -0.25f : 0.25f) * X_COORDS_PER_TILE,
                 center.z + ((i / 2) ? 0.25f : -0.25f) * Z_COORDS_PER_TILE
             });
@@ -1505,7 +1958,7 @@ void G_District_Shutdown(void)
     PF_FREE(s_border_tiles);
     s_border_tiles = NULL;
     for(int layer = 0; layer < NUM_LAYERS; layer++) {
-        DistrictGround_Free(&s_ground[layer]);
+        ground_free(&s_ground[layer]);
     }
     PF_FREE(s_road);
     PF_FREE(s_preview_taken);
@@ -1575,7 +2028,7 @@ void G_District_SnapshotFree(struct district_snapshot *snap)
         PF_FREE(snap->fields[fac][layer].cost);
     }}
     for(int layer = 0; layer < NUM_LAYERS; layer++) {
-        DistrictGround_Free(&snap->ground[layer]);
+        ground_free(&snap->ground[layer]);
     }
     PF_FREE(snap);
 }
@@ -1589,7 +2042,7 @@ void G_District_SnapshotUpdate(struct district_snapshot *snap)
 
     bool resized = (snap->ground_gen != s_ground_gen);
     for(int layer = 0; resized && layer < NUM_LAYERS; layer++) {
-        DistrictGround_CopyPlaces(&snap->ground[layer], &s_ground[layer]);
+        ground_copy_places(&snap->ground[layer], &s_ground[layer]);
     }
     snap->ground_gen = s_ground_gen;
 
@@ -1629,7 +2082,7 @@ int G_District_AtFrom(const struct district_snapshot *snap, int faction, bool wa
     const struct field *f = &snap->fields[faction][water ? LAYER_WATER : LAYER_GROUND];
     if(!f->owner)
         return 0;
-    int region = DistrictGround_At(&snap->ground[water ? LAYER_WATER : LAYER_GROUND], pos);
+    int region = ground_at(&snap->ground[water ? LAYER_WATER : LAYER_GROUND], pos);
     if(region < 0)
         return 0;
     if(out_cost) {
@@ -1648,7 +2101,7 @@ int G_District_At(int faction, bool water, vec2_t pos, float *out_cost)
     const struct field *f = &s_fields[faction][water ? LAYER_WATER : LAYER_GROUND];
     if(!f->owner)
         return 0;
-    int region = DistrictGround_At(&s_ground[water ? LAYER_WATER : LAYER_GROUND], pos);
+    int region = ground_at(&s_ground[water ? LAYER_WATER : LAYER_GROUND], pos);
     if(region < 0)
         return 0;
     if(out_cost) {
@@ -1732,7 +2185,7 @@ int G_District_NearestCell(int faction, vec2_t pos, bool (*pred)(int district, v
             if(r < 0 || r >= s_rows || c < 0 || c >= s_cols)
                 continue;
             vec2_t center = cell_center(r, c);
-            int region = DistrictGround_Exact(&s_ground[LAYER_GROUND], center);
+            int region = ground_exact(&s_ground[LAYER_GROUND], center);
             int owner = (region >= 0) ? f->owner[region] : 0;
             if(!owner || !M_NavPositionPathable(s_map, NAV_LAYER_GROUND_1X1, center))
                 continue;
@@ -1861,7 +2314,7 @@ int G_District_ClaimAt(int faction, vec2_t pos)
     const struct field *f = &s_claims[faction];
     if(!f->owner)
         return 0;
-    int region = DistrictGround_At(&s_ground[LAYER_GROUND], pos);
+    int region = ground_at(&s_ground[LAYER_GROUND], pos);
     return (region >= 0) ? f->owner[region] : 0;
 }
 
