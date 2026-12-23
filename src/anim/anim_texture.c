@@ -98,7 +98,7 @@ static size_t anim_buff_size(const struct anim_data *data)
     size_t njoints = MIN(data->skel.num_joints, MAX_JOINTS_EXTENDED);
     size_t ret = sizeof(mat4x4_t) * njoints;
 
-    for(int i = 0; i < data->num_anims; i++) {
+    for(int i = 0; i < MIN(data->num_anims, MAX_ANIM_SETS); i++) {
         struct anim_clip *curr = &data->anims[i];
         ret += sizeof(mat4x4_t) * njoints * curr->num_frames;
     }
