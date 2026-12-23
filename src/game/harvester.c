@@ -1360,9 +1360,7 @@ static void entity_try_gather_nearest(uint32_t uid, const char *rname)
 {
     if(gathering_by_order(uid)) {
         uint32_t newtarget = ordered_node(uid, rname, NULL_UID);
-        if(newtarget != NULL_UID) {
-            regather(uid, newtarget);
-        }else if(!join_sowing(uid, rname)) {
+        if((newtarget == NULL_UID || !regather(uid, newtarget)) && !join_sowing(uid, rname)) {
             entity_try_drop_off(uid);
         }
         return;
@@ -1389,9 +1387,8 @@ static void entity_try_gather_nearest_with_exclusion(uint32_t uid, const char *r
     if(newtarget != NULL_UID && home && G_District_Of(newtarget) != home) {
         newtarget = NULL_UID;
     }
-    if(newtarget != NULL_UID) {
-        regather(uid, newtarget);
-    }else{
+    /* One with every place taken by now takes nobody more */
+    if(newtarget == NULL_UID || !regather(uid, newtarget)) {
         entity_try_drop_off(uid);
     }
 }
@@ -2042,9 +2039,7 @@ static void on_arrive_at_storage(void *user, void *event)
             hs->gather_for = NULL_UID;
             state_changed(uid, hs);
             clear_queued_command(uid);
-        }else if(G_EntityExists(resource) && !G_EntityIsZombie(resource)) {
-            regather(uid, resource);
-        }else{
+        }else if(!G_EntityExists(resource) || G_EntityIsZombie(resource) || !regather(uid, resource)) {
             entity_try_gather_nearest(uid, rname);
         }
 
