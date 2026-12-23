@@ -49,6 +49,7 @@
 
 #include <string.h>
 #include <assert.h>
+#include <emmintrin.h>
 #include <math.h>
 
 #undef PF_MALLOC
@@ -193,20 +194,13 @@ static bool field_tile_passable_no_enemies(
         return false;
     if(N_TileInSlit(chunk, tile.r, tile.c))
         return false;
-
-    bool enemies_only = true;
-    for(int i = 0; i < MAX_FACTIONS; i++) {
-        if(chunk->factions[i][tile.r][tile.c] && !(enemies & (0x1 << i))) {
-            enemies_only = false;
-            break;
-        }
-    }
-
-    if(enemies_only)
+    if(chunk->blockers[tile.r][tile.c] == 0)
         return true;
 
-    if(chunk->blockers[tile.r][tile.c] > 0)
-        return false;
+    for(int i = 0; i < MAX_FACTIONS; i++) {
+        if(chunk->factions[i][tile.r][tile.c] && !(enemies & (0x1 << i)))
+            return false;
+    }
     return true;
 }
 
@@ -925,30 +919,99 @@ static void set_flow_cell(enum flow_dir value, int r, int c, int rdim, int cdim,
 
 /* Build an arbitrary-sized flow field not aligned to chunk boundaries.
  */
+/* Tiles whose directions are worked out at a time */
+#define FLOW_LANES (4)
+
+static __m128i flow_pick(__m128 which, enum flow_dir dir, __m128i other)
+{
+    const __m128i mask = _mm_castps_si128(which);
+    return _mm_or_si128(_mm_and_si128(mask, _mm_set1_epi32(dir)), _mm_andnot_si128(mask, other));
+}
+
+/* A corner's cost where both the sides it lies between are open, INFINITY else */
+static __m128 flow_corner(__m128 side_a, __m128 side_b, __m128 cost, __m128 inf)
+{
+    const __m128 open = _mm_and_ps(_mm_cmplt_ps(side_a, inf), _mm_cmplt_ps(side_b, inf));
+    return _mm_or_ps(_mm_and_ps(open, cost), _mm_andnot_ps(open, inf));
+}
+
+/* A direction for every tile of a row, the one field_flow_dir gives: the least of
+ * its neighbours' costs, a corner's only between two open sides, and the first of
+ * them in its order that has it; none out of reach, and none where the field leads.
+ * The rows have an impassable tile before the first and FLOW_LANES of them after
+ * the last.
+ */
+static void field_flow_row(int cdim, const float *up, const float *mid, const float *down, int32_t *out)
+{
+    const __m128 inf = _mm_set1_ps(INFINITY);
+    for(int c = 1; c <= cdim; c += FLOW_LANES) {
+
+        const __m128 n = _mm_loadu_ps(up + c), s = _mm_loadu_ps(down + c);
+        const __m128 w = _mm_loadu_ps(mid + c - 1), e = _mm_loadu_ps(mid + c + 1);
+        const __m128 nw = _mm_loadu_ps(up + c - 1), ne = _mm_loadu_ps(up + c + 1);
+        const __m128 sw = _mm_loadu_ps(down + c - 1), se = _mm_loadu_ps(down + c + 1);
+
+        const __m128 sides = _mm_min_ps(_mm_min_ps(n, s), _mm_min_ps(e, w));
+        const __m128 upper = _mm_min_ps(flow_corner(n, w, nw, inf), flow_corner(n, e, ne, inf));
+        const __m128 lower = _mm_min_ps(flow_corner(s, w, sw, inf), flow_corner(s, e, se, inf));
+        const __m128 least = _mm_min_ps(sides, _mm_min_ps(upper, lower));
+
+        __m128i dir = _mm_set1_epi32(FD_SE);
+        dir = flow_pick(_mm_cmpeq_ps(sw, least), FD_SW, dir);
+        dir = flow_pick(_mm_cmpeq_ps(ne, least), FD_NE, dir);
+        dir = flow_pick(_mm_cmpeq_ps(nw, least), FD_NW, dir);
+        dir = flow_pick(_mm_cmpeq_ps(w, least), FD_W, dir);
+        dir = flow_pick(_mm_cmpeq_ps(e, least), FD_E, dir);
+        dir = flow_pick(_mm_cmpeq_ps(s, least), FD_S, dir);
+        dir = flow_pick(_mm_cmpeq_ps(n, least), FD_N, dir);
+
+        const __m128 here = _mm_loadu_ps(mid + c);
+        const __m128 leads = _mm_and_ps(_mm_cmplt_ps(here, inf), _mm_cmpneq_ps(here, _mm_setzero_ps()));
+        _mm_storeu_si128((__m128i*)(out + c), _mm_and_si128(_mm_castps_si128(leads), dir));
+    }
+}
+
 static void field_build_flow_unaligned(
     int                rdim, 
     int                cdim, 
     float              intf[], 
-    uint8_t           *inout_flow)
+    uint8_t           *out_flow)
 {
     assert(rdim % 2 == 0);
     assert(cdim % 2 == 0);
 
+    const size_t width = 1 + cdim + FLOW_LANES;
+    float *rows = PF_MALLOC(width * (3 * sizeof(float) + sizeof(int32_t)));
+    if(!rows)
+        return;
+    int32_t *dirs = (int32_t*)(rows + 3 * width);
+    for(size_t i = 0; i < 3 * width; i++) {
+        rows[i] = INFINITY;
+    }
+    float *up = rows, *mid = rows + width, *down = rows + 2 * width;
+    memcpy(down + 1, intf, cdim * sizeof(float));
+
     for(int r = 0; r < rdim; r++) {
-    for(int c = 0; c < cdim; c++) {
 
-        if(intf[r * rdim + c] == INFINITY)
-            continue;
-
-        if(intf[r * rdim + c] == 0.0f) {
-
-            set_flow_cell(FD_NONE, r, c, rdim, cdim, inout_flow);
-            continue;
+        float *spare = up;
+        up = mid;
+        mid = down;
+        down = spare;
+        if(r + 1 < rdim) {
+            memcpy(down + 1, &intf[(r + 1) * rdim], cdim * sizeof(float));
+        }else{
+            for(size_t i = 0; i < width; i++) {
+                down[i] = INFINITY;
+            }
         }
+        field_flow_row(cdim, up, mid, down, dirs);
 
-        enum flow_dir dir = field_flow_dir(rdim, cdim, intf, (struct coord){r, c});
-        set_flow_cell(dir, r, c, rdim, cdim, inout_flow);
-    }}
+        uint8_t *packed = &out_flow[r * (rdim / 2)];
+        for(int c = 0; c < cdim / 2; c++) {
+            packed[c] = (dirs[2 * c + 1] << 4) | dirs[2 * c + 2];
+        }
+    }
+    PF_FREE(rows);
 }
 
 static void field_fixup_portal_edges(
