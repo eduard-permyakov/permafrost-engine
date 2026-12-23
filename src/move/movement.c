@@ -320,6 +320,10 @@ struct movestate_aux{
     uint32_t           hold_gen_here;
     uint32_t           hold_gen_ahead;
     vec2_t             hold_ahead;
+    /* Times it was let through the bodies between it and its formation cell */
+    uint8_t            through_tries;
+    uint16_t           through_ticks; /* left of the pass it is on */
+    uint16_t           stall_ticks;   /* since it last came nearer, waits and all */
     /* Whether the facing is following the travel direction. Transient. */
     bool               facing_follows;
     /* Walled out of its cell by its own side: walks through its own side's
@@ -880,6 +884,17 @@ static const vec_entity_t *movers(void);
  * another body in the gap, and walks through bodies for a pass this long */
 #define WEDGE_VETO_S                    (3.0f)
 #define WEDGE_PASS_TICKS                (60)
+/* A member of a formation shut in short of its cell by bodies that will not move, as by
+ * a block that drew up about it, walks through them: this long at a time, and so many
+ * times in an order */
+#define THROUGH_PASS_TICKS              (200)
+#define THROUGH_MAX_TRIES               (4)
+/* One no nearer its cell for so long is in a jam that does not clear by itself, whatever
+ * those about it do, and is let through as well */
+#define THROUGH_STALL_S                 (10.0f)
+/* On the march a formation may well stand that long for its ranks to close up. It is for
+ * ever when the ranks it stands for are themselves held up by it */
+#define THROUGH_MARCH_STALL_S           (30.0f)
 /* The most groups that cannot reach one another one order is parted into */
 #define MAX_ORDER_PARTIES               (16)
 
@@ -1939,6 +1954,9 @@ static void settle_reset(struct movestate_aux *aux)
     aux->way_paced = false;
     aux->way_gated = false;
     aux->order_paused = false;
+    aux->through_tries = 0;
+    aux->through_ticks = 0;
+    aux->stall_ticks = 0;
     aux->way_dir = (vec2_t){0.0f, 0.0f};
 }
 
@@ -2022,6 +2040,34 @@ static bool way_body_final(uint32_t uid, uint32_t body)
     return false;
 }
 
+/* Whether a member of a formation, short of its cell, may be let through once more */
+static bool through_try_left(uint32_t uid, const struct movestate_aux *aux)
+{
+    /* None pushes through its own side's line into a fight */
+    if(aux->through_tries >= THROUGH_MAX_TRIES || aux->attack_reach > 0.0f
+    || Move_Formation_GetForEnt(uid) == NULL_FID
+    || !Move_Formation_AssignmentReady(uid)
+    || !Move_Formation_AssignedToCell(uid))
+        return false;
+
+    vec2_t pos = G_Pos_GetXZ(uid);
+    vec2_t cell = Move_Formation_CellPosition(uid);
+    vec2_t to_cell;
+    PFM_Vec2_Sub(&cell, &pos, &to_cell);
+    return PFM_Vec2_Len(&to_cell) > cell_closing_radius(G_GetSelectionRadius(uid));
+}
+
+static void let_through(uint32_t uid, struct movestate_aux *aux)
+{
+    aux->through_tries++;
+    aux->through_ticks = THROUGH_PASS_TICKS;
+    aux->noapproach_ticks = 0;
+    aux->stall_ticks = 0;
+    aux->best_goal_dist = INFINITY;
+    if(s_log_perf_csv)
+        fprintf(stdout, "[through] %u,%u,%d\n", s_move_trace_tick, uid, (int)aux->through_tries);
+}
+
 /* The first body in the unit's way that may yet move, or NULL_UID. */
 static uint32_t way_first_open(uint32_t uid, const struct movestate_aux *aux)
 {
@@ -2065,6 +2111,17 @@ static void settle_members(enum movement_hz hz)
             if(aux->range_latched)
                 continue;
 
+            bool marching = aux->way_paced && ms->state != STATE_ARRIVING_TO_CELL
+                         && !(ms->state == STATE_WAITING && aux->wait_prev == STATE_ARRIVING_TO_CELL);
+            float patience = marching ? THROUGH_MARCH_STALL_S : THROUGH_STALL_S;
+            if(aux->through_ticks == 0 && ++aux->stall_ticks >= patience * hz_count(hz)) {
+                aux->stall_ticks = 0;
+                if(through_try_left(uid, aux)) {
+                    let_through(uid, aux);
+                    continue;
+                }
+            }
+
             /* A member held up for a window by bodies that have all stopped
              * for good waits on nothing that will ever change: this is as
              * near as it gets.
@@ -2077,6 +2134,10 @@ static void settle_members(enum movement_hz hz)
                     continue;
                 }
                 if(aux->hold_link == NULL_UID || way_body_final(uid, aux->hold_link)) {
+                    if(aux->way_links > 0 && through_try_left(uid, aux)) {
+                        let_through(uid, aux);
+                        continue;
+                    }
                     if(way_first_open(uid, aux) == NULL_UID)
                         root_member_in_place(flock, uid, ms, "held");
                 }
@@ -2125,6 +2186,7 @@ static void settle_members(enum movement_hz hz)
             }else if(dist < aux->best_goal_dist - GROUP_PROGRESS_MIN || travelling) {
                 aux->best_goal_dist = MIN(dist, aux->best_goal_dist);
                 aux->noapproach_ticks = 0;
+                aux->stall_ticks = 0;
                 continue;
             }
             /* A member its formation holds back is keeping station, not
@@ -2148,6 +2210,10 @@ static void settle_members(enum movement_hz hz)
             }
             if(aux->way_links == 0 && aux->way_void) {
                 hold_member_for_way(uid, ms, aux, "void", NULL_UID);
+                continue;
+            }
+            if(aux->way_links > 0 && through_try_left(uid, aux)) {
+                let_through(uid, aux);
                 continue;
             }
             root_member_in_place(flock, uid, ms, aux->way_links > 0 ? "way" : "ground");
@@ -2194,11 +2260,13 @@ static void move_log_census(enum movement_hz hz)
                 cell_dist = PFM_Vec2_Len(&to_cell);
             }
         }
-        fprintf(stdout, "[census] %u,%u,%d,%s,%d,%d,%d,%d,%.1f,%.1f,%.1f,%.2f,%.2f,%d,%.1f\n",
+        fprintf(stdout, "[census] %u,%u,%d,%s,%d,%d,%d,%d,%.1f,%.1f,%.1f,%.2f,%.2f,%d,%.1f,%x,%d,%d,%d,%d,%d,%u\n",
             s_move_trace_tick, uid, G_GetFactionID(uid), s_state_str[ms->state],
             !!(G_FlagsGet(uid) & ENTITY_FLAG_COMBAT_HELD), (int)aux->soft_blocking,
             (int)aux->parked, in_form, pos.x, pos.z,
-            goal_dist, G_GetSelectionRadius(uid), PFM_Vec2_Len(&ms->velocity), fbits, cell_dist);
+            goal_dist, G_GetSelectionRadius(uid), PFM_Vec2_Len(&ms->velocity), fbits, cell_dist,
+            (unsigned)aux->way_bits, (int)aux->way_paced, (int)aux->way_gated, (int)aux->way_void,
+            (int)aux->way_links, (int)aux->through_tries, (unsigned)aux->standing_ticks);
     }
 }
 
@@ -2883,6 +2951,35 @@ static bool seek_pin_vdes(uint32_t uid, vec2_t pos_xz, vec2_t *out, bool *out_he
     return true;
 }
 
+/* The way of a member on its pass through the bodies about it: straight to its cell, as
+ * no field leads out of a place they have closed. Where terrain lies ahead, it goes by
+ * the field.
+ */
+static bool through_vdes(const struct move_work_in *in, const struct movestate *ms, vec2_t pos, vec2_t *out)
+{
+    if(movestate_aux_get(in->ent_uid)->through_ticks == 0 || !in->fstate.assigned_to_cell
+    || (ms->state != STATE_MOVING_IN_FORMATION && ms->state != STATE_ARRIVING_TO_CELL))
+        return false;
+
+    vec2_t dir;
+    PFM_Vec2_Sub((vec2_t*)&in->cell_pos, &pos, &dir);
+    if(PFM_Vec2_Len(&dir) < EPSILON)
+        return false;
+    PFM_Vec2_Normal(&dir, &dir);
+
+    float radius = G_GetSelectionRadiusFrom(s_move_work.gamestate.sel_radiuses, in->ent_uid);
+    uint32_t flags = G_FlagsGetFrom(s_move_work.gamestate.flags, in->ent_uid);
+    vec2_t tile = N_TileDims();
+    vec2_t ahead = dir;
+    PFM_Vec2_Scale(&ahead, radius + MAX(tile.x, tile.z), &ahead);
+    PFM_Vec2_Add(&pos, &ahead, &ahead);
+    ahead = M_ClampedMapCoordinate(s_map, ahead);
+    if(!M_NavPositionPathable(s_move_work.gamestate.map, Entity_NavLayerWithRadius(flags, radius), ahead))
+        return false;
+    *out = dir;
+    return true;
+}
+
 static vec2_t ent_desired_velocity(struct move_work_in *in)
 {
     uint32_t uid = in->ent_uid;
@@ -2897,6 +2994,10 @@ static vec2_t ent_desired_velocity(struct move_work_in *in)
     *out_seek_pinned = false;
     in->range_field = false;
     in->arrival_vdes = false;
+
+    vec2_t through;
+    if(through_vdes(in, ms, pos_xz, &through))
+        return through;
 
     switch(ms->state) {
     case STATE_TURNING:
@@ -3086,6 +3187,12 @@ static int gather_movable_neighbours(uint32_t uid, vec2_t ent_pos, float ent_rad
     return n;
 }
 
+/* Whether a unit on its way stands all the same */
+static bool body_jammed(uint32_t uid, const struct movestate *ms)
+{
+    return PFM_Vec2_Len(&ms->velocity) < movestate_aux_get(uid)->still_speed;
+}
+
 static vec2_t separation_force_gap(uint32_t uid, float buffer_dist, float *out_min_gap)
 {
     vec2_t ret = (vec2_t){0.0f};
@@ -3093,6 +3200,7 @@ static vec2_t separation_force_gap(uint32_t uid, float buffer_dist, float *out_m
     float ent_radius = G_GetSelectionRadiusFrom(s_move_work.gamestate.sel_radiuses, uid);
     int ent_faction = G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid);
     bool phasing = movestate_aux_get(uid)->phasing;
+    bool through = movestate_aux_get(uid)->through_ticks > 0;
 
     vec2_t ent_xz_pos = G_Pos_GetXZFrom(s_move_work.gamestate.positions, uid);
     uint32_t near_ents[256];
@@ -3113,7 +3221,7 @@ static vec2_t separation_force_gap(uint32_t uid, float buffer_dist, float *out_m
         const struct movestate *cms = movestate_get(curr);
         if(phasing && cms
         && G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, curr) == ent_faction
-        && ent_still(cms))
+        && (ent_still(cms) || (through && body_jammed(curr, cms))))
             continue;
 
         vec2_t diff;
@@ -4649,6 +4757,7 @@ static void find_neighbours(uint32_t uid, vec2_t ahead,
     float ent_radius = G_GetSelectionRadiusFrom(s_move_work.gamestate.sel_radiuses, uid);
     int ent_faction = G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid);
     bool phasing = movestate_aux_get(uid)->phasing;
+    bool through = movestate_aux_get(uid)->through_ticks > 0;
     vec2_t ent_vel = movestate_get(uid)->velocity;
     float react = react_ticks(ent_vel);
     float lookahead = (PFM_Vec2_Len(&ent_vel) + small_max_step_for_class(ent_flags)) * react;
@@ -4702,7 +4811,7 @@ static void find_neighbours(uint32_t uid, vec2_t ahead,
 
         if(phasing
         && G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, curr) == ent_faction
-        && ent_still(ms))
+        && (ent_still(ms) || (through && body_jammed(curr, ms))))
             continue;
 
         vec2_t curr_xz_pos = G_Pos_GetXZFrom(s_move_work.gamestate.positions, curr);
@@ -7714,6 +7823,9 @@ static const char *hold_wake_reason(uint32_t uid, struct movestate_aux *aux)
             return "link";
     }
 
+    if(aux->through_ticks > 0)
+        return "through";
+
     const struct flock *flock = flock_for_ent(uid);
     if(flock) {
         vec2_t goal = member_goal(flock, uid);
@@ -8026,7 +8138,10 @@ static void submit_fill_range(int begin, int end, void *arg)
             caux->wedge_ticks = WEDGE_PASS_TICKS;
             caux->veto_ticks = 0;
         }
-        pass = pass || caux->wedge_ticks > 0;
+        if(caux->through_ticks > 0) {
+            caux->through_ticks--;
+        }
+        pass = pass || caux->wedge_ticks > 0 || caux->through_ticks > 0;
         /* The last few units onto a cell cross the clearance rings of the
          * parked neighbours; the lattice keeps the cell itself body-clear, so
          * the rings are transit margin here, not bodies.
@@ -8083,7 +8198,8 @@ static void submit_fill_range(int begin, int end, void *arg)
             .fstate.straggler = fss.straggler,
             .fstate.normal_cohesion_force = fss.cohesion_force,
             .fstate.normal_align_force = fss.alignment_force,
-            .fstate.normal_drag_force = fss.drag_force,
+            /* One on a pass waits for none of its ranks */
+            .fstate.normal_drag_force = (caux->through_ticks > 0) ? (vec2_t){0.0f, 0.0f} : fss.drag_force,
             .fstate.target_orientation = fss.target_orientation,
             .cell_arrival_vdes = cell_arrival_vdes
         });
@@ -8134,6 +8250,13 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
     for(size_t i = 0; i < nunits; i++) {
         struct submit_gather *sg = &gather[i];
         const struct movestate *ms = movestate_get(sg->uid);
+        /* One on its way to the formation goes to its cell only on a pass (through_vdes) */
+        if(ms->state == STATE_MOVING_IN_FORMATION && movestate_aux_get(sg->uid)->through_ticks > 0
+        && Move_Formation_GetForEnt(sg->uid) != NULL_FID && Move_Formation_AssignmentReady(sg->uid)
+        && Move_Formation_AssignedToCell(sg->uid)) {
+            sg->cell_pos = Move_Formation_CellPosition(sg->uid);
+            continue;
+        }
         if(ms->state != STATE_ARRIVING_TO_CELL || ent_still(ms))
             continue;
         sg->cell_pos = Move_Formation_CellPosition(sg->uid);
@@ -9100,6 +9223,9 @@ static bool save_unit_extra(struct SDL_RWops *stream, uint32_t uid,
     CHK_TRUE_RET(save_int(stream, aux->standing_ticks, "aux_standing_ticks"));
     CHK_TRUE_RET(save_int(stream, aux->band_held_ticks, "aux_band_held_ticks"));
     CHK_TRUE_RET(save_int(stream, aux->band_yield_ticks, "aux_band_yield_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->through_tries, "aux_through_tries"));
+    CHK_TRUE_RET(save_int(stream, aux->through_ticks, "aux_through_ticks"));
+    CHK_TRUE_RET(save_int(stream, aux->stall_ticks, "aux_stall_ticks"));
     CHK_TRUE_RET(save_float(stream, aux->arrive_within, "aux_arrive_within"));
     return true;
 }
@@ -9195,7 +9321,12 @@ static bool load_unit_extra(struct SDL_RWops *stream, uint32_t uid,
     CHK_TRUE_RET(load_int(stream, &tmp));   aux->standing_ticks = tmp;
     CHK_TRUE_RET(load_int(stream, &tmp));   aux->band_held_ticks = tmp;
     CHK_TRUE_RET(load_int(stream, &tmp));   aux->band_yield_ticks = tmp;
-    /* Older saves lack this */
+    /* Older saves lack these */
+    if(Attr_NextKeyIs(stream, "aux_through_tries")) {
+        CHK_TRUE_RET(load_int(stream, &tmp));   aux->through_tries = tmp;
+        CHK_TRUE_RET(load_int(stream, &tmp));   aux->through_ticks = tmp;
+        CHK_TRUE_RET(load_int(stream, &tmp));   aux->stall_ticks = tmp;
+    }
     if(Attr_NextKeyIs(stream, "aux_arrive_within")) {
         CHK_TRUE_RET(load_float(stream, &aux->arrive_within));
     }
@@ -9466,7 +9597,7 @@ uint64_t Move_DetHash(const char *dump)
             h = h64_mix_quat(h, aux->combat_facing);
             h = h64_mix(h, aux->flee_prev);
             h = h64_mix(h, aux->seek_pin_target);
-            h = h64_mix(h, aux->standing_ticks);
+            h = h64_mix(h, aux->standing_ticks | ((uint32_t)aux->stall_ticks << 16));
             h = h64_mix_f(h, aux->attack_reach);
             if(aux->arrive_within > 0.0f)
                 h = h64_mix_f(h, aux->arrive_within);
@@ -9475,7 +9606,8 @@ uint64_t Move_DetHash(const char *dump)
              * they reach the simulation only through the next tick's task
              */
             h = h64_mix(h, (aux->order_paused << 1) | (aux->hold_way << 2)
-                         | (aux->soft_blocking << 3) | (aux->motion_stopped << 4) | (aux->parked << 5));
+                         | (aux->soft_blocking << 3) | (aux->motion_stopped << 4) | (aux->parked << 5)
+                         | ((uint32_t)aux->through_tries << 6) | ((uint32_t)aux->through_ticks << 16));
             h = h64_mix(h, aux->hold_link);
             h = h64_mix_vec2(h, aux->soft_block_pos);
             h = h64_mix(h, (uint32_t)(int32_t)aux->cp_side | ((uint32_t)aux->cp_side_ticks << 8));
