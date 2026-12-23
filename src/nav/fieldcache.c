@@ -78,6 +78,8 @@ VEC_TYPE(id, uint64_t)
 VEC_PROTOTYPES(static, id, uint64_t)
 VEC_IMPL(static, id, uint64_t)
 
+#define ZONE_CLEARS (256)
+
 KHASH_MAP_INIT_INT64(idvec, vec_id_t)
 KHASH_MAP_INIT_INT64(stale, uint32_t)
 
@@ -118,6 +120,15 @@ struct fieldcache_ctx{
     /* Same for LOS fields, keyed by (dest_id, chunk coord). */
     khash_t(stale)   *los_stale;
     uint32_t          tick;
+
+    /* Where no zone field was laid since they were last cleared there: a crowd that sets
+     * off together clears them about every one of its members */
+    uint64_t          zone_puts;
+    struct zone_clear{
+        uint64_t chunk;
+        uint64_t layer;
+        uint64_t puts;
+    }                 zone_clears[ZONE_CLEARS];
 
     /* Statistics */
     struct priv_fc_stats perfstats;
@@ -403,6 +414,8 @@ bool N_FC_Init(struct fieldcache_ctx *ctx)
         goto fail_los_stale;
 
     ctx->tick = 0;
+    ctx->zone_puts = 1;
+    memset(ctx->zone_clears, 0, sizeof(ctx->zone_clears));
     memset(&ctx->perfstats, 0, sizeof(ctx->perfstats));
     return true;
 
@@ -597,6 +610,7 @@ void N_FC_PutFlowField(struct fieldcache_ctx *ctx, ff_id_t ffid,
 
     struct coord chunk = (struct coord){(ffid >> 8) & 0xff, ffid & 0xff};
     field_map_add(ctx->chunk_ffield_map, key_for_chunk(chunk), ffid);
+    ctx->zone_puts += (N_FlowFieldTargetType(ffid) == TARGET_ZONE);
 }
 
 bool N_FC_GetDestFFMapping(struct fieldcache_ctx *ctx, dest_id_t id, 
@@ -692,7 +706,12 @@ void N_FC_InvalidateZoneFieldsAtChunk(struct fieldcache_ctx *ctx, struct coord c
                                       enum nav_layer layer)
 {
     FC_ASSERT_NAV_TASK();
-    clear_chunk_flow_map(ctx, key_for_chunk(chunk), layer, TARGET_ZONE);
+    const uint64_t key = key_for_chunk(chunk);
+    struct zone_clear *last = &ctx->zone_clears[(chunk.r * 31 + chunk.c * 7 + layer) % ZONE_CLEARS];
+    if(last->chunk == key && last->layer == layer && last->puts == ctx->zone_puts)
+        return;
+    clear_chunk_flow_map(ctx, key, layer, TARGET_ZONE);
+    *last = (struct zone_clear){key, layer, ctx->zone_puts};
 }
 
 void N_FC_InvalidateAllThroughChunk(struct fieldcache_ctx *ctx, struct coord chunk, enum nav_layer layer)

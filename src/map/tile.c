@@ -755,11 +755,10 @@ size_t M_Tile_Contour(size_t ntds, const struct tile_desc tds[],
         maxc = MAX(maxc, absc);
     }
 
-    int dr = maxr - minr + 1;
-    int dc = maxc - minc + 1;
-
-    const size_t width = dc + 2;
-    const size_t height = dr + 2;
+    /* One column and row of the contour on each side, and one more past it, so
+     * that each tile looked at has all of its neighbours in the array */
+    const int width = maxc - minc + 5;
+    const int height = maxr - minr + 5;
     STALLOC(uint8_t, marked, width * height);
     memset(marked, 0, width * height);
 
@@ -768,59 +767,38 @@ size_t M_Tile_Contour(size_t ntds, const struct tile_desc tds[],
         const struct tile_desc *curr = &tds[i];
         int absr = curr->chunk_r * res.tile_h + curr->tile_r;
         int absc = curr->chunk_c * res.tile_w + curr->tile_c;
-
-        int relr = absr - minr + 1;
-        int relc = absc - minc + 1;
-        marked[relr * width + relc] = 1;
+        marked[(absr - minr + 2) * width + (absc - minc + 2)] = 1;
     }
 
+    const int map_h = res.chunk_h * res.tile_h;
+    const int map_w = res.chunk_w * res.tile_w;
+    const int cbegin = MAX(minc - 1, 0), cend = MIN(maxc + 1, map_w - 1);
     size_t ret = 0;
-    for(int r = minr - 1; r <= maxr + 1; r++) {
-    for(int c = minc - 1; c <= maxc + 1; c++) {
 
-        if(r < 0 || r >= res.chunk_h * res.tile_h)
-            continue;
-        if(c < 0 || c >= res.chunk_w * res.tile_w)
-            continue;
+    for(int r = MAX(minr - 1, 0); r <= MIN(maxr + 1, map_h - 1); r++) {
 
-        int relr = r - minr + 1;
-        int relc = c - minc + 1;
-        bool contour = false;
+        const uint8_t *mid = &marked[(r - minr + 2) * width];
+        const uint8_t *above = mid - width, *below = mid + width;
+        const int chunk_r = r / res.tile_h, tile_r = r % res.tile_h;
 
-        if(marked[relr * width + relc])
-            continue;
+        for(int c = cbegin; c <= cend; c++) {
 
-        if(ret == maxout)
-            goto out;
-
-        if((r / res.tile_h) >= res.chunk_h || (r / res.tile_h) < 0 
-        || (c / res.tile_w) >= res.chunk_w || (c / res.tile_w) < 0)
-            continue;
-
-        /* If any of the neighbours are 'marked', this tile is part of the contour  */
-        if((relr > (0)  && marked[(relr - 1) * (dc + 2) + relc])
-        || (relr < (dr) && marked[(relr + 1) * (dc + 2) + relc])
-        || (relc > (0)  && marked[relr * (dc + 2) + (relc - 1)])
-        || (relc < (dc) && marked[relr * (dc + 2) + (relc + 1)])) {
-            contour = true;
-        }
-
-        if((relr > 0    && relc > 0    && marked[(relr - 1) * (dc + 2) + (relc - 1)])
-        || (relr > 0    && relc < (dc) && marked[(relr - 1) * (dc + 2) + (relc + 1)])
-        || (relr < (dr) && relc > 0    && marked[(relr + 1) * (dc + 2) + (relc - 1)])
-        || (relr < (dr) && relc < (dc) && marked[(relr + 1) * (dc + 2) + (relc + 1)])) {
-            contour = true;
-        }
-
-        if(contour) {
+            const int k = c - minc + 2;
+            if(mid[k])
+                continue;
+            if(!(above[k - 1] | above[k] | above[k + 1] | mid[k - 1] | mid[k + 1]
+               | below[k - 1] | below[k] | below[k + 1]))
+                continue;
+            if(ret == maxout)
+                goto out;
             out[ret++] = (struct tile_desc){
-                .chunk_r = r / res.tile_h,
+                .chunk_r = chunk_r,
                 .chunk_c = c / res.tile_w,
-                .tile_r = r % res.tile_h,
+                .tile_r = tile_r,
                 .tile_c = c % res.tile_w,
             };
         }
-    }}
+    }
 
 out:
     STFREE(marked);

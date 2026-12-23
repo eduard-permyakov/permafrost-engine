@@ -622,6 +622,45 @@ static void stamp_tile(struct coord coord, int field_res, uint8_t *occupied)
     }
 }
 
+enum footprint_verdict{
+    FOOTPRINT_FREE,
+    FOOTPRINT_TAKEN,
+    /* A taken tile is as far off as the radius reaches: rounding decides */
+    FOOTPRINT_UNSURE
+};
+
+static bool tile_open(int r, int c, uint16_t iid, enum nav_layer layer, int field_res,
+                      const uint8_t *occupied, const uint16_t *islands)
+{
+    const uint8_t state = occupied[FIELD_IDX3(field_res, layer, r, c)];
+    return islands[IDX(r, field_res, c)] == iid && (state == TILE_FREE || state == TILE_VISITED);
+}
+
+/* Whether the tiles under a circle about a tile's center are free, by their offsets alone */
+static enum footprint_verdict footprint_verdict(struct coord tile, uint16_t iid, float radius,
+                                                enum nav_layer layer, float tile_x_dim, float tile_z_dim,
+                                                int field_res, const uint8_t *occupied,
+                                                const uint16_t *islands)
+{
+    const int reach_r = ceilf(radius / tile_z_dim), reach_c = ceilf(radius / tile_x_dim);
+    const float band = 0.01f * (radius * radius + 1.0f);
+    bool unsure = false;
+
+    for(int r = MAX(tile.r - reach_r, 0); r <= MIN(tile.r + reach_r, field_res - 1); r++) {
+    for(int c = MAX(tile.c - reach_c, 0); c <= MIN(tile.c + reach_c, field_res - 1); c++) {
+
+        if(tile_open(r, c, iid, layer, field_res, occupied, islands))
+            continue;
+        float dz = MAX(abs(r - tile.r) - 0.5f, 0.0f) * tile_z_dim;
+        float dx = MAX(abs(c - tile.c) - 0.5f, 0.0f) * tile_x_dim;
+        float past = dx * dx + dz * dz - radius * radius;
+        if(past < -band)
+            return FOOTPRINT_TAKEN;
+        unsure |= (past <= band);
+    }}
+    return unsure ? FOOTPRINT_UNSURE : FOOTPRINT_FREE;
+}
+
 static bool try_occupy_cell(struct coord *curr, vec2_t orientation, uint16_t iid,
                             float radius, enum nav_layer layer, int anchor,
                             enum cell_commit commit,
@@ -646,9 +685,18 @@ static bool try_occupy_cell(struct coord *curr, vec2_t orientation, uint16_t iid
     /* The footprint takes in the tile itself: one taken is told by it alone */
     if(curr->r < 0 || curr->r >= field_res || curr->c < 0 || curr->c >= field_res)
         return false;
-    const uint8_t own = occupied[FIELD_IDX3(field_res, layer, curr->r, curr->c)];
-    if(islands[IDX(curr->r, field_res, curr->c)] != iid || (own != TILE_FREE && own != TILE_VISITED))
+    if(!tile_open(curr->r, curr->c, iid, layer, field_res, occupied, islands))
         return false;
+    enum footprint_verdict verdict = footprint_verdict(*curr, iid, radius, layer, tile_x_dim, tile_z_dim,
+        field_res, occupied, islands);
+    if(verdict == FOOTPRINT_TAKEN)
+        return false;
+    if(verdict == FOOTPRINT_FREE && commit != COMMIT_FOOTPRINT) {
+        if(commit == COMMIT_TILE) {
+            stamp_tile(*curr, field_res, occupied);
+        }
+        return true;
+    }
 
     /* Find the center point of the tile, in field-local coordinates */
     vec2_t center = (vec2_t){
