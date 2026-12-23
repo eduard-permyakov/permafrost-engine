@@ -6743,8 +6743,9 @@ static void move_trace_emit(void)
             for(int dz = 4; dz >= -4; dz--) {
                 for(int dx = -4; dx <= 4; dx++) {
                     vec2_t p = (vec2_t){pos.x + dx * nt.x, pos.z + dz * nt.z};
-                    fprintf(stdout, "%d%c ", M_NavPositionLocalIsland(map, layer, p),
-                        M_NavPositionIsPortal(map, layer, p) ? 'P' : ' ');
+                    bool inside = M_PointInsideMap(map, p);
+                    fprintf(stdout, "%d%c ", inside ? M_NavPositionLocalIsland(map, layer, p) : -1,
+                        inside && M_NavPositionIsPortal(map, layer, p) ? 'P' : ' ');
                 }
                 fputc(dz > -4 ? '|' : '\n', stdout);
             }
