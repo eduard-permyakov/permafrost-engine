@@ -7,6 +7,10 @@ TYPE ?= DEBUG
 ASAN ?= 0
 TSAN ?= 0
 LTO  ?= 0
+# Built by the profile of a run: GEN builds one that writes the profile of what it plays to PGO_DIR
+# as it exits, USE one laid out by it. For GCC, with a 'make clean' and a 'make python' between the two
+PGO  ?=
+PGO_DIR ?= $(CURDIR)/prof
 GIT_VERSION := "$(shell git describe --always)"
 
 # ------------------------------------------------------------------------------
@@ -152,7 +156,7 @@ MIMALLOC_OPTS = $(MIMALLOC_$(TYPE)_OPTS) $($(PLAT)_MIMALLOC_OPTS) -DCMAKE_C_FLAG
 MIMALLOC_BUILD = $(MIMALLOC_SRC)/build$(MI_ASAN_INFIX)
 PYTHON_BUILD = $(PYTHON_SRC)/build$(PY_ASAN_INFIX)
 # CFLAGS given to its make take the place of all of Python's own: the two -f ones are what it is written for
-PYTHON_CFLAGS = -g -O3 -DNDEBUG -fwrapv -fno-strict-aliasing
+PYTHON_CFLAGS = -g -O3 -DNDEBUG -fwrapv -fno-strict-aliasing -fno-semantic-interposition
 
 WARNING_FLAGS = \
 	-Wall \
@@ -185,6 +189,15 @@ LTO_CFLAGS = -flto
 LTO_LDFLAGS = -flto=auto
 endif
 
+# Counted or laid out otherwise the code has the compiler take set variables for unset: told, not an error
+PGO_GEN_CFLAGS = -fprofile-generate=$(PGO_DIR) -fprofile-update=prefer-atomic -Wno-error=maybe-uninitialized
+PGO_GEN_LDFLAGS = -fprofile-generate=$(PGO_DIR)
+# What the run did not get to is built for speed all the same, and a source changed since only loses by it
+PGO_USE_CFLAGS = -fprofile-use=$(PGO_DIR) -fprofile-correction -fprofile-partial-training \
+	-Wno-missing-profile -Wno-coverage-mismatch -Wno-error=maybe-uninitialized
+PGO_CFLAGS = $(PGO_$(PGO)_CFLAGS)
+PGO_LDFLAGS = $(PGO_$(PGO)_LDFLAGS)
+
 CFLAGS = \
 	-I$(GLEW_SRC)/include \
 	-I$(SDL2_SRC)/include \
@@ -199,6 +212,7 @@ CFLAGS = \
 	$(TSAN_CFLAGS) \
 	$(WARNING_FLAGS) \
 	$(LTO_CFLAGS) \
+	$(PGO_CFLAGS) \
 	$(EXTRA_FLAGS)
 
 LDFLAGS = \
@@ -209,6 +223,7 @@ LDFLAGS = \
 	$(ASAN_LDFLAGS) \
 	$(TSAN_LDFLAGS) \
 	$(LTO_LDFLAGS) \
+	$(PGO_LDFLAGS) \
 	$(PLAT_LDFLAGS)
 
 DEPS = \
@@ -252,7 +267,7 @@ endif
 		--without-signal-module \
 		$(PY_ASAN_CONFIG) \
 	&& cp ./pyconfig.h ../Include/. \
-	&& make $(PYTHON_TARGET) CFLAGS="$(PYTHON_CFLAGS) $(PYTHON_DEFS) $(ASAN_CFLAGS)" LDFLAGS="$(PYTHON_LDFLAGS) $(ASAN_LDFLAGS)" INSTSONAME=libpython2.7$(PY_ASAN_INFIX).so.1.0
+	&& make $(PYTHON_TARGET) CFLAGS="$(PYTHON_CFLAGS) $(PYTHON_DEFS) $(ASAN_CFLAGS) $(PGO_CFLAGS)" LDFLAGS="$(PYTHON_LDFLAGS) $(ASAN_LDFLAGS) $(PGO_LDFLAGS)" INSTSONAME=libpython2.7$(PY_ASAN_INFIX).so.1.0
 	cp $(PYTHON_BUILD)/$(PYTHON_TARGET) $@
 
 ./lib/$(OPENAL_LIB):
@@ -281,6 +296,11 @@ endif
 
 deps: $(DEPS)
 
+# Python alone, built anew, as for a PGO that its library was not built with
+python:
+	rm -rf $(PYTHON_BUILD) ./lib/$(PYTHON_LIB)
+	$(MAKE) ./lib/$(PYTHON_LIB)
+
 $(PF_SRC_OBJS): ./obj/%.o: ./src/%.c
 	@mkdir -p $(dir $@)
 	@printf "%-8s %s\n" "[CC]" $@
@@ -305,7 +325,7 @@ endif
 
 -include $(PF_DEPS)
 
-.PHONY: pf clean run run_editor clean_deps launchers .FORCE
+.PHONY: pf python clean run run_editor clean_deps launchers .FORCE
 
 pf: $(BIN)
 
