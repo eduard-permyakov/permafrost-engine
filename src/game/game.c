@@ -63,7 +63,7 @@
 #include "posts.h"
 #include "chain.h"
 #include "duty.h"
-#include "flight.h"
+#include "entity_path.h"
 #include "snapshot.h"
 #include "det.h"
 #include "../render/public/render.h"
@@ -2698,7 +2698,7 @@ void G_ClearState(void)
     CamPan_Clear();
     CamPan_ClearPaths();
     s_gs.haze = HAZE_DEFAULT;
-    G_Flight_Clear();
+    G_EntityPath_Clear();
     g_remove_queued_from_sim();
     g_remove_queued();
 
@@ -3227,7 +3227,7 @@ void G_SimTickBegin(void)
      * same point of every run
      */
     g_remove_queued_from_sim();
-    G_Flight_Tick();
+    G_EntityPath_Tick();
 
     uint64_t st0 = SDL_GetPerformanceCounter();
     A_Tick();
@@ -4049,7 +4049,7 @@ bool G_RemoveEntity(uint32_t uid)
     G_Chain_Withdraw(uid);
     G_Group_RemoveEntity(uid);
     G_Duty_RemoveEntity(uid);
-    G_Flight_RemoveEntity(uid);
+    G_EntityPath_RemoveEntity(uid);
     Move_Wander_RemoveEntity(uid);
     G_Region_RemoveEnt(uid);
     G_Pos_Delete(uid);
@@ -4839,7 +4839,7 @@ void G_Zombiefy(uint32_t uid, bool invis)
     G_Provision_RemoveEntity(uid);
     G_Group_RemoveEntity(uid);
     G_Duty_RemoveEntity(uid);
-    G_Flight_RemoveEntity(uid);
+    G_EntityPath_RemoveEntity(uid);
     Move_Wander_RemoveEntity(uid);
 
     G_SetVisionRange(uid, 0.0f);
@@ -5276,7 +5276,7 @@ bool G_SaveGlobalState(SDL_RWops *stream)
     };
     CHK_TRUE_RET(Attr_Write(stream, &sim_tick, "sim_tick"));
 
-    if(!G_Flight_SaveState(stream))
+    if(!G_EntityPath_SaveState(stream))
         return false;
     if(!CamPan_SaveState(stream))
         return false;
@@ -5458,7 +5458,7 @@ bool G_LoadGlobalState(SDL_RWops *stream)
         LF_STORE(&s_sim_tick, (uint64_t)(uint32_t)attr.val.as_int, LF_RLX);
     }
 
-    if(Attr_NextKeyIs(stream, "num_flights") && !G_Flight_LoadState(stream))
+    if(Attr_NextKeyIs(stream, "num_flights") && !G_EntityPath_LoadState(stream))
         return false;
     if(Attr_NextKeyIs(stream, "cam_num_paths") && !CamPan_LoadState(stream))
         return false;

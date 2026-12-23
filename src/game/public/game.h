@@ -808,19 +808,19 @@ void  G_Combat_SetDamageTable(const float *mult, int nrows, int ncols);
 void  G_Combat_GetDamageTable(float *out_mult);
 
 /*###########################################################################*/
-/* GAME FLIGHT                                                               */
+/* GAME ENTITY PATH                                                          */
 /*###########################################################################*/
 
 /* Takes an entity the movement does not move along a smooth path, facing the way
  * it goes and leaning into its turns by up to 'bank' degrees. The path is from
  * where it stands through 'points'. 'leg_ms' is how long it takes to reach each
  * from the one before, or NULL for the legs to share 'duration_ms' by their
- * lengths. An eased flight starts and ends at rest.
+ * lengths. An eased path starts and ends at rest.
  */
-bool           G_Flight_Start(uint32_t uid, const vec3_t *points, size_t npoints,
-                              const float *leg_ms, float duration_ms, float bank, bool ease);
-void           G_Flight_Stop(uint32_t uid);
-bool           G_Flight_Active(uint32_t uid);
+bool           G_EntityPath_Start(uint32_t uid, const vec3_t *points, size_t npoints,
+                                  const float *leg_ms, float duration_ms, float bank, bool ease);
+void           G_EntityPath_Stop(uint32_t uid);
+bool           G_EntityPath_Active(uint32_t uid);
 
 /*###########################################################################*/
 /* GAME POSITION                                                             */

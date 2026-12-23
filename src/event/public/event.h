@@ -155,7 +155,7 @@ enum eventtype{
     EVENT_INPUT_REPLAY_ENDED,
     /* The argument is the pan's ID and whether it reached its end */
     EVENT_CAMERA_PAN_FINISHED,
-    EVENT_ENTITY_FLIGHT_FINISHED,
+    EVENT_ENTITY_PATH_FINISHED,
 
     EVENT_ENGINE_LAST = 0x1ffff,
 };

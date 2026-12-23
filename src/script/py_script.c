@@ -9035,7 +9035,7 @@ void S_EventArgEncode(int event, int source, void *arg, struct script_event_arg 
     }
     case EVENT_GAME_SIMSTATE_CHANGED:
     case EVENT_CLUSTER_CHANGED:
-    case EVENT_ENTITY_FLIGHT_FINISHED:
+    case EVENT_ENTITY_PATH_FINISHED:
         out->i[0] = (intptr_t)arg;
         break;
     case EVENT_CAMERA_PAN_FINISHED:
@@ -9221,7 +9221,7 @@ script_opaque_t S_WrapEngineEventArg(int eventnum, const struct script_event_arg
     case EVENT_CAMERA_PAN_FINISHED:
         return Py_BuildValue("(lN)", (long)arg->i[0], PyBool_FromLong((long)arg->i[1]));
 
-    case EVENT_ENTITY_FLIGHT_FINISHED:
+    case EVENT_ENTITY_PATH_FINISHED:
         return PyBool_FromLong((long)arg->i[0]);
 
     case EVENT_PROJECTILE_HIT: {

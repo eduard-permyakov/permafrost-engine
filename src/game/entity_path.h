@@ -33,8 +33,8 @@
  *
  */
 
-#ifndef FLIGHT_H
-#define FLIGHT_H
+#ifndef ENTITY_PATH_H
+#define ENTITY_PATH_H
 
 #include "public/game.h"
 
@@ -43,15 +43,15 @@
 
 struct SDL_RWops;
 
-void G_Flight_Clear(void);
-void G_Flight_RemoveEntity(uint32_t uid);
-void G_Flight_Tick(void);
-/* Where an entity in flight is drawn between two ticks; false for any other.
+void G_EntityPath_Clear(void);
+void G_EntityPath_RemoveEntity(uint32_t uid);
+void G_EntityPath_Tick(void);
+/* Where an entity on a path is drawn between two ticks; false for any other.
  * Read-only: safe beside other readers.
  */
-bool G_Flight_RenderTransform(uint32_t uid, vec3_t *out_pos, quat_t *out_rot);
+bool G_EntityPath_RenderTransform(uint32_t uid, vec3_t *out_pos, quat_t *out_rot);
 
-bool G_Flight_SaveState(struct SDL_RWops *stream);
-bool G_Flight_LoadState(struct SDL_RWops *stream);
+bool G_EntityPath_SaveState(struct SDL_RWops *stream);
+bool G_EntityPath_LoadState(struct SDL_RWops *stream);
 
 #endif

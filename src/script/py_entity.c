@@ -69,8 +69,8 @@
 
 #define CHK_TRUE(_pred, _label) do{ if(!(_pred)) goto _label; }while(0)
 #define ARR_SIZE(a) (sizeof(a)/sizeof(a[0]))
-#define MAX_FLIGHT_POINTS   (4096)
-#define MAX_FLIGHT_MS       (24.0f * 60.0f * 60.0f * 1000.0f)
+#define MAX_PATH_POINTS     (4096)
+#define MAX_PATH_MS         (24.0f * 60.0f * 60.0f * 1000.0f)
 
 KHASH_MAP_INIT_INT(PyObject, PyObject*)
 
@@ -97,7 +97,7 @@ static long      PyEntity_hash(PyEntityObject *self);
 static PyObject *PyEntity_richcompare(PyObject *a, PyObject *b, int op);
 static void      PyEntity_dealloc(PyEntityObject *self);
 static PyObject *PyEntity_del(PyEntityObject *self);
-static PyObject *PyEntity_get_flying(PyEntityObject *self, void *closure);
+static PyObject *PyEntity_get_on_path(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_uid(PyEntityObject *self, void *closure);
 static PyObject *PyEntity_get_name(PyEntityObject *self, void *closure);
 static int       PyEntity_set_name(PyEntityObject *self, PyObject *value, void *closure);
@@ -132,8 +132,8 @@ static PyObject *PyEntity_select(PyEntityObject *self);
 static PyObject *PyEntity_deselect(PyEntityObject *self);
 static PyObject *PyEntity_stop(PyEntityObject *self);
 static PyObject *PyEntity_face_towards(PyEntityObject *self, PyObject *args);
-static PyObject *PyEntity_fly(PyEntityObject *self, PyObject *args, PyObject *kwargs);
-static PyObject *PyEntity_stop_flying(PyEntityObject *self);
+static PyObject *PyEntity_follow_path(PyEntityObject *self, PyObject *args, PyObject *kwargs);
+static PyObject *PyEntity_stop_path(PyEntityObject *self);
 static PyObject *PyEntity_set_model(PyEntityObject *self, PyObject *args);
 static PyObject *PyEntity_ping(PyEntityObject *self);
 static PyObject *PyEntity_zombiefy(PyEntityObject *self);
@@ -205,18 +205,18 @@ static PyMethodDef PyEntity_methods[] = {
     (PyCFunction)PyEntity_face_towards, METH_VARARGS,
     "Make the entity face towards the specified point."},
 
-    {"fly", 
-    (PyCFunction)PyEntity_fly, METH_VARARGS | METH_KEYWORDS,
+    {"follow_path", 
+    (PyCFunction)PyEntity_follow_path, METH_VARARGS | METH_KEYWORDS,
     "Take the entity smoothly from where it is through 'points', facing the way it goes. A point is "
-    "a tuple of 3 floats. Either give the 'duration' of the whole flight in milliseconds, which the "
+    "a tuple of 3 floats. Either give the 'duration' of the whole path in milliseconds, which the "
     "legs share by their lengths, or make 'points' a list of (point, milliseconds) tuples. It leans "
     "into its turns by up to 'bank' degrees. With 'ease' it starts and ends at rest. An "
-    "EVENT_ENTITY_FLIGHT_FINISHED event is sent to the entity at the end with whether it reached the "
-    "last point. A flight under way is replaced. Not for units, which have orders, nor buildings."},
+    "EVENT_ENTITY_PATH_FINISHED event is sent to the entity at the end with whether it reached the "
+    "last point. A path under way is replaced. Not for units, which have orders, nor buildings."},
 
-    {"stop_flying", 
-    (PyCFunction)PyEntity_stop_flying, METH_NOARGS,
-    "End the entity's flight where it is. Does nothing if it is not flying."},
+    {"stop_path", 
+    (PyCFunction)PyEntity_stop_path, METH_NOARGS,
+    "End the entity's path where it is. Does nothing if it is not on one."},
 
     {"set_model", 
     (PyCFunction)PyEntity_set_model, METH_VARARGS,
@@ -309,9 +309,9 @@ static PyMethodDef PyEntity_methods[] = {
 };
 
 static PyGetSetDef PyEntity_getset[] = {
-    {"flying",
-    (getter)PyEntity_get_flying, NULL,
-    "Whether the entity is being taken along a path by 'fly'.",
+    {"on_path",
+    (getter)PyEntity_get_on_path, NULL,
+    "Whether the entity is being taken along a path by 'follow_path'.",
     NULL},
     {"uid",
     (getter)PyEntity_get_uid, NULL,
@@ -2788,20 +2788,20 @@ static PyObject *PyEntity_face_towards(PyEntityObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
-static bool parse_flight_ms(PyObject *obj, float *out)
+static bool parse_path_ms(PyObject *obj, float *out)
 {
     double ms = PyFloat_AsDouble(obj);
     if(PyErr_Occurred())
         return false;
-    if(!(ms >= 1.0 && ms <= MAX_FLIGHT_MS)) {
-        PyErr_SetString(PyExc_ValueError, "A flight's times must be from 1 millisecond to 24 hours.");
+    if(!(ms >= 1.0 && ms <= MAX_PATH_MS)) {
+        PyErr_SetString(PyExc_ValueError, "A path's times must be from 1 millisecond to 24 hours.");
         return false;
     }
     *out = ms;
     return true;
 }
 
-static PyObject *PyEntity_fly(PyEntityObject *self, PyObject *args, PyObject *kwargs)
+static PyObject *PyEntity_follow_path(PyEntityObject *self, PyObject *args, PyObject *kwargs)
 {
     static char *kwlist[] = {"points", "duration", "bank", "ease", NULL};
     PyObject *points, *duration = Py_None, *ease = Py_False;
@@ -2815,7 +2815,7 @@ static PyObject *PyEntity_fly(PyEntityObject *self, PyObject *args, PyObject *kw
         return NULL;
     }
     if(G_FlagsGet(self->ent) & (ENTITY_FLAG_MOVABLE | ENTITY_FLAG_BUILDING)) {
-        PyErr_SetString(PyExc_RuntimeError, "Units and buildings cannot fly.");
+        PyErr_SetString(PyExc_RuntimeError, "Units and buildings cannot follow a path.");
         return NULL;
     }
     if(!(bank >= 0.0f && bank <= 90.0f)) {
@@ -2834,14 +2834,14 @@ static PyObject *PyEntity_fly(PyEntityObject *self, PyObject *args, PyObject *kw
     vec3_t *path = NULL;
     float *leg_ms = NULL;
     Py_ssize_t npoints = PySequence_Fast_GET_SIZE(seq);
-    if(npoints < 1 || npoints > MAX_FLIGHT_POINTS) {
-        PyErr_SetString(PyExc_ValueError, "A flight takes from 1 to 4096 points.");
+    if(npoints < 1 || npoints > MAX_PATH_POINTS) {
+        PyErr_SetString(PyExc_ValueError, "A path takes from 1 to 4096 points.");
         goto out;
     }
 
     bool timed = (duration == Py_None);
     float total_ms = 0.0f;
-    if(!timed && !parse_flight_ms(duration, &total_ms))
+    if(!timed && !parse_path_ms(duration, &total_ms))
         goto out;
 
     path = PF_CALLOC(npoints, sizeof(vec3_t));
@@ -2859,7 +2859,7 @@ static PyObject *PyEntity_fly(PyEntityObject *self, PyObject *args, PyObject *kw
                     "Without a duration, the points must be (point, milliseconds) tuples.");
                 goto out;
             }
-            if(!parse_flight_ms(PyTuple_GET_ITEM(point, 1), &leg_ms[i]))
+            if(!parse_path_ms(PyTuple_GET_ITEM(point, 1), &leg_ms[i]))
                 goto out;
             total_ms += leg_ms[i];
             point = PyTuple_GET_ITEM(point, 0);
@@ -2871,12 +2871,12 @@ static PyObject *PyEntity_fly(PyEntityObject *self, PyObject *args, PyObject *kw
             goto out;
         }
     }
-    if(total_ms > MAX_FLIGHT_MS) {
-        PyErr_SetString(PyExc_ValueError, "A flight may take no more than 24 hours.");
+    if(total_ms > MAX_PATH_MS) {
+        PyErr_SetString(PyExc_ValueError, "A path may take no more than 24 hours.");
         goto out;
     }
 
-    if(!G_Flight_Start(self->ent, path, npoints, timed ? leg_ms : NULL, total_ms, bank, eased)) {
+    if(!G_EntityPath_Start(self->ent, path, npoints, timed ? leg_ms : NULL, total_ms, bank, eased)) {
         PyErr_NoMemory();
         goto out;
     }
@@ -2890,15 +2890,15 @@ out:
     return ret;
 }
 
-static PyObject *PyEntity_stop_flying(PyEntityObject *self)
+static PyObject *PyEntity_stop_path(PyEntityObject *self)
 {
-    G_Flight_Stop(self->ent);
+    G_EntityPath_Stop(self->ent);
     Py_RETURN_NONE;
 }
 
-static PyObject *PyEntity_get_flying(PyEntityObject *self, void *closure)
+static PyObject *PyEntity_get_on_path(PyEntityObject *self, void *closure)
 {
-    return PyBool_FromLong(G_Flight_Active(self->ent));
+    return PyBool_FromLong(G_EntityPath_Active(self->ent));
 }
 
 static PyObject *PyEntity_set_model(PyEntityObject *self, PyObject *args)

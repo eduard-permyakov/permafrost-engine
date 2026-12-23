@@ -34,8 +34,8 @@
  */
 
 #define MEM_FILE_SYS MEM_SYS_GAME
-#define MEM_FILE_SUB MEM_SUB_GAME_FLIGHT
-#include "flight.h"
+#define MEM_FILE_SUB MEM_SUB_GAME_ENTITY_PATH
+#include "entity_path.h"
 #include "public/game.h"
 #include "../main.h"
 #include "../entity.h"
@@ -52,9 +52,9 @@
 #undef PF_MALLOC
 #undef PF_CALLOC
 #undef PF_REALLOC
-#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_GAME, MEM_SUB_GAME_FLIGHT)
-#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_GAME, MEM_SUB_GAME_FLIGHT)
-#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_GAME, MEM_SUB_GAME_FLIGHT)
+#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_GAME, MEM_SUB_GAME_ENTITY_PATH)
+#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_GAME, MEM_SUB_GAME_ENTITY_PATH)
+#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_GAME, MEM_SUB_GAME_ENTITY_PATH)
 
 #define ARR_SIZE(a)         (sizeof(a)/sizeof((a)[0]))
 #define MIN(a, b)           ((a) < (b) ? (a) : (b))
@@ -74,7 +74,7 @@
             return false;               \
     }while(0)
 
-struct flight{
+struct entity_path{
     uint32_t          uid;
     struct pose_curve curve;
     uint64_t          start_tick;
@@ -87,36 +87,36 @@ struct flight{
     quat_t            from_rot, to_rot;
 };
 
-VEC_TYPE(flight, struct flight)
-VEC_IMPL(static inline, flight, struct flight)
+VEC_TYPE(epath, struct entity_path)
+VEC_IMPL(static inline, epath, struct entity_path)
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
 /*****************************************************************************/
 
 /* In the order they were started, which is the order they are stepped in */
-static vec_flight_t s_flights;
+static vec_epath_t s_paths;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
 
-static struct flight *flight_get(uint32_t uid)
+static struct entity_path *path_get(uint32_t uid)
 {
-    for(int i = 0; i < vec_size(&s_flights); i++) {
-        if(vec_AT(&s_flights, i).uid == uid)
-            return &vec_AT(&s_flights, i);
+    for(int i = 0; i < vec_size(&s_paths); i++) {
+        if(vec_AT(&s_paths, i).uid == uid)
+            return &vec_AT(&s_paths, i);
     }
     return NULL;
 }
 
-static void flight_remove(int idx)
+static void path_remove(int idx)
 {
-    Pose_CurveFree(&vec_AT(&s_flights, idx).curve);
-    for(int i = idx; i < vec_size(&s_flights) - 1; i++) {
-        vec_AT(&s_flights, i) = vec_AT(&s_flights, i + 1);
+    Pose_CurveFree(&vec_AT(&s_paths, idx).curve);
+    for(int i = idx; i < vec_size(&s_paths) - 1; i++) {
+        vec_AT(&s_paths, i) = vec_AT(&s_paths, i + 1);
     }
-    s_flights.size--;
+    s_paths.size--;
 }
 
 static vec3_t path_delta(const struct pose_curve *curve, float from, float to)
@@ -139,13 +139,13 @@ static float flat_len(vec3_t delta)
 }
 
 /* The rotation of an entity that faces along its path and leans into its turns */
-static quat_t path_rotation(const struct flight *flight, float time)
+static quat_t path_rotation(const struct entity_path *path, float time)
 {
-    const struct pose_curve *curve = &flight->curve;
+    const struct pose_curve *curve = &path->curve;
     vec3_t ahead = path_delta(curve, time - FACE_TICKS, time + FACE_TICKS);
     float flat = flat_len(ahead);
     if(flat < EPSILON)
-        return flight->to_rot;
+        return path->to_rot;
 
     float climb = RAD_TO_DEG(atan2(ahead.y, flat));
     climb = MIN(MAX(climb, -MAX_CLIMB), MAX_CLIMB);
@@ -156,7 +156,7 @@ static quat_t path_rotation(const struct flight *flight, float time)
     if(flat_len(before) > EPSILON && flat_len(after) > EPSILON) {
         float turn = remainderf(heading_of(after) - heading_of(before), 360.0f);
         float rate = turn * SIM_TICK_HZ / TURN_TICKS;
-        lean = MIN(MAX(rate / FULL_BANK_TURN, -1.0f), 1.0f) * flight->bank;
+        lean = MIN(MAX(rate / FULL_BANK_TURN, -1.0f), 1.0f) * path->bank;
     }
 
     /* A growing heading is a turn to the left, and a positive roll lifts the left side */
@@ -173,33 +173,33 @@ static quat_t path_rotation(const struct flight *flight, float time)
     return ret;
 }
 
-static void flight_step(struct flight *flight)
+static void path_step(struct entity_path *path)
 {
-    float time = MIN(G_SimTick() - flight->start_tick, flight->duration);
-    flight->from_pos = flight->to_pos;
-    flight->from_rot = flight->to_rot;
-    flight->to_rot = path_rotation(flight, time);
-    flight->to_pos = Pose_CurveAt(&flight->curve, time).pos;
-    Entity_SetRot(flight->uid, flight->to_rot);
-    G_Pos_Set(flight->uid, flight->to_pos);
+    float time = MIN(G_SimTick() - path->start_tick, path->duration);
+    path->from_pos = path->to_pos;
+    path->from_rot = path->to_rot;
+    path->to_rot = path_rotation(path, time);
+    path->to_pos = Pose_CurveAt(&path->curve, time).pos;
+    Entity_SetRot(path->uid, path->to_rot);
+    G_Pos_Set(path->uid, path->to_pos);
 }
 
 static void notify_finished(uint32_t uid, bool finished)
 {
-    E_Entity_Notify(EVENT_ENTITY_FLIGHT_FINISHED, uid, (void*)(uintptr_t)finished, ES_ENGINE);
+    E_Entity_Notify(EVENT_ENTITY_PATH_FINISHED, uid, (void*)(uintptr_t)finished, ES_ENGINE);
 }
 
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
-bool G_Flight_Start(uint32_t uid, const vec3_t *points, size_t npoints, const float *leg_ms,
+bool G_EntityPath_Start(uint32_t uid, const vec3_t *points, size_t npoints, const float *leg_ms,
                     float duration_ms, float bank, bool ease)
 {
     ASSERT_IN_MAIN_THREAD();
     assert(npoints > 0);
 
-    struct flight flight = {
+    struct entity_path path = {
         .uid = uid,
         .start_tick = G_SimTick(),
         .bank = bank,
@@ -215,31 +215,31 @@ bool G_Flight_Start(uint32_t uid, const vec3_t *points, size_t npoints, const fl
     if(!poses || !times)
         goto out;
 
-    poses[0].pos = flight.to_pos;
+    poses[0].pos = path.to_pos;
     for(size_t i = 0; i < npoints; i++) {
         poses[i + 1].pos = points[i];
         if(leg_ms) {
             times[i + 1] = times[i] + leg_ms[i] * SIM_TICK_HZ / 1000.0f;
         }
     }
-    if(!Pose_CurveInit(&flight.curve, poses, npoints + 1, leg_ms ? times : NULL,
+    if(!Pose_CurveInit(&path.curve, poses, npoints + 1, leg_ms ? times : NULL,
         duration_ms * SIM_TICK_HZ / 1000.0f, ease))
         goto out;
-    flight.duration = MAX((int)ceilf(Pose_CurveDuration(&flight.curve)), 1);
+    path.duration = MAX((int)ceilf(Pose_CurveDuration(&path.curve)), 1);
 
-    struct flight *old = flight_get(uid);
+    struct entity_path *old = path_get(uid);
     if(old) {
-        /* One flight after another is drawn on from the last one's step */
-        flight.from_pos = old->from_pos;
-        flight.from_rot = old->from_rot;
+        /* One path after another is drawn on from the last one's step */
+        path.from_pos = old->from_pos;
+        path.from_rot = old->from_rot;
         bool done = old->done;
         Pose_CurveFree(&old->curve);
-        *old = flight;
+        *old = path;
         if(!done) {
             notify_finished(uid, false);
         }
-    }else if(!vec_flight_push(&s_flights, flight)) {
-        Pose_CurveFree(&flight.curve);
+    }else if(!vec_epath_push(&s_paths, path)) {
+        Pose_CurveFree(&path.curve);
         goto out;
     }
     ret = true;
@@ -250,133 +250,133 @@ out:
     return ret;
 }
 
-void G_Flight_Stop(uint32_t uid)
+void G_EntityPath_Stop(uint32_t uid)
 {
     ASSERT_IN_MAIN_THREAD();
-    struct flight *flight = flight_get(uid);
-    if(!flight || flight->done)
+    struct entity_path *path = path_get(uid);
+    if(!path || path->done)
         return;
-    flight->done = true;
+    path->done = true;
     notify_finished(uid, false);
 }
 
-bool G_Flight_Active(uint32_t uid)
+bool G_EntityPath_Active(uint32_t uid)
 {
     ASSERT_IN_MAIN_THREAD();
-    const struct flight *flight = flight_get(uid);
-    return flight && !flight->done;
+    const struct entity_path *path = path_get(uid);
+    return path && !path->done;
 }
 
-void G_Flight_Clear(void)
+void G_EntityPath_Clear(void)
 {
-    for(int i = 0; i < vec_size(&s_flights); i++) {
-        Pose_CurveFree(&vec_AT(&s_flights, i).curve);
+    for(int i = 0; i < vec_size(&s_paths); i++) {
+        Pose_CurveFree(&vec_AT(&s_paths, i).curve);
     }
-    vec_flight_destroy(&s_flights);
-    vec_flight_init(&s_flights);
+    vec_epath_destroy(&s_paths);
+    vec_epath_init(&s_paths);
 }
 
-void G_Flight_RemoveEntity(uint32_t uid)
+void G_EntityPath_RemoveEntity(uint32_t uid)
 {
-    for(int i = 0; i < vec_size(&s_flights); i++) {
-        if(vec_AT(&s_flights, i).uid == uid) {
-            flight_remove(i);
+    for(int i = 0; i < vec_size(&s_paths); i++) {
+        if(vec_AT(&s_paths, i).uid == uid) {
+            path_remove(i);
             return;
         }
     }
 }
 
-void G_Flight_Tick(void)
+void G_EntityPath_Tick(void)
 {
     ASSERT_IN_MAIN_THREAD();
-    for(int i = vec_size(&s_flights) - 1; i >= 0; i--) {
-        const struct flight *flight = &vec_AT(&s_flights, i);
-        if(flight->done || !G_EntityExists(flight->uid)) {
-            flight_remove(i);
+    for(int i = vec_size(&s_paths) - 1; i >= 0; i--) {
+        const struct entity_path *path = &vec_AT(&s_paths, i);
+        if(path->done || !G_EntityExists(path->uid)) {
+            path_remove(i);
         }
     }
-    for(int i = 0; i < vec_size(&s_flights); i++) {
-        struct flight *flight = &vec_AT(&s_flights, i);
-        flight_step(flight);
-        if(G_SimTick() - flight->start_tick >= flight->duration) {
-            flight->done = true;
-            notify_finished(flight->uid, true);
+    for(int i = 0; i < vec_size(&s_paths); i++) {
+        struct entity_path *path = &vec_AT(&s_paths, i);
+        path_step(path);
+        if(G_SimTick() - path->start_tick >= path->duration) {
+            path->done = true;
+            notify_finished(path->uid, true);
         }
     }
 }
 
-bool G_Flight_RenderTransform(uint32_t uid, vec3_t *out_pos, quat_t *out_rot)
+bool G_EntityPath_RenderTransform(uint32_t uid, vec3_t *out_pos, quat_t *out_rot)
 {
-    if(vec_size(&s_flights) == 0)
+    if(vec_size(&s_paths) == 0)
         return false;
-    const struct flight *flight = flight_get(uid);
-    if(!flight)
+    const struct entity_path *path = path_get(uid);
+    if(!path)
         return false;
 
     /* A script may have put it elsewhere since the step */
     vec3_t pos = G_Pos_Get(uid);
-    if(pos.x != flight->to_pos.x || pos.y != flight->to_pos.y || pos.z != flight->to_pos.z)
+    if(pos.x != path->to_pos.x || pos.y != path->to_pos.y || pos.z != path->to_pos.z)
         return false;
 
     float fraction = G_SimTickFraction();
-    vec3_t from = flight->from_pos, to = flight->to_pos, delta;
+    vec3_t from = path->from_pos, to = path->to_pos, delta;
     PFM_Vec3_Sub(&to, &from, &delta);
     PFM_Vec3_Scale(&delta, fraction, &delta);
     PFM_Vec3_Add(&from, &delta, out_pos);
 
-    quat_t from_rot = flight->from_rot, to_rot = flight->to_rot;
+    quat_t from_rot = path->from_rot, to_rot = path->to_rot;
     *out_rot = PFM_Quat_Slerp(&from_rot, &to_rot, fraction);
     return true;
 }
 
-bool G_Flight_SaveState(struct SDL_RWops *stream)
+bool G_EntityPath_SaveState(struct SDL_RWops *stream)
 {
-    struct attr num_flights = (struct attr){
+    struct attr num_paths = (struct attr){
         .type = TYPE_INT,
-        .val.as_int = vec_size(&s_flights)
+        .val.as_int = vec_size(&s_paths)
     };
-    CHK_TRUE_RET(Attr_Write(stream, &num_flights, "num_flights"));
+    CHK_TRUE_RET(Attr_Write(stream, &num_paths, "num_flights"));
 
-    for(int i = 0; i < vec_size(&s_flights); i++) {
-        const struct flight *flight = &vec_AT(&s_flights, i);
+    for(int i = 0; i < vec_size(&s_paths); i++) {
+        const struct entity_path *path = &vec_AT(&s_paths, i);
         struct attr attrs[] = {
-            {.type = TYPE_INT,   .val.as_int = flight->uid},
-            {.type = TYPE_INT,   .val.as_int = G_SimTick() - flight->start_tick},
-            {.type = TYPE_INT,   .val.as_int = flight->duration},
-            {.type = TYPE_FLOAT, .val.as_float = flight->bank},
-            {.type = TYPE_BOOL,  .val.as_bool = flight->done},
-            {.type = TYPE_VEC3,  .val.as_vec3 = flight->from_pos},
-            {.type = TYPE_VEC3,  .val.as_vec3 = flight->to_pos},
-            {.type = TYPE_QUAT,  .val.as_quat = flight->from_rot},
-            {.type = TYPE_QUAT,  .val.as_quat = flight->to_rot},
+            {.type = TYPE_INT,   .val.as_int = path->uid},
+            {.type = TYPE_INT,   .val.as_int = G_SimTick() - path->start_tick},
+            {.type = TYPE_INT,   .val.as_int = path->duration},
+            {.type = TYPE_FLOAT, .val.as_float = path->bank},
+            {.type = TYPE_BOOL,  .val.as_bool = path->done},
+            {.type = TYPE_VEC3,  .val.as_vec3 = path->from_pos},
+            {.type = TYPE_VEC3,  .val.as_vec3 = path->to_pos},
+            {.type = TYPE_QUAT,  .val.as_quat = path->from_rot},
+            {.type = TYPE_QUAT,  .val.as_quat = path->to_rot},
         };
         for(int j = 0; j < ARR_SIZE(attrs); j++) {
             CHK_TRUE_RET(Attr_Write(stream, &attrs[j], "flight"));
         }
-        CHK_TRUE_RET(Pose_CurveSave(&flight->curve, stream));
+        CHK_TRUE_RET(Pose_CurveSave(&path->curve, stream));
     }
     return true;
 }
 
-bool G_Flight_LoadState(struct SDL_RWops *stream)
+bool G_EntityPath_LoadState(struct SDL_RWops *stream)
 {
     struct attr attr;
-    G_Flight_Clear();
+    G_EntityPath_Clear();
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
-    const int num_flights = attr.val.as_int;
+    const int num_paths = attr.val.as_int;
 
     const int types[] = {TYPE_INT, TYPE_INT, TYPE_INT, TYPE_FLOAT, TYPE_BOOL,
                          TYPE_VEC3, TYPE_VEC3, TYPE_QUAT, TYPE_QUAT};
-    for(int i = 0; i < num_flights; i++) {
+    for(int i = 0; i < num_paths; i++) {
 
         struct attr attrs[ARR_SIZE(types)];
         for(int j = 0; j < ARR_SIZE(types); j++) {
             CHK_TRUE_RET(Attr_Parse(stream, &attrs[j], true));
             CHK_TRUE_RET(attrs[j].type == types[j]);
         }
-        struct flight flight = {
+        struct entity_path path = {
             .uid = attrs[0].val.as_int,
             .start_tick = G_SimTick() - attrs[1].val.as_int,
             .duration = attrs[2].val.as_int,
@@ -387,9 +387,9 @@ bool G_Flight_LoadState(struct SDL_RWops *stream)
             .from_rot = attrs[7].val.as_quat,
             .to_rot = attrs[8].val.as_quat,
         };
-        CHK_TRUE_RET(Pose_CurveLoad(&flight.curve, stream));
-        if(!vec_flight_push(&s_flights, flight)) {
-            Pose_CurveFree(&flight.curve);
+        CHK_TRUE_RET(Pose_CurveLoad(&path.curve, stream));
+        if(!vec_epath_push(&s_paths, path)) {
+            Pose_CurveFree(&path.curve);
             return false;
         }
     }

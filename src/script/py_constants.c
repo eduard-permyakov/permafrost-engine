@@ -822,7 +822,7 @@ static void s_expose_event_constants(PyObject *module)
     PY_EXPOSE_ENUM(module, EVENT_POST_MANNED);
     PY_EXPOSE_ENUM(module, EVENT_DUTY_CHANGED);
     PY_EXPOSE_ENUM(module, EVENT_CAMERA_PAN_FINISHED);
-    PY_EXPOSE_ENUM(module, EVENT_ENTITY_FLIGHT_FINISHED);
+    PY_EXPOSE_ENUM(module, EVENT_ENTITY_PATH_FINISHED);
     PY_EXPOSE_ENUM(module, EVENT_ENGINE_LAST);
 }
 
