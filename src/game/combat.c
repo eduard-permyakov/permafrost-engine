@@ -126,6 +126,7 @@
 #define X_BINS_PER_CHUNK             (8)
 #define Z_BINS_PER_CHUNK             (8)
 #define MAX_COMBAT_TASKS             (64)
+#define VIEW_FILL_CHUNK              (128)
 #define DEFAULT_CORPSE_DURATION_SECS (30)
 #define COMBAT_SNAP_SECTIONS         (SNAP_SECTION(SNAP_FACTION_IDS) | SNAP_SECTION(SNAP_POSITIONS)    \
                                     | SNAP_SECTION(SNAP_POS_GRID) | SNAP_SECTION(SNAP_SEL_RADIUSES)   \
@@ -1022,6 +1023,35 @@ static bool view_grow(size_t nents, uint32_t max_uid)
     return true;
 }
 
+/* Each entity's own, read while the main thread waits */
+static void view_fill_range(int begin, int end, void *arg)
+{
+    for(int i = begin; i <= end; i++) {
+        uint32_t uid = s_view.ents[i].uid;
+        vec3_t pos = G_Pos_Get(uid);
+        uint32_t flags = G_FlagsGet(uid);
+        uint8_t bstate = 0;
+        if(flags & ENTITY_FLAG_BUILDING) {
+            bstate |= G_Building_IsFounded(uid) ? VIEW_FOUNDED : 0;
+            bstate |= G_Building_IsCompleted(uid) ? VIEW_COMPLETED : 0;
+        }
+        s_view.states[i] = kh_value(s_entity_state_table, kh_get(state, s_entity_state_table, uid));
+        s_view.ents[i] = (struct view_ent){
+            .xz = (vec2_t){pos.x, pos.z},
+            .flags = flags,
+            .faction_id = G_GetFactionID(uid),
+            .bstate = bstate,
+            .y = pos.y,
+            .sel_radius = G_GetSelectionRadius(uid),
+            .rot = Entity_GetRot(uid),
+            .scale = Entity_GetScale(uid),
+            .aabb = AL_EntityGet(uid)->identity_aabb,
+            .cs = &s_view.states[i],
+            .uid = uid,
+        };
+    }
+}
+
 /* The view of the work about to be submitted, from the live state that the
  * snapshot was just published from
  */
@@ -1039,34 +1069,10 @@ static void view_build(void)
         uint32_t uid = kh_key(s_entity_state_table, k);
         if(!view_grow(s_view.nents + 1, uid))
             break;
-
-        vec3_t pos = G_Pos_Get(uid);
-        uint32_t flags = G_FlagsGet(uid);
-        uint8_t bstate = 0;
-        if(flags & ENTITY_FLAG_BUILDING) {
-            bstate |= G_Building_IsFounded(uid) ? VIEW_FOUNDED : 0;
-            bstate |= G_Building_IsCompleted(uid) ? VIEW_COMPLETED : 0;
-        }
-        s_view.ents[s_view.nents++] = (struct view_ent){
-            .xz = (vec2_t){pos.x, pos.z},
-            .flags = flags,
-            .faction_id = G_GetFactionID(uid),
-            .bstate = bstate,
-            .y = pos.y,
-            .sel_radius = G_GetSelectionRadius(uid),
-            .rot = Entity_GetRot(uid),
-            .scale = Entity_GetScale(uid),
-            .aabb = AL_EntityGet(uid)->identity_aabb,
-            .uid = uid,
-        };
+        s_view.ents[s_view.nents++].uid = uid;
         s_view.slot_by_uid[uid] = s_view.nents;
     }
-    /* Pointed at once the array has stopped growing */
-    for(size_t i = 0; i < s_view.nents; i++) {
-        uint32_t uid = s_view.ents[i].uid;
-        s_view.states[i] = kh_value(s_entity_state_table, kh_get(state, s_entity_state_table, uid));
-        s_view.ents[i].cs = &s_view.states[i];
-    }
+    Sched_ParallelFor(view_fill_range, NULL, s_view.nents, VIEW_FILL_CHUNK);
 
     uint16_t facs = s_combat_work.gamestate.factions;
     for(int i = 0; facs; facs >>= 1, i++) {
