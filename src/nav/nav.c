@@ -1388,42 +1388,52 @@ static void n_update_blockers(struct nav_private *priv, enum nav_layer layer, in
     if(faction_id < 0 || faction_id >= MAX_FACTIONS)
         return;
 
+    const struct nav_window window = priv->window;
+    khash_t(coord) *set = priv->dirty_chunks[layer];
+    struct nav_chunk *chunk = NULL;
+    int chunk_r = -1, chunk_c = -1;
+    bool dirtied = false;
+
     for(int i = 0; i < ntds; i++) {
-    
-        volatile struct tile_desc curr = tds[i];
-        if(curr.chunk_r < priv->window.min_r || curr.chunk_r > priv->window.max_r
-        || curr.chunk_c < priv->window.min_c || curr.chunk_c > priv->window.max_c)
+
+        const struct tile_desc curr = tds[i];
+        /* The tiles come in runs of one chunk */
+        if(curr.chunk_r != chunk_r || curr.chunk_c != chunk_c) {
+            chunk_r = curr.chunk_r;
+            chunk_c = curr.chunk_c;
+            const bool inside = (chunk_r >= window.min_r && chunk_r <= window.max_r
+                              && chunk_c >= window.min_c && chunk_c <= window.max_c);
+            chunk = inside ? &priv->chunks[layer][IDX(chunk_r, priv->width, chunk_c)] : NULL;
+            dirtied = false;
+        }
+        if(!chunk)
             continue;
 
-        struct nav_chunk *chunk = 
-            &priv->chunks[layer][IDX(curr.chunk_r, priv->width, curr.chunk_c)];
+        const int prev_val = chunk->blockers[curr.tile_r][curr.tile_c];
+        const int val = prev_val + ref_delta;
+        assert(val >= 0);
+        assert(val < 16383);
 
-        assert(ref_delta < 0 ? chunk->blockers[curr.tile_r][curr.tile_c] >= -ref_delta : true);
-        assert(ref_delta > 0 ? chunk->blockers[curr.tile_r][curr.tile_c] < (16384 - ref_delta) 
-                             : true);
-
-        int prev_val = chunk->blockers[curr.tile_r][curr.tile_c];
-        chunk->blockers[curr.tile_r][curr.tile_c] += ref_delta;
+        chunk->blockers[curr.tile_r][curr.tile_c] = val;
         chunk->factions[faction_id][curr.tile_r][curr.tile_c] += ref_delta;
         if(is_static)
             chunk->static_blockers[curr.tile_r][curr.tile_c] += ref_delta;
-        assert(chunk->blockers[curr.tile_r][curr.tile_c] < 16383);
 
-        int val = chunk->blockers[curr.tile_r][curr.tile_c];
         if(val == 0 && prev_val > 0)
             chunk->freed_gen[curr.tile_r / FREED_CELL_TILES][curr.tile_c / FREED_CELL_TILES]++;
-        if(!!val != !!prev_val) { /* The tile changed states between occupied/non-occupied */
+        /* The tile changed states between occupied/non-occupied */
+        if(!!val != !!prev_val && !dirtied) {
 
             int ret;
-            uint32_t key = ((((uint32_t)curr.chunk_r) & 0xffff) << 16) 
-                          | (((uint32_t)curr.chunk_c) & 0xffff);
+            uint32_t key = ((((uint32_t)chunk_r) & 0xffff) << 16)
+                          | (((uint32_t)chunk_c) & 0xffff);
 
-            khash_t(coord) *set = priv->dirty_chunks[layer];
             kh_put(coord, set, key, &ret);
             assert(ret != -1);
 
             priv->local_islands_dirty[layer] = true;
             priv->edge_chunks_dirty[layer] = true;
+            dirtied = true;
         }
     }
 }
@@ -8007,7 +8017,7 @@ bool N_ObjReachableNowOBB(void *nav_private, enum nav_layer layer, vec3_t map_po
     PERF_ENTER();
     assert(Sched_UsingBigStack());
 
-    enum{ MAX_COMPONENTS = 64, MAX_ISLANDS = 32, CROWD_RINGS = 2 };
+    enum{ MAX_COMPONENTS = 64, MAX_ISLANDS = 32, CROWD_RINGS = 2, FIRST_TILES = 4 };
     struct nav_private *priv = nav_private;
     struct map_resolution res;
     N_GetResolution(priv, &res);
@@ -8021,7 +8031,9 @@ bool N_ObjReachableNowOBB(void *nav_private, enum nav_layer layer, vec3_t map_po
     int nsrc = n_island_components(priv, layer, src, MAX_COMPONENTS, src_comps);
 
     struct tile_desc tds[2048];
-    size_t ntiles = M_Tile_AllUnderObj(map_pos, res, obb, tds, ARR_SIZE(tds));
+    /* Any one tile settles it, and the first few along a wall nearly always do:
+     * the rest of the footprint is only found when they have not */
+    size_t ntiles = M_Tile_AllUnderObj(map_pos, res, obb, tds, FIRST_TILES);
     /* Past a ring of units standing at its walls, which step aside, but not past
      * the next building over */
     const int reach = 1 + n_layer_rings(layer) + CROWD_RINGS;
@@ -8030,6 +8042,9 @@ bool N_ObjReachableNowOBB(void *nav_private, enum nav_layer layer, vec3_t map_po
     int nseen = 0;
 
     for(int i = 0; i < ntiles; i++) {
+        if(i == FIRST_TILES - 1) {
+            ntiles = M_Tile_AllUnderObj(map_pos, res, obb, tds, ARR_SIZE(tds));
+        }
         for(int dr = -reach; dr <= reach; dr++) {
         for(int dc = -reach; dc <= reach; dc++) {
 

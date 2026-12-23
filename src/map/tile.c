@@ -589,7 +589,7 @@ size_t M_Tile_AllUnderObj(vec3_t map_pos, struct map_resolution res, const struc
 
         min_rows[i] = (struct row_desc){res.chunk_h-1, res.tile_h-1};
         max_rows[i] = (struct row_desc){0,0};
-        min_cols[i] = (struct col_desc){res.chunk_w-1, res.chunk_w-1};
+        min_cols[i] = (struct col_desc){res.chunk_w-1, res.tile_w-1};
         max_cols[i] = (struct col_desc){0,0};
 
         size_t num_tiles = M_Tile_LineSupercoverTilesSorted(res, map_pos, xz_line_segs[i], out + ret, maxout - ret);
