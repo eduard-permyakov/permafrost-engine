@@ -115,6 +115,8 @@ static void los_defer_create(struct nav_private *priv, vec3_t map_pos, dest_id_t
 
 #define IDX(r, width, c)   ((r) * (width) + (c))
 #define PUBLISH_SPAN_PAGES (256)
+/* With more than one chunk in this many changed, no page of the writer is kept */
+#define PUBLISH_KEEP_FRACTION    (4)
 #define ARR_SIZE(a)              (sizeof(a)/sizeof(a[0]))
 
 #define MIN(a, b)                ((a) < (b) ? (a) : (b))
@@ -4313,8 +4315,8 @@ static void n_publish_range(int begin, int end, void *arg)
     pf_cow_publish(ctx->cow, ctx->spans + begin, end - begin + 1);
 }
 
-/* The ranges are merged into spans of whole pages that share none, and these
- * are cut into pieces published in parallel.
+/* The ranges are cut into spans of whole pages that share none, published in
+ * parallel.
  */
 static void nav_publish(struct nav_private *priv, struct cow_range *ranges, size_t n)
 {
@@ -4325,24 +4327,16 @@ static void nav_publish(struct nav_private *priv, struct cow_range *ranges, size
     qsort(ranges, n, sizeof(struct cow_range), cmp_range_off);
     vec_crange_reset(&s_pub_spans);
 
-    size_t i = 0;
-    while(i < n) {
-        if(ranges[i].len == 0) {
-            i++;
-            continue;
-        }
-        size_t begin = ranges[i].off & ~(ps - 1);
+    size_t done = 0;
+    for(size_t i = 0; i < n; i++) {
+        size_t begin = MAX(ranges[i].off & ~(ps - 1), done);
         size_t end = (ranges[i].off + ranges[i].len + ps - 1) & ~(ps - 1);
-        for(i++; i < n && (ranges[i].off & ~(ps - 1)) <= end; i++) {
-            if(ranges[i].len == 0)
-                continue;
-            end = MAX(end, (ranges[i].off + ranges[i].len + ps - 1) & ~(ps - 1));
-        }
         for(size_t off = begin; off < end; off += PUBLISH_SPAN_PAGES * ps) {
             vec_crange_push(&s_pub_spans, (struct cow_range){
-                off, MIN(PUBLISH_SPAN_PAGES * ps, end - off)
+                off, MIN(PUBLISH_SPAN_PAGES * ps, end - off), ranges[i].keep
             });
         }
+        done = MAX(done, end);
     }
 
     struct publish_ctx ctx = {
@@ -4467,6 +4461,9 @@ void N_Update(void *nav_private)
      * them: whole layers where roads changed, and elsewhere the dirty chunks and
      * those with a portal whose component changed. */
     PERF_PUSH("publish");
+    /* The tiles' counts change every tick where units stand, so the writer keeps those
+     * pages; not after a load, which touches those of the whole map. */
+    bool keep = nupdates <= NAV_LAYER_MAX * layer_chunks / PUBLISH_KEEP_FRACTION;
     vec_crange_reset(&s_pub_ranges);
     for(int layer = 0; layer < NAV_LAYER_MAX; layer++) {
 
@@ -4492,9 +4489,11 @@ void N_Update(void *nav_private)
             uint32_t key = kh_key(set, i);
             struct coord curr = (struct coord){ key >> 16, key & 0xffff };
             size_t idx = IDX(curr.r, priv->width, curr.c);
+            size_t off = ((size_t)layer * layer_chunks + idx) * sizeof(struct nav_chunk);
+            size_t counts = offsetof(struct nav_chunk, blockers);
+            vec_crange_push(&s_pub_ranges, (struct cow_range){ off, counts, false });
             vec_crange_push(&s_pub_ranges, (struct cow_range){
-                ((size_t)layer * layer_chunks + idx) * sizeof(struct nav_chunk),
-                sizeof(struct nav_chunk)
+                off + counts, sizeof(struct nav_chunk) - counts, keep
             });
         }
     }

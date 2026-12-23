@@ -206,12 +206,12 @@ const void *pf_cow_reader_base(const struct pf_cow_region *region)
  * unwritten page still shares the canonical's page); on Windows via
  * QueryWorkingSetEx (a written copy-on-write page is no longer Shared).
  *
- * On Linux the committed pages are then dropped (MADV_DONTNEED) so they re-alias
- * the canonical and the next write to them faults fresh; on Windows there is no
- * cheap per-page reset for a copy-on-write view, so committed pages stay private
- * and are re-copied next publish.
+ * On Linux the committed pages are then dropped (MADV_DONTNEED), unless they are to
+ * be kept, so they re-alias the canonical and the next write to them faults fresh; on
+ * Windows there is no cheap per-page reset for a copy-on-write view, so committed pages
+ * stay private and are re-copied next publish.
  */
-static bool cow_commit_dirty_pages(struct pf_cow_region *region, size_t pstart, size_t pend)
+static bool cow_commit_dirty_pages(struct pf_cow_region *region, size_t pstart, size_t pend, bool keep)
 {
     size_t ps = cow_page_size();
     char *wbase = region->writer;
@@ -274,7 +274,7 @@ static bool cow_commit_dirty_pages(struct pf_cow_region *region, size_t pstart, 
             }else if(!dirty && run != (size_t)-1) {
                 size_t rend = base + k * ps;
                 memcpy(cbase + run, wbase + run, rend - run);
-                if(madvise(wbase + run, rend - run, MADV_DONTNEED) != 0)
+                if(!keep && madvise(wbase + run, rend - run, MADV_DONTNEED) != 0)
                     return false;
                 run = (size_t)-1;
             }
@@ -302,7 +302,7 @@ bool pf_cow_publish(struct pf_cow_region *region, const struct cow_range *dirty,
         if(pend > region->size)
             pend = region->size;
 
-        if(!cow_commit_dirty_pages(region, pstart, pend))
+        if(!cow_commit_dirty_pages(region, pstart, pend, dirty[i].keep))
             return false;
     }
     return true;

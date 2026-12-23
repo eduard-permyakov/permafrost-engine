@@ -64,6 +64,11 @@ struct pf_cow_region;
 struct cow_range{
     size_t off;
     size_t len;
+    /* The writer keeps its private copy of the pages it changed, for ranges written
+     * again and again: the next write to one takes no fault, for the memory of the
+     * page and copying it at every publish of the range.
+     */
+    bool   keep;
 };
 
 /* Create a region of at least 'size' bytes, rounded up to a page and
