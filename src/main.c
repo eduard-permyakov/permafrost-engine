@@ -1148,6 +1148,10 @@ int main(int argc, char **argv)
             Sched_Tick();
             render_status = render_thread_wait_done();
             Sched_QuiesceWorkers();
+            /* The loading screen's frame is drawn, and its memory goes back */
+            if(render_status == RSTAT_DONE) {
+                R_ClearWS(G_GetRenderWS());
+            }
             if(Sched_FutureIsReady(&s_request_done)) {
                 /* Kick off the rendering work */
                 G_SwapBuffers();

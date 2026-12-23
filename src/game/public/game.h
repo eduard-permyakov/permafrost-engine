@@ -334,6 +334,11 @@ bool            G_LoadEntityState(SDL_RWops *stream);
 
 struct render_workspace *G_GetSimWS(void);
 struct render_workspace *G_GetRenderWS(void);
+/* While on, what is drawn goes to the render thread's workspace. That of the
+ * simulation is not swapped while a session loads, and would keep every frame
+ * of the loading screen until the load is over.
+ */
+void                     G_LoadingFrame(bool on);
 bool                     G_MapLoaded(void);
 const struct map        *G_GetPrevTickMap(void);
 

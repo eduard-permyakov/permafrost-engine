@@ -188,6 +188,8 @@ static bool                s_view_reveal;
 static bool                s_view_swapped;
 static struct camera      *s_view_recorded_cam;
 static vec_entity_t        s_view_visible;
+/* Set while the loading screen draws its frame */
+static bool                s_loading_frame;
 static vec_obb_t           s_view_obbs;
 /* Per-frame stage times (us): fog, anim, cull, drawlist, map+ents, healthbars, minimap */
 static uint32_t         s_stage_us[7];
@@ -4896,7 +4898,15 @@ struct render_workspace *G_GetSimWS(void)
 {
     ASSERT_IN_MAIN_THREAD();
 
+    if(s_loading_frame)
+        return G_GetRenderWS();
     return &s_gs.ws[s_gs.curr_ws_idx];
+}
+
+void G_LoadingFrame(bool on)
+{
+    ASSERT_IN_MAIN_THREAD();
+    s_loading_frame = on;
 }
 
 struct render_workspace *G_GetRenderWS(void)

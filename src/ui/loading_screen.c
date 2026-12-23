@@ -44,6 +44,7 @@
 #include "../main.h"
 #include "../render/public/render.h"
 #include "../render/public/render_ctrl.h"
+#include "../game/public/game.h"
 #include "../lib/public/vec.h"
 #include "../perf/public/mem.h"
 #include "../lib/public/pf_string.h"
@@ -439,6 +440,7 @@ void UI_LoadingScreen_Shutdown(void)
  * commands in reverse order. */
 void UI_LoadingScreen_Tick(void)
 {
+    G_LoadingFrame(true);
     R_PushCmdImmediateFront((struct rcmd){ R_GL_SwapchainPresentLast, 0 });
     R_PushCmdImmediateFront((struct rcmd){ R_GL_EndFrame, 0 });
 
@@ -475,6 +477,7 @@ void UI_LoadingScreen_Tick(void)
         }
     });
     R_PushCmdImmediateFront((struct rcmd){ R_GL_BeginFrame, 0 });
+    G_LoadingFrame(false);
 }
 
 void UI_LoadingScreen_SetStatusText(char *fmt, ...)
