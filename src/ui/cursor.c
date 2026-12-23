@@ -168,6 +168,7 @@ static struct cursor_resource  s_cursors[_CURSOR_MAX];
 /* The cursor belongs to the window, which only the main thread may touch */
 struct sdl_cursor_call{
     SDL_Cursor  *cursor;
+    SDL_Cursor  *next;
     SDL_Surface *surface;
     int          hotx, hoty;
 };
@@ -180,6 +181,16 @@ static void sdl_set_cursor_main(void *arg)
 static void sdl_free_cursor_main(void *arg)
 {
     SDL_FreeCursor(((struct sdl_cursor_call*)arg)->cursor);
+}
+
+/* One freed while it is shown leaves the system's own in its place until another is set */
+static void sdl_replace_cursor_main(void *arg)
+{
+    struct sdl_cursor_call *call = arg;
+    if(call->cursor && SDL_GetCursor() == call->cursor) {
+        SDL_SetCursor(call->next);
+    }
+    SDL_FreeCursor(call->cursor);
 }
 
 static void sdl_create_color_cursor_main(void *arg)
@@ -198,6 +209,16 @@ static void sdl_free_cursor(SDL_Cursor *cursor)
 {
     struct sdl_cursor_call call = {.cursor = cursor};
     S_Thread_CallMain(sdl_free_cursor_main, &call);
+}
+
+/* Frees a cursor, with the next one in its stead wherever it is in use */
+static void replace_cursor(SDL_Cursor *cursor, SDL_Cursor *next)
+{
+    if(s_rts_pointer == cursor) {
+        s_rts_pointer = next;
+    }
+    struct sdl_cursor_call call = {.cursor = cursor, .next = next};
+    S_Thread_CallMain(sdl_replace_cursor_main, &call);
 }
 
 static SDL_Cursor *sdl_create_color_cursor(SDL_Surface *surface, int hotx, int hoty)
@@ -306,7 +327,7 @@ fail:
     return false;
 }
 
-void UI_Cursor_FreeAll(void)
+static void free_named_cursors(void)
 {
     const char *key;
     struct cursor_resource curr;
@@ -314,8 +335,14 @@ void UI_Cursor_FreeAll(void)
     kh_foreach(s_named_cursors, key, curr, {
         PF_FREE(key);
         SDL_FreeSurface(curr.surface);
-        sdl_free_cursor(curr.cursor);
+        replace_cursor(curr.cursor, s_cursors[CURSOR_POINTER].cursor);
     });
+    kh_clear(cursor, s_named_cursors);
+}
+
+void UI_Cursor_FreeAll(void)
+{
+    free_named_cursors();
     kh_destroy(cursor, s_named_cursors);
 
     for(int i = 0; i < ARR_SIZE(s_cursors); i++) {
@@ -353,13 +380,15 @@ bool UI_Cursor_LoadBMP(enum cursortype type, const char *path, int hotx, int hot
 
     struct cursor_resource *curr = &s_cursors[type];
     SDL_FreeSurface(curr->surface);
-    sdl_free_cursor(curr->cursor);
+    replace_cursor(curr->cursor, cursor);
 
     curr->cursor = cursor;
     curr->surface = surface;
     curr->hot_x = hotx;
     curr->hot_y = hoty;
-    pf_snprintf(curr->path, sizeof(curr->path), path);
+    if(path != curr->path) {
+        pf_strlcpy(curr->path, path, sizeof(curr->path));
+    }
 
     return true;
 
@@ -389,12 +418,26 @@ bool UI_Cursor_NamedLoadBMP(const char *name, const char *path, int hotx, int ho
         .hot_x   = hotx,
         .hot_y   = hoty
     };
-    pf_snprintf(entry.path, sizeof(entry.path), path);
+    pf_strlcpy(entry.path, path, sizeof(entry.path));
+
+    khiter_t k = kh_get(cursor, s_named_cursors, name);
+    if(k != kh_end(s_named_cursors)) {
+        struct cursor_resource *old = &kh_value(s_named_cursors, k);
+        SDL_FreeSurface(old->surface);
+        replace_cursor(old->cursor, cursor);
+        *old = entry;
+        return true;
+    }
 
     int status;
-    khiter_t k = kh_put(cursor, s_named_cursors, pf_strdup(name), &status);
-    if(status == -1)
+    const char *key = pf_strdup(name);
+    if(!key)
         goto fail;
+    k = kh_put(cursor, s_named_cursors, key, &status);
+    if(status == -1) {
+        PF_FREE(key);
+        goto fail;
+    }
     kh_value(s_named_cursors, k) = entry;
 
     return true;
@@ -446,8 +489,16 @@ bool UI_Cursor_NamedSetRTSPointer(const char *name)
 void UI_Cursor_ClearState(void)
 {
     UI_Cursor_SetRTSMode(false);
-    UI_Cursor_FreeAll();
-    UI_Cursor_InitDefault(g_basepath);
+    free_named_cursors();
+
+    for(int i = 0; i < ARR_SIZE(s_cursors); i++) {
+        const struct cursor_resource *def = &s_default[i];
+        const struct cursor_resource *curr = &s_cursors[i];
+        if(!strcmp(curr->path, def->path) && curr->hot_x == def->hot_x && curr->hot_y == def->hot_y)
+            continue;
+        UI_Cursor_LoadBMP(i, def->path, def->hot_x, def->hot_y);
+    }
+    s_rts_pointer = s_cursors[CURSOR_POINTER].cursor;
     UI_Cursor_SetActive(CURSOR_POINTER);
 }
 
