@@ -229,6 +229,8 @@ struct movestate_aux{
      * off the main thread, so it is cached rather than asked of combat. Transient.
      */
     float              attack_reach;
+    /* How near the goal of its order it is to come; 0 for the usual */
+    float              arrive_within;
     /* The target direction for 'turning' entities 
      */
     quat_t             target_dir;
@@ -683,6 +685,7 @@ struct move_cmd{
         struct{
             vec2_t dest_xz;
             bool   attack;
+            float  within;
         }set_dest;
         struct{
             quat_t target;
@@ -777,7 +780,7 @@ VEC_IMPL(static inline, facing, struct move_facing)
 SHARED_PTR_ASSERT_LAYOUT(struct refcounted_map, sp);
 
 static void move_push_cmd(struct move_cmd cmd);
-static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack);
+static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack, float within);
 static void ent_flock_clear(uint32_t uid);
 static float attack_move_reach(uint32_t uid, const struct flock *fl);
 static float attack_move_seed_reach(uint32_t uid, uint32_t flags);
@@ -1727,6 +1730,7 @@ static bool make_flock(const vec_entity_t *units, vec2_t target_xz,
         struct movestate_aux *caux = movestate_aux_get(curr_ent);
         caux->attack_reach = attack ? attack_move_seed_reach(curr_ent,
             G_FlagsGetFrom(s_move_work.gamestate.flags, curr_ent)) : 0.0f;
+        caux->arrive_within = 0.0f;
         caux->range_latched = false;
         caux->range_miss_ticks = 0;
         Move_Arrival_InitUnit(&caux->arrival,
@@ -3680,7 +3684,8 @@ static bool arrived(uint32_t uid, vec2_t xz_pos)
 
     PFM_Vec2_Sub((vec2_t*)&flock->target_xz, &xz_pos, &diff_to_target);
     float radius = G_GetSelectionRadiusFrom(s_move_work.gamestate.sel_radiuses, uid);
-    float arrive_thresh = radius * 1.5f;
+    float within = movestate_aux_get(uid)->arrive_within;
+    float arrive_thresh = (within > 0.0f) ? within : radius * 1.5f;
     uint32_t flags = G_FlagsGetFrom(s_move_work.gamestate.flags, uid);
     enum nav_layer layer = Entity_NavLayerWithRadius(flags, radius);
 
@@ -4427,7 +4432,7 @@ static void entity_apply_update(uint32_t uid, struct movestate *ms,
      * over the plain move the new destination starts as.
      */
     if(patch->flags & UPDATE_SET_DEST)
-        do_set_dest(uid, patch->next_dest, patch->next_attack);
+        do_set_dest(uid, patch->next_dest, patch->next_attack, 0.0f);
 
     if(patch->flags & UPDATE_SET_STATE) {
 
@@ -4932,7 +4937,7 @@ static float attack_move_seed_reach(uint32_t uid, uint32_t flags)
     return G_Combat_GetEffectiveRange(uid) * ATTACK_MOVE_REACH_FRAC;
 }
 
-static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack)
+static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack, float within)
 {
     ASSERT_IN_MAIN_THREAD();
 
@@ -4955,6 +4960,9 @@ static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack)
      */
     dest_id_t dest_id;
     struct movestate_aux *daux = movestate_aux_get(uid);
+    if(daux) {
+        daux->arrive_within = within;
+    }
     if(attack) {
         int faction_id = G_GetFactionIDFrom(s_move_work.gamestate.faction_ids, uid);
         dest_id = M_NavDestIDForPosAttacking(s_map, dest_xz, layer, faction_id);
@@ -5021,6 +5029,10 @@ static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack)
 
     make_flock(&flock, dest_xz, layer, attack, !attack, type);
     vec_entity_destroy(&flock);
+    /* A new flock's members come to it as usual */
+    if(daux) {
+        daux->arrive_within = within;
+    }
 }
 
 static void do_set_change_direction(uint32_t uid, quat_t target)
@@ -5112,7 +5124,7 @@ static void do_set_enter_range(uint32_t uid, uint32_t target, float range)
     uint32_t flags = G_FlagsGetFrom(s_move_work.gamestate.flags, uid);
     vec2_t xz_target = M_NavClosestReachableInRange(s_map, 
         Entity_NavLayerWithRadius(flags, radius), xz_src, xz_dst, range);
-    do_set_dest(uid, xz_target, false);
+    do_set_dest(uid, xz_target, false, 0.0f);
 
     ms->state = STATE_ENTER_ENTITY_RANGE;
     ms->surround_target_uid = target;
@@ -5151,7 +5163,7 @@ static void do_set_surround_entity(uint32_t uid, uint32_t target)
     }
 
     do_stop(uid);
-    do_set_dest(uid, G_Pos_GetXZ(target), false);
+    do_set_dest(uid, G_Pos_GetXZ(target), false, 0.0f);
 
     assert(!ms->blocking);
     ms->state = STATE_SURROUND_ENTITY;
@@ -5510,7 +5522,7 @@ static void move_process_cmds(void)
             break;
         }
         case MOVE_CMD_SET_DEST: {
-            do_set_dest(cmd.uid, cmd.u.set_dest.dest_xz, cmd.u.set_dest.attack);
+            do_set_dest(cmd.uid, cmd.u.set_dest.dest_xz, cmd.u.set_dest.attack, cmd.u.set_dest.within);
             break;
         }
         case MOVE_CMD_CHANGE_DIRECTION: {
@@ -8653,13 +8665,19 @@ void Move_SetCombatFacing(uint32_t uid, quat_t dir)
 
 void Move_SetDest(uint32_t uid, vec2_t dest_xz, bool attack)
 {
+    Move_SetDestWithin(uid, dest_xz, attack, 0.0f);
+}
+
+void Move_SetDestWithin(uint32_t uid, vec2_t dest_xz, bool attack, float within)
+{
     ASSERT_IN_MAIN_THREAD();
     move_push_cmd((struct move_cmd){
         .type = MOVE_CMD_SET_DEST,
         .uid = uid,
         .u.set_dest = {
             .dest_xz = dest_xz,
-            .attack = attack
+            .attack = attack,
+            .within = within
         }
     });
 }
@@ -9082,6 +9100,7 @@ static bool save_unit_extra(struct SDL_RWops *stream, uint32_t uid,
     CHK_TRUE_RET(save_int(stream, aux->standing_ticks, "aux_standing_ticks"));
     CHK_TRUE_RET(save_int(stream, aux->band_held_ticks, "aux_band_held_ticks"));
     CHK_TRUE_RET(save_int(stream, aux->band_yield_ticks, "aux_band_yield_ticks"));
+    CHK_TRUE_RET(save_float(stream, aux->arrive_within, "aux_arrive_within"));
     return true;
 }
 
@@ -9176,6 +9195,10 @@ static bool load_unit_extra(struct SDL_RWops *stream, uint32_t uid,
     CHK_TRUE_RET(load_int(stream, &tmp));   aux->standing_ticks = tmp;
     CHK_TRUE_RET(load_int(stream, &tmp));   aux->band_held_ticks = tmp;
     CHK_TRUE_RET(load_int(stream, &tmp));   aux->band_yield_ticks = tmp;
+    /* Older saves lack this */
+    if(Attr_NextKeyIs(stream, "aux_arrive_within")) {
+        CHK_TRUE_RET(load_float(stream, &aux->arrive_within));
+    }
     return true;
 }
 
@@ -9445,6 +9468,8 @@ uint64_t Move_DetHash(const char *dump)
             h = h64_mix(h, aux->seek_pin_target);
             h = h64_mix(h, aux->standing_ticks);
             h = h64_mix_f(h, aux->attack_reach);
+            if(aux->arrive_within > 0.0f)
+                h = h64_mix_f(h, aux->arrive_within);
             /* Left out: 'range_latched' and the surround ticks, which the tick's
              * task writes while the checkpoints of the ticks it spans are taken;
              * they reach the simulation only through the next tick's task

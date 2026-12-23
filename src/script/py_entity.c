@@ -1619,7 +1619,8 @@ static PyMethodDef PyMovableEntity_methods[] = {
     {"move", 
     (PyCFunction)PyMovableEntity_move, METH_VARARGS | METH_KEYWORDS,
     "Issues a 'move' order to the entity at the XZ position specified by the argument; with "
-    "'player' set, as the player's order."},
+    "'player' set, as the player's order. 'within' is how near the position it is to come, "
+    "where the usual distance, by the unit's size, is too far."},
 
     {"walk_idle", 
     (PyCFunction)PyMovableEntity_walk_idle, METH_VARARGS,
@@ -6930,11 +6931,14 @@ static PyObject *PyMovableEntity_move(PyMovableEntityObject *self, PyObject *arg
         return NULL;
     }
 
-    static char *kwlist[] = {"pos", "player", NULL};
+    static char *kwlist[] = {"pos", "player", "within", NULL};
     vec2_t xz_pos;
     int player = 0;
-    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "(ff)|i", kwlist, &xz_pos.x, &xz_pos.z, &player)) {
-        PyErr_SetString(PyExc_TypeError, "Argument must be a tuple of 2 floats and an optional 'player' flag.");
+    float within = 0.0f;
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "(ff)|if", kwlist, &xz_pos.x, &xz_pos.z,
+        &player, &within)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a tuple of 2 floats, an optional 'player' flag and "
+            "an optional 'within' distance.");
         return NULL;
     }
 
@@ -6949,7 +6953,7 @@ static PyObject *PyMovableEntity_move(PyMovableEntityObject *self, PyObject *arg
         G_StopEntity(self->super.ent, false, true);
         G_NotifyOrderIssued(self->super.ent, true, true);
     }
-    Move_SetDest(self->super.ent, xz_pos, false);
+    Move_SetDestWithin(self->super.ent, xz_pos, false, fmaxf(within, 0.0f));
     Py_RETURN_NONE;
 }
 

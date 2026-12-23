@@ -196,6 +196,8 @@ bool Move_GetEffectiveSpeed(uint32_t uid, float *out);
 /*###########################################################################*/
 
 void Move_SetDest(uint32_t uid, vec2_t dest_xz, bool attack);
+/* The same, to come as near the goal as 'within'; 0 for the usual, by the unit's size */
+void Move_SetDestWithin(uint32_t uid, vec2_t dest_xz, bool attack, float within);
 void Move_Stop(uint32_t uid);
 /* Stop to fight: the order is paused, not finished (Move_ResumeOrder) */
 void Move_StopForCombat(uint32_t uid);
