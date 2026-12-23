@@ -67,6 +67,10 @@ struct nav_private{
     /* The reference count of every faction's reservation of every tile
      * that has one, behind the chunks' 'soft_blocks' bits. */
     khash_t(softref)      *soft_refs;
+    /* For every island, the lowest of those it touches at a corner, itself
+     * among them, straight or by way of others: none outside them can be come
+     * upon by a search over open ground. Of the live context only. */
+    uint16_t              *island_groups[NAV_LAYER_MAX];
     bool                   local_islands_dirty[NAV_LAYER_MAX];
     /* Full-layer edge-state sweep flag: set only by static geometry changes
      * (portal rebuilds, static cutouts, context init/clear). Blocker flips

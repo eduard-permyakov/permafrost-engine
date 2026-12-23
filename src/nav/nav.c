@@ -3255,6 +3255,67 @@ static void n_apply_road_changes(struct nav_private *priv)
     STFREE(dirty);
 }
 
+static uint16_t n_group_root(uint16_t *groups, uint16_t id)
+{
+    while(groups[id] != id) {
+        groups[id] = groups[groups[id]];
+        id = groups[id];
+    }
+    return id;
+}
+
+static void n_update_island_groups(struct nav_private *priv, enum nav_layer layer, size_t nislands)
+{
+    PF_FREE(priv->island_groups[layer]);
+    priv->island_groups[layer] = NULL;
+    /* More than there are ids for, and some share one */
+    if(nislands >= ISLAND_NONE)
+        return;
+    uint16_t *groups = PF_MALLOC(sizeof(uint16_t) * (nislands + 1));
+    priv->island_groups[layer] = groups;
+    if(!groups)
+        return;
+    for(size_t i = 0; i < nislands; i++) {
+        groups[i] = i;
+    }
+
+    const int nrows = priv->height * FIELD_RES_R;
+    const int ncols = priv->width * FIELD_RES_C;
+    for(int chunk_r = 0; chunk_r < priv->height; chunk_r++) {
+    for(int chunk_c = 0; chunk_c < priv->width;  chunk_c++) {
+
+        const struct nav_chunk *chunk = &priv->chunks[layer][IDX(chunk_r, priv->width, chunk_c)];
+        for(int r = 0; r < FIELD_RES_R; r++) {
+        for(int c = 0; c < FIELD_RES_C; c++) {
+
+            uint16_t iid = chunk->islands[r][c];
+            if(iid == ISLAND_NONE)
+                continue;
+            for(int dc = -1; dc <= 1; dc += 2) {
+
+                uint16_t other;
+                if(r + 1 < FIELD_RES_R && c + dc >= 0 && c + dc < FIELD_RES_C) {
+                    other = chunk->islands[r + 1][c + dc];
+                }else{
+                    int abs_r = chunk_r * FIELD_RES_R + r + 1;
+                    int abs_c = chunk_c * FIELD_RES_C + c + dc;
+                    if(abs_r >= nrows || abs_c < 0 || abs_c >= ncols)
+                        continue;
+                    struct abs_tile tile = n_abs_tile(priv, layer, abs_r, abs_c);
+                    other = tile.chunk->islands[tile.r][tile.c];
+                }
+                if(other == ISLAND_NONE || other == iid)
+                    continue;
+                uint16_t a = n_group_root(groups, iid), b = n_group_root(groups, other);
+                groups[MAX(a, b)] = MIN(a, b);
+            }
+        }}
+    }}
+    for(size_t i = 0; i < nislands; i++) {
+        groups[i] = n_group_root(groups, i);
+    }
+}
+
 static void n_update_island_field(struct nav_private *priv, enum nav_layer layer)
 {
     /* We assign a unique ID to each set of tiles that are mutually connected
@@ -3266,6 +3327,7 @@ static void n_update_island_field(struct nav_private *priv, enum nav_layer layer
      */
 
     uint16_t island_id = 0;
+    size_t nislands = 0;
 
     for(int chunk_r = 0; chunk_r < priv->height; chunk_r++) {
     for(int chunk_c = 0; chunk_c < priv->width;  chunk_c++) {
@@ -3294,8 +3356,10 @@ static void n_update_island_field(struct nav_private *priv, enum nav_layer layer
             struct tile_desc td = {chunk_r, chunk_c, tile_r, tile_c};
             n_visit_island(priv, island_id, td, layer);
             island_id++;
+            nislands++;
         }}
     }}
+    n_update_island_groups(priv, layer, nislands);
 }
 
 static bool on_nav_task(void)
@@ -4656,6 +4720,7 @@ void *N_NewCtxForMapData(size_t w, size_t h, size_t chunk_w, size_t chunk_h,
     ret = PF_MALLOC(sizeof(struct nav_private));
     if(!ret)
         goto fail_alloc;
+    memset(ret->island_groups, 0, sizeof(ret->island_groups));
 
     if(!N_InitCtx(ret))
         goto fail_init_ctx;
@@ -4736,6 +4801,9 @@ void N_FreeCtx(void *nav_private)
 
     N_DestroyCtx(priv);
 
+    for(int i = 0; i < NAV_LAYER_MAX; i++) {
+        PF_FREE(priv->island_groups[i]);
+    }
     pf_cow_destroy(priv->cow);
     PF_FREE(nav_private);
 }
@@ -4761,6 +4829,7 @@ void *N_NewReaderCtx(const void *live_nav)
     for(int i = 0; i < NAV_LAYER_MAX; i++) {
         r->chunks[i] = cbase + i * layer_chunks;
         r->dirty_chunks[i] = NULL;
+        r->island_groups[i] = NULL;
         r->local_islands_dirty[i] = false;
         r->edge_chunks_dirty[i] = false;
     }
@@ -7011,6 +7080,14 @@ vec2_t N_ClosestReachableDest(void *nav_private, enum nav_layer layer, vec3_t ma
     if(src_iid == dst_iid)
         return xz_dst;
 
+    /* From open ground the search below is held in by the walls, and would
+     * flood all of the ground there is before it finds nothing */
+    const uint16_t *groups = priv->island_groups[layer];
+    if(groups && src_iid != ISLAND_NONE && dst_iid != ISLAND_NONE
+    && !n_tile_walled(dst_chunk, dst_desc.tile_r, dst_desc.tile_c)
+    && groups[src_iid] != groups[dst_iid])
+        return xz_src;
+
     /* Get the worldspace coordinates of the tile's center */
     vec2_t tile_dims = N_TileDims(); 
     struct tile_desc closest_td;
@@ -8800,8 +8877,10 @@ void N_CloneCtx(void *nav_private, void *out, const enum nav_layer *layers,
     struct nav_chunk *chunkmem = (struct nav_chunk*)(to + 1);
     size_t chunks_per_layer = from->width * from->height;
 
-    for(int i = 0; i < NAV_LAYER_MAX; i++)
+    for(int i = 0; i < NAV_LAYER_MAX; i++) {
         to->chunks[i] = chunkmem + i * chunks_per_layer;
+        to->island_groups[i] = NULL;
+    }
 
     for(int i = 0; i < nlayers; i++) {
         enum nav_layer layer = layers[i];
