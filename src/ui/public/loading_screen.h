@@ -42,11 +42,8 @@
 bool UI_LoadingScreen_Init(void);
 void UI_LoadingScreen_Shutdown(void);
 
-/* Fills the framebuffer with the loading screen using SDL's software renderer. 
- * Used to set a loading screen immediately, even before the rendering subsystem 
- * is initialized, 
- */
-void UI_LoadingScreen_DrawEarly(SDL_Window *window);
+/* The picture for the window until the loading screen's first frame, or NULL */
+SDL_Surface *UI_LoadingScreen_EarlyPicture(void);
 void UI_LoadingScreen_Tick(void);
 void UI_LoadingScreen_SetStatusText(char *fmt, ...);
 void UI_LoadingScreen_ClearState(void);

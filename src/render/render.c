@@ -457,6 +457,35 @@ void debug_callback(GLenum source, GLenum type, GLuint id, GLenum severity,
 #endif
 }
 
+/* Fills the window with a picture, by nothing but the context itself */
+static void render_present_picture(SDL_Window *window, SDL_Surface *picture)
+{
+    int width, height;
+    SDL_GL_GetDrawableSize(window, &width, &height);
+
+    GLuint tex, fbo;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, picture->pitch / picture->format->BytesPerPixel);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, picture->w, picture->h, 0, GL_RGB, GL_UNSIGNED_BYTE, picture->pixels);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    /* The picture's first row is its top one */
+    glBlitFramebuffer(0, 0, picture->w, picture->h, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    SDL_GL_SwapWindow(window);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+}
+
 static void render_init_ctx(struct render_init_arg *arg)
 {
     SDL_GL_MakeCurrent(arg->in_window, s_context);
@@ -478,6 +507,10 @@ static void render_init_ctx(struct render_init_arg *arg)
         glEnable(GL_DEBUG_OUTPUT);
         glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         glDebugMessageCallback(debug_callback, NULL);
+    }
+
+    if(arg->in_picture) {
+        render_present_picture(arg->in_window, arg->in_picture);
     }
 
     int vp[4] = {0 ,0, arg->in_width, arg->in_height};
@@ -1017,6 +1050,9 @@ SDL_Thread *R_Run(struct render_sync_state *rstate)
      */
     s_context = SDL_GL_CreateContext(rstate->arg->in_window);
     SDL_GL_MakeCurrent(rstate->arg->in_window, NULL);
+
+    /* Shown only now, as it is black until something is presented */
+    SDL_ShowWindow(rstate->arg->in_window);
 
     return SDL_CreateThread(render, "render", rstate);
 }

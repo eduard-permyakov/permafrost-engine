@@ -67,6 +67,8 @@ struct render_init_arg{
     SDL_Window *in_window;
     int         in_width; 
     int         in_height;
+    /* Presented before anything else is set up; may be NULL */
+    SDL_Surface *in_picture;
     bool        out_success;
 };
 

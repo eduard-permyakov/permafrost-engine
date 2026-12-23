@@ -600,13 +600,17 @@ static bool engine_init(void)
         SDL_WINDOWPOS_UNDEFINED,
         res[0], 
         res[1], 
-        SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | wf | extra_flags);
+        SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN | wf | extra_flags);
 
     UI_LoadingScreen_Init();
     engine_set_icon();
     stbi_set_flip_vertically_on_load(true);
 
-    UI_LoadingScreen_DrawEarly(s_window);
+    if(!UI_Cursor_InitDefault(g_basepath)) {
+        fprintf(stderr, "Failed to initialize cursor module\n");
+        goto fail_cursor;
+    }
+    UI_Cursor_SetActive(CURSOR_POINTER);
 
     if(!rstate_init(&s_rstate)) {
         fprintf(stderr, "Failed to initialize the render sync state.\n");
@@ -617,6 +621,7 @@ static bool engine_init(void)
         .in_window = s_window,
         .in_width = res[0],
         .in_height = res[1],
+        .in_picture = UI_LoadingScreen_EarlyPicture(),
     };
 
     s_rstate.arg = &rarg;
@@ -659,14 +664,8 @@ static bool engine_init(void)
 
     if(!R_Billboard_Init()) {
         fprintf(stderr, "Failed to initialize billboard module.\n");
-        goto fail_cursor;
+        goto fail_billboard;
     }
-
-    if(!UI_Cursor_InitDefault(g_basepath)) {
-        fprintf(stderr, "Failed to initialize cursor module\n");
-        goto fail_cursor;
-    }
-    UI_Cursor_SetActive(CURSOR_POINTER);
 
     if(!E_Init()) {
         fprintf(stderr, "Failed to initialize event subsystem\n");
@@ -756,9 +755,8 @@ fail_entity:
     E_Shutdown();
 fail_event:
 fail_render:
-    UI_Cursor_FreeAll();
-fail_cursor:
     R_Billboard_Shutdown();
+fail_billboard:
     AssetCache_Shutdown();
     AL_Shutdown();
 fail_al:
@@ -771,6 +769,8 @@ fail_render_init:
 fail_rthread:
     rstate_destroy(&s_rstate);
 fail_rstate:
+    UI_Cursor_FreeAll();
+fail_cursor:
     UI_LoadingScreen_Shutdown();
     SDL_DestroyWindow(s_window);
     SDL_Quit();

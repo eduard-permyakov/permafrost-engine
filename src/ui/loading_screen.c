@@ -370,7 +370,9 @@ bool UI_LoadingScreen_Init(void)
         goto fail_surface;
     }
 
-    memcpy(surface->pixels, image, width * height * 3);
+    for(int i = 0; i < height; i++) {
+        memcpy((char*)surface->pixels + i * surface->pitch, image + i * width * 3, width * 3);
+    }
     s_early_loading_screen = surface;
     ret = true;
 
@@ -380,29 +382,9 @@ fail_load_image:
     return ret;
 }
 
-void UI_LoadingScreen_DrawEarly(SDL_Window *window)
+SDL_Surface *UI_LoadingScreen_EarlyPicture(void)
 {
-    ASSERT_IN_MAIN_THREAD();
-    assert(window);
-
-    if(!s_early_loading_screen)
-        return;
-
-    SDL_Surface *win_surface = SDL_GetWindowSurface(window);
-    SDL_Renderer *sw_renderer = SDL_CreateSoftwareRenderer(win_surface);
-    assert(sw_renderer);
-
-    SDL_SetRenderDrawColor(sw_renderer, 0x00, 0x00, 0x00, 0xff);
-    SDL_RenderClear(sw_renderer);
-
-    SDL_Texture *tex;
-    if(s_early_loading_screen && (tex = SDL_CreateTextureFromSurface(sw_renderer, s_early_loading_screen))) {
-        SDL_RenderCopy(sw_renderer, tex, NULL, NULL);
-        SDL_DestroyTexture(tex);
-    }
-
-    SDL_UpdateWindowSurface(window);
-    SDL_DestroyRenderer(sw_renderer);
+    return s_early_loading_screen;
 }
 
 void UI_LoadingScreen_Shutdown(void)
