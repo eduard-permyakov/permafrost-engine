@@ -338,9 +338,11 @@ struct ev_waiters{
 #define SCRIPT_IDX              (MAX_WORKER_THREADS + 1)
 #define FRAME_HOME              (&s_homes[HOME_FRAME])
 /* The ready tasks' order within a priority: the sequence of their arrival,
- * as a fraction of the priority's unit
+ * as a fraction of the priority's unit. It begins halfway: those put back to
+ * lead their priority count down from there.
  */
 #define HEAP_SEQ_SPAN           (65536)
+#define HEAP_SEQ_FIRST          (HEAP_SEQ_SPAN / 2)
 /* Script task slices a tick window runs and the work they may do, in the
  * bytecode instructions they ran, counted that way and never by time: two
  * ticks in three run a window (G_SimTickScripted), each with half the third's
@@ -439,6 +441,7 @@ struct home{
     uint64_t      deadline;
     uint64_t      rt_pass;
     uint32_t      heap_seq;     /* the next arrival's place in its priority */
+    uint32_t      heap_front;   /* the place of the last one put back to lead it */
 };
 
 enum{
@@ -926,7 +929,8 @@ static void heap_renumber(struct home *home)
     struct task **tasks = PF_MALLOC(MAX_TASKS * sizeof(struct task*));
     if(!tasks)
         return;
-    home->heap_seq = 0;
+    home->heap_seq = HEAP_SEQ_FIRST;
+    home->heap_front = HEAP_SEQ_FIRST;
     for(int i = 0; i < 2; i++) {
         size_t n = 0;
         while(pq_task_pop(heaps[i], &tasks[n])) {
@@ -2485,7 +2489,11 @@ static void home_unpick(struct task *task)
 {
     struct home *home = task_home(task);
     task_publish(task, TK_READY_MAIN);
-    pq_task_push((task->flags & TASK_REALTIME) ? &home->rt_heap : &home->heap, (float)task->prio, task);
+    /* A place of its own: equals would leave in whatever order the heap has them */
+    if(home->heap_front == 0)
+        heap_renumber(home);
+    float prio = (float)task->prio + (float)(--home->heap_front) / (float)HEAP_SEQ_SPAN;
+    pq_task_push((task->flags & TASK_REALTIME) ? &home->rt_heap : &home->heap, prio, task);
 }
 
 static struct task *next_rt_pass_task(struct home *home)
@@ -2635,6 +2643,8 @@ static bool home_init(struct home *home)
         return false;
     pq_task_init(&home->heap);
     pq_task_init(&home->rt_heap);
+    home->heap_seq = HEAP_SEQ_FIRST;
+    home->heap_front = HEAP_SEQ_FIRST;
     if(!pq_task_reserve(&home->heap, MAX_TASKS) || !pq_task_reserve(&home->rt_heap, MAX_TASKS)) {
         pq_task_destroy(&home->heap);
         pq_task_destroy(&home->rt_heap);
@@ -3741,7 +3751,8 @@ void Sched_ClearState(void)
         struct home *home = &s_homes[h];
         pq_task_clear(&home->heap);
         pq_task_clear(&home->rt_heap);
-        home->heap_seq = 0;
+        home->heap_seq = HEAP_SEQ_FIRST;
+        home->heap_front = HEAP_SEQ_FIRST;
         LF_STORE(&home->inbox, 0, LF_RLX);
         LF_STORE(&home->reg_inbox, 0, LF_RLX);
 
