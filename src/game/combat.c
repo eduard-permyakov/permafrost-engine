@@ -373,7 +373,8 @@ enum combat_cmd_type{
     COMBAT_CMD_SET_GROUP_BONUS,
     COMBAT_CMD_CLEAR_GROUP_BONUS,
     COMBAT_CMD_REFRESH_BONUSES,
-    COMBAT_CMD_SET_AMMO
+    COMBAT_CMD_SET_AMMO,
+    COMBAT_CMD_NTYPES
 };
 
 /* Commands carry small typed payloads; the uid is hoisted out of the union so
@@ -603,6 +604,9 @@ static __thread bool      t_view_reads;
 /* The 1 Hz modifier ticks due, run once the work in flight is joined */
 static int                s_mods_ticks_due;
 static queue_cmd_t        s_combat_commands;
+/* How many of each type are queued: a battle queues thousands a tick, and a look
+ * for one of a type that is not among them need not go through them */
+static size_t             s_npending_cmds[COMBAT_CMD_NTYPES];
 static enum combat_hz     s_combat_hz = COMBAT_HZ_1;
 static bool               s_combat_hz_dirty = false;
 
@@ -2964,7 +2968,9 @@ static void entity_apply_update(struct combat_work_out *out)
 
 static void combat_push_cmd(struct combat_cmd cmd)
 {
-    queue_cmd_push(&s_combat_commands, &cmd);
+    if(queue_cmd_push(&s_combat_commands, &cmd)) {
+        s_npending_cmds[cmd.type]++;
+    }
 }
 
 static bool uids_match(void *arg, struct combat_cmd *cmd)
@@ -2983,7 +2989,7 @@ static struct combat_cmd *snoop_most_recent_command(enum combat_cmd_type type, v
 {
     ASSERT_IN_MAIN_THREAD();
 
-    if(queue_size(s_combat_commands) == 0)
+    if(s_npending_cmds[type] == 0)
         return NULL;
 
     size_t left = queue_size(s_combat_commands);
@@ -3065,6 +3071,7 @@ static void combat_process_cmds(void)
 {
     struct combat_cmd cmd;
     while(queue_cmd_pop(&s_combat_commands, &cmd)) {
+        s_npending_cmds[cmd.type]--;
         switch(cmd.type) {
         case COMBAT_CMD_ADD: {
             do_add_entity(cmd.uid, cmd.u.add.initial);
@@ -3791,6 +3798,7 @@ bool G_Combat_Init(const struct map *map)
 
     if(!queue_cmd_init(&s_combat_commands, 256))
         goto fail_queue;
+    memset(s_npending_cmds, 0, sizeof(s_npending_cmds));
 
     if(!si_init(&s_stringpool, &s_stridx, 512))
         goto fail_strintern;
@@ -4370,7 +4378,10 @@ float G_Combat_GetBonus(uint32_t uid, enum combat_mod_kind kind)
         return 0.0f;
 
     const float base = combat_base_stat_queued(uid, kind);
-    const size_t npending = queue_size(s_combat_commands);
+    const bool mods_pending = s_npending_cmds[COMBAT_CMD_ADD_MODIFIER]
+                           || s_npending_cmds[COMBAT_CMD_REMOVE_MODIFIER]
+                           || s_npending_cmds[COMBAT_CMD_CLEAR_MODIFIERS];
+    const size_t npending = mods_pending ? queue_size(s_combat_commands) : 0;
     const int head = s_combat_commands.ihead;
     float bonus = 0.0f;
 
