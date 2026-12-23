@@ -2078,6 +2078,29 @@ static uint32_t way_first_open(uint32_t uid, const struct movestate_aux *aux)
     return NULL_UID;
 }
 
+/* One on its way to something of its own side, as a hungry man to a wagon amid the host,
+ * may meet another coming back in a lane between standing bodies too narrow for two. Neither
+ * has a step to give way by, so one that has long got nowhere is let through.
+ */
+static void settle_visitor(uint32_t uid, const struct movestate *ms, struct movestate_aux *aux, enum movement_hz hz)
+{
+    uint32_t target = ms->surround_target_uid;
+    if(aux->through_ticks > 0 || aux->through_tries >= THROUGH_MAX_TRIES
+    || !G_EntityExists(target) || G_GetFactionID(target) != G_GetFactionID(uid))
+        return;
+
+    vec2_t pos = G_Pos_GetXZ(uid);
+    vec2_t moved;
+    PFM_Vec2_Sub(&pos, &aux->seg_start, &moved);
+    if(aux->stall_ticks == 0 || PFM_Vec2_Len(&moved) > SETTLE_TRAVEL_RADII * G_GetSelectionRadius(uid)) {
+        aux->seg_start = pos;
+        aux->stall_ticks = 1;
+        return;
+    }
+    if(++aux->stall_ticks >= THROUGH_STALL_S * hz_count(hz))
+        let_through(uid, aux);
+}
+
 /* A member makes progress when it comes nearer its goal than it has been.
  * One that has stood without for a window, or walked without for a longer
  * one (the way may lead away from the goal for a while; walking out and
@@ -2103,6 +2126,10 @@ static void settle_members(enum movement_hz hz)
             struct movestate *ms = movestate_get(uid);
             if(!ms || !G_EntityExists(uid))
                 continue;
+            if(ms->state == STATE_ENTER_ENTITY_RANGE) {
+                settle_visitor(uid, ms, movestate_aux_get(uid), hz);
+                continue;
+            }
             if(ms->state == STATE_ARRIVED || ms->state == STATE_TURNING
             || !member_on_the_way(uid, ms) || (G_FlagsGet(uid) & ENTITY_FLAG_COMBAT_HELD))
                 continue;
