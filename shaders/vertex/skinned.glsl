@@ -82,37 +82,15 @@ uniform int curr_pose_mats_offset;
 /* PROGRAM
 /*****************************************************************************/
 
-vec4 read_vec4(int base)
-{
-    int size = textureSize(posebuff);
-    return vec4(
-        texelFetch(posebuff, (base + 0) % size).r,
-        texelFetch(posebuff, (base + 1) % size).r,
-        texelFetch(posebuff, (base + 2) % size).r,
-        texelFetch(posebuff, (base + 3) % size).r
-    );
-}
-
-mat4 read_mat4(int base)
+/* A texel holds a column of a matrix */
+mat4 pose_read_mat4(int texel)
 {
     return mat4(
-        read_vec4(base +  0),
-        read_vec4(base +  4),
-        read_vec4(base +  8),
-        read_vec4(base + 12)
+        texelFetch(posebuff, texel + 0),
+        texelFetch(posebuff, texel + 1),
+        texelFetch(posebuff, texel + 2),
+        texelFetch(posebuff, texel + 3)
     );
-}
-
-mat4 curr_pose_for_joint(int joint_idx)
-{
-	int extra_offset = joint_idx * 16;
-	return read_mat4((curr_pose_mats_offset / 4)+ extra_offset);
-}
-
-mat4 inv_bind_pose_for_joint(int joint_idx)
-{
-	int extra_offset = joint_idx * 16;
-	return read_mat4((inv_bind_mats_offset / 4)+ extra_offset);
 }
 
 void main()
@@ -145,22 +123,27 @@ void main()
 
         vec3 new_pos =  vec3(0.0, 0.0, 0.0);
         vec3 new_normal = vec3(0.0, 0.0, 0.0);
+        int inv_bind_base = inv_bind_mats_offset / 16;
+        int pose_base = curr_pose_mats_offset / 16;
 
         for(int w_idx = 0; w_idx < 6; w_idx++) {
+
+            float weight = w_idx < 3 ? in_joint_weights0[w_idx % 3]
+                                     : in_joint_weights1[w_idx % 3];
+            if(weight == 0.0)
+                continue;
 
             int joint_idx = int(w_idx < 3 ? in_joint_indices0[w_idx % 3]
                                           : in_joint_indices1[w_idx % 3]);
 
-            mat4 inv_bind_mat = inv_bind_pose_for_joint(joint_idx);
-            mat4 pose_mat     = curr_pose_for_joint(joint_idx);
+            mat4 inv_bind_mat = pose_read_mat4(inv_bind_base + 4 * joint_idx);
+            mat4 pose_mat     = pose_read_mat4(pose_base + 4 * joint_idx);
 
-            float weight = w_idx < 3 ? in_joint_weights0[w_idx % 3]
-                                     : in_joint_weights1[w_idx % 3];
             float fraction = weight / tot_weight;
 
             mat4 bone_mat = fraction * pose_mat * inv_bind_mat;
             mat3 rot_mat = fraction * mat3(transpose(inverse(pose_mat * inv_bind_mat)));
-            
+
             new_pos += (bone_mat * vec4(in_pos, 1.0)).xyz;
             new_normal += rot_mat * in_normal;
         }

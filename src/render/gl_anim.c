@@ -105,7 +105,7 @@ static void realloc_vbo(size_t oldsize, size_t newsize)
 
     /* Upate the buffer texture */
     glBindTexture(GL_TEXTURE_BUFFER, s_pose_buff_tex);
-    glTexBuffer(GL_TEXTURE_BUFFER, GL_R32F, s_pose_buff_vbo);
+    glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, s_pose_buff_vbo);
     glBindTexture(GL_TEXTURE_BUFFER, 0);
 
     GL_ASSERT_OK();
@@ -127,7 +127,7 @@ bool R_GL_AnimInit(void)
 
     glGenTextures(1, &s_pose_buff_tex);
     glBindTexture(GL_TEXTURE_BUFFER, s_pose_buff_tex);
-    glTexBuffer(GL_TEXTURE_BUFFER, GL_R32F, s_pose_buff_vbo);
+    glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, s_pose_buff_vbo);
     glBindTexture(GL_TEXTURE_BUFFER, 0);
 
     GL_ASSERT_OK();
