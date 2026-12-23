@@ -378,6 +378,7 @@ static PyObject *PyPf_formation_arrange(PyObject *self, PyObject *args);
 static PyObject *PyPf_move_in_formation(PyObject *self, PyObject *args);
 static PyObject *PyPf_attack_in_formation(PyObject *self, PyObject *args);
 static PyObject *PyPf_formation_preferred_for_set(PyObject *self, PyObject *args);
+static PyObject *PyPf_any_zombie(PyObject *self, PyObject *args);
 static PyObject *PyPf_group_lock(PyObject *self, PyObject *args);
 static PyObject *PyPf_group_unlock(PyObject *self, PyObject *args);
 static PyObject *PyPf_group_for_set(PyObject *self, PyObject *args);
@@ -1556,6 +1557,10 @@ static PyMethodDef pf_module_methods[] = {
     (PyCFunction)PyPf_attack_in_formation, METH_VARARGS,
     "Order the specified units to arrange themselves at the target location and orientation, "
     "attacking any enemies along the way."},
+
+    {"any_zombie",
+    (PyCFunction)PyPf_any_zombie, METH_VARARGS,
+    "Takes a list of pf.Entity objects. Returns True if any of them is a zombie."},
 
     {"formation_preferred_for_set",
     (PyCFunction)PyPf_formation_preferred_for_set, METH_VARARGS,
@@ -6921,6 +6926,31 @@ static PyObject *PyPf_attack_in_formation(PyObject *self, PyObject *args)
     G_Move_AttackInFormation(&ents, target, orientation, type);
     vec_entity_destroy(&ents);
     Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_any_zombie(PyObject *self, PyObject *args)
+{
+    PyObject *list;
+    if(!PyArg_ParseTuple(args, "O!", &PyList_Type, &list)) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a list of pf.Entity objects.");
+        return NULL;
+    }
+    const struct script_view *view;
+    if(S_View_Read(&view) < 0)
+        return NULL;
+
+    for(Py_ssize_t i = 0; i < PyList_GET_SIZE(list); i++) {
+        PyObject *obj = PyList_GET_ITEM(list, i);
+        uint32_t uid;
+        if(!S_Entity_Check(obj) || !S_Entity_UIDForObj(obj, &uid)) {
+            PyErr_SetString(PyExc_TypeError, "Argument must be a list of pf.Entity objects.");
+            return NULL;
+        }
+        uint32_t flags = view ? G_ScriptView_Flags(view, uid) : G_FlagsGet(uid);
+        if(flags & ENTITY_FLAG_ZOMBIE)
+            Py_RETURN_TRUE;
+    }
+    Py_RETURN_FALSE;
 }
 
 static PyObject *PyPf_formation_preferred_for_set(PyObject *self, PyObject *args)

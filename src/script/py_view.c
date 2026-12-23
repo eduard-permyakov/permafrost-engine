@@ -156,6 +156,7 @@ static const char *s_allowed[] = {
     "pf.prev_frame_ms",
     "pf.Entity.uid.get",
     "pf.Entity.zombie.get",
+    "pf.any_zombie",
     "pf.BuildableEntity.pos.get",
     "pf.Entity.pos.get",
     "pf.Entity.faction_id.get",
