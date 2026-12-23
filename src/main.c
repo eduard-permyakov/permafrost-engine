@@ -60,6 +60,7 @@
 #include "lib/public/pf_math.h"
 #include "settings.h"
 #include "session.h"
+#include "watchdog.h"
 #include "input.h"
 #include "perf/public/perf.h"
 #include "sched/public/sched.h"
@@ -1054,6 +1055,8 @@ int main(int argc, char **argv)
     s_argc = argc;
     s_argv = argv;
 
+    Watchdog_Init();
+
     if(!engine_init()) {
         ret = EXIT_FAILURE; 
         goto fail_init;
@@ -1072,6 +1075,7 @@ int main(int argc, char **argv)
 
     while(!s_quit) {
 
+        Watchdog_Beat();
         Perf_BeginTick();
         enum simstate curr_ss = G_GetSimState();
         bool prev_step_frame = s_step_frame;
@@ -1204,6 +1208,7 @@ int main(int argc, char **argv)
 
     engine_shutdown();
 fail_init:
+    Watchdog_Shutdown();
 fail_args:
     exit(ret);
 }
