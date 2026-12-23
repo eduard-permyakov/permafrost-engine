@@ -5068,7 +5068,7 @@ static void do_stop(uint32_t uid)
  */
 static float attack_move_seed_reach(uint32_t uid, uint32_t flags)
 {
-    if(!(flags & ENTITY_FLAG_COMBATABLE))
+    if(!(flags & ENTITY_FLAG_COMBATABLE) || G_Combat_GetBaseDamage(uid) == 0)
         return 0.0f;
     return G_Combat_GetEffectiveRange(uid) * ATTACK_MOVE_REACH_FRAC;
 }

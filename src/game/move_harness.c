@@ -227,9 +227,25 @@ static void move_marker_add(vec3_t pos, bool attack)
     vec_entity_push(&s_move_markers, uid);
 }
 
+/* Whether the unit does damage: one that does not is only ever moved */
+static bool has_attack(uint32_t uid)
+{
+    return (G_FlagsGet(uid) & ENTITY_FLAG_COMBATABLE) && (G_Combat_GetBaseDamage(uid) > 0);
+}
+
+static bool any_has_attack(const vec_entity_t *ents)
+{
+    for(int i = 0; i < vec_size(ents); i++) {
+        if(has_attack(vec_AT(ents, i)))
+            return true;
+    }
+    return false;
+}
+
 static void move_order(const vec_entity_t *sel, bool attack, vec3_t mouse_coord,
                        vec2_t orientation)
 {
+    attack = attack && any_has_attack(sel);
     enum formation_type type = Move_Formation_PreferredForSet(sel);
 
     /* A copy, as what an order sets off may change the selection */
@@ -253,7 +269,7 @@ static void move_order(const vec_entity_t *sel, bool attack, vec3_t mouse_coord,
 
         if(flags & ENTITY_FLAG_COMBATABLE) {
             G_Combat_SetStance(curr, 
-                attack ? COMBAT_STANCE_AGGRESSIVE : COMBAT_STANCE_NO_ENGAGEMENT);
+                (attack && has_attack(curr)) ? COMBAT_STANCE_AGGRESSIVE : COMBAT_STANCE_NO_ENGAGEMENT);
         }
     }
 
@@ -372,7 +388,7 @@ static void on_mousedown(void *user, void *event)
         s_mouse_dragged = true;
         s_drag_begin_pos = mouse_coord;
         s_drag_end_pos = mouse_coord;
-        s_drag_attacking = attack;
+        s_drag_attacking = attack && any_has_attack(&fsel);
         return;
     }
 
