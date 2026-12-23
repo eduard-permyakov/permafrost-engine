@@ -790,7 +790,7 @@ static bool yields_behind_band(enum move_state state);
 static void move_notify_motion_start(uint32_t uid, struct movestate *ms);
 static void move_notify_motion_end(uint32_t uid);
 static void do_update_pos(uint32_t uid, vec2_t pos);
-static void entity_follow_own_move(uint32_t uid, struct movestate *ms);
+static void entity_follow_own_move(uint32_t uid, const struct movestate *ms, khiter_t k);
 static void settle_own_moves(void);
 static void settle_own_move(uint32_t uid, struct movestate *ms);
 static void resume_waiting_units(void);
@@ -911,6 +911,8 @@ static const vec_entity_t *movers(void);
 #define SEEK_RELEASE_HOLD_S             (2.0f)
 /* Stagger registrations so a mass jam doesn't spike the invalidations */
 #define SEEK_BLOCK_BUDGET_PER_TICK      (16)
+/* Results applied by a worker at a time */
+#define APPLY_CHUNK                     (64)
 /* Ticks without a deflection before the passing side is forgotten */
 #define CP_SIDE_HOLD_S                  (1.0f)
 /* Stand-still answers before the solve is relaxed, and the relaxation's hold */
@@ -1100,6 +1102,8 @@ static int                     s_gpu_ndiag_diff;
 static struct gpu_move_times   s_gpu_times;
 static uint64_t                s_prepare_copy_ticks;
 static bool                    s_submit_gather_active;
+/* Set while workers apply the results of the units that touch none but themselves */
+static bool                    s_apply_alone_active;
 
 /* Per-tick budget on full field rebuilds (n_request_path), consumed by the
  * serial LOS-build and path-request loops. Invalidation storms (war start,
@@ -3534,7 +3538,7 @@ static vec2_t range_seek_vpref(uint32_t uid, const struct flock *flock, float sp
 
 static void update_vel_hist(struct movestate_aux *aux, vec2_t vnew)
 {
-    ASSERT_IN_MAIN_THREAD();
+    assert(Engine_OwnsWorld() || s_apply_alone_active);
 
     assert(aux->vel_hist_idx >= 0 && aux->vel_hist_idx < VEL_HIST_LEN);
     aux->vel_hist[aux->vel_hist_idx] = vnew;
@@ -4371,17 +4375,53 @@ static void entity_apply_cp_side(struct movestate_aux *aux, int side)
     }
 }
 
+static void push_step(uint32_t uid, const struct movestate_patch *patch)
+{
+    if(!(patch->flags & (UPDATE_SET_NEXT_POS | UPDATE_SET_NEXT_ROT)))
+        return;
+    vec_step_push(&s_out_steps, (struct move_step){
+        .uid = uid,
+        .has_pos = !!(patch->flags & UPDATE_SET_NEXT_POS),
+        .has_rot = !!(patch->flags & UPDATE_SET_NEXT_ROT),
+        .pos = patch->next_npos,
+        .rot = patch->next_nrot,
+    });
+}
+
+/* A result that changes nothing but the unit's own movement: no state another unit's
+ * may turn on, no order, no blocker. It says so for more than it must, never for less.
+ */
+static bool update_is_alone(const struct movestate *ms, const struct movestate_aux *aux,
+                            const struct movestate_patch *patch, uint32_t flags)
+{
+    if(patch->flags & (UPDATE_SET_DEST | UPDATE_SET_STATE))
+        return false;
+    if(ms->state == STATE_SURROUND_ENTITY)
+        return false;
+
+    bool still = ent_still(ms);
+    bool going = (ms->state == STATE_SEEK_ENEMIES || ms->state == STATE_MOVING
+               || ms->state == STATE_MOVING_IN_FORMATION);
+    if(flags & ENTITY_FLAG_COMBAT_HELD)
+        return aux->soft_blocking ? !(ms->blocking || still) : (ms->blocking || still);
+    if(aux->soft_blocking) {
+        return going && !ms->blocking
+            && (!(patch->flags & UPDATE_SEEK_CLEAR)
+                || aux->seek_clear_ticks + 1 < SEEK_RELEASE_HOLD_S * hz_count(s_move_work.hz));
+    }
+    if(!going)
+        return true;
+    return aux->cp_stall_ticks < (CP_STALL_RELAX_S + CP_STALL_RELAX_HOLD_S) * hz_count(s_move_work.hz)
+        && (!(patch->flags & UPDATE_SEEK_STUCK)
+            || aux->seek_stuck_ticks + 1 < SEEK_STUCK_BLOCK_S * hz_count(s_move_work.hz));
+}
+
+/* With 'alone' the step and the position in the tick's copy are left to the caller */
 static void entity_apply_update(uint32_t uid, struct movestate *ms,
                                 struct movestate_aux *aux,
-                                const struct movestate_patch *patch)
+                                const struct movestate_patch *patch, bool alone)
 {
-    ASSERT_IN_MAIN_THREAD();
-
-    if(!G_EntityExists(uid) || G_EntityIsZombie(uid) || G_EntityIsGarrisoned(uid))
-        return;
-
-    if(!ms)
-        return;
+    assert(Engine_OwnsWorld() || (alone && s_apply_alone_active));
 
     /* The next leg of a trip round a target: the state set below stands
      * over the plain move the new destination starts as.
@@ -4419,15 +4459,8 @@ static void entity_apply_update(uint32_t uid, struct movestate *ms,
         }
     }
 
-    if(patch->flags & (UPDATE_SET_NEXT_POS | UPDATE_SET_NEXT_ROT)) {
-        vec_step_push(&s_out_steps, (struct move_step){
-            .uid = uid,
-            .has_pos = !!(patch->flags & UPDATE_SET_NEXT_POS),
-            .has_rot = !!(patch->flags & UPDATE_SET_NEXT_ROT),
-            .pos = patch->next_npos,
-            .rot = patch->next_nrot,
-        });
-    }
+    if(!alone)
+        push_step(uid, patch);
 
     if(patch->flags & UPDATE_SET_PREV_POS)
         ms->prev_pos = patch->next_ppos;
@@ -4520,17 +4553,16 @@ static void entity_apply_update(uint32_t uid, struct movestate *ms,
         }
     }
 
-    if(patch->flags & UPDATE_SET_NEXT_POS)
-        entity_follow_own_move(uid, ms);
+    if(!alone && (patch->flags & UPDATE_SET_NEXT_POS))
+        entity_follow_own_move(uid, ms, kh_get(pos, s_move_work.gamestate.positions, uid));
 }
 
 /* The unit's own moves are not queued back to it, so the snapshot's position
  * follows the tick's end position here, and the stamp of a unit that stops
  * this tick, here or in the command drain, follows it in settle_own_moves.
  */
-static void entity_follow_own_move(uint32_t uid, struct movestate *ms)
+static void entity_follow_own_move(uint32_t uid, const struct movestate *ms, khiter_t k)
 {
-    khiter_t k = kh_get(pos, s_move_work.gamestate.positions, uid);
     if(k != kh_end(s_move_work.gamestate.positions))
         kh_val(s_move_work.gamestate.positions, k) = ms->next_pos;
     vec_entity_push(&s_own_moves, uid);
@@ -6357,6 +6389,48 @@ static void move_release_gamestate(void)
     PERF_RETURN_VOID();
 }
 
+/* What the workers leave of a result for the main thread */
+struct result_left{
+    struct movestate     *ms;
+    struct movestate_aux *aux;
+    khiter_t              pos_at;
+    bool                  gone;
+    bool                  alone;
+};
+
+static void apply_alone_range(int begin, int end, void *arg)
+{
+    struct result_left *left = arg;
+    for(int i = begin; i <= end; i++) {
+
+        const struct move_work_out *out = &s_move_work.out[i];
+        uint32_t uid = out->ent_uid;
+        struct movestate *ms = movestate_get(uid);
+        struct movestate_aux *aux = movestate_aux_get(uid);
+        left[i] = (struct result_left){ .ms = ms, .aux = aux, .gone = true };
+        if(!aux)
+            continue;
+
+        /* A stop applied after this records what stood in the way this tick. */
+        record_way(aux, &s_move_work.in[i], out);
+        entity_apply_cp_stall(aux, !!(out->cp_flags & CP_OUT_STALLED));
+        entity_apply_cp_side(aux, out->cp_side);
+
+        if(!ms || !G_EntityExists(uid))
+            continue;
+        uint32_t flags = G_FlagsGet(uid);
+        if(flags & (ENTITY_FLAG_ZOMBIE | ENTITY_FLAG_GARRISONED))
+            continue;
+
+        left[i].gone = false;
+        left[i].pos_at = kh_get(pos, s_move_work.gamestate.positions, uid);
+        left[i].alone = update_is_alone(ms, aux, &out->patch, flags);
+        if(left[i].alone) {
+            entity_apply_update(uid, ms, aux, &out->patch, true);
+        }
+    }
+}
+
 static bool move_consume_work_results(void)
 {
     PERF_ENTER();
@@ -6367,17 +6441,23 @@ static bool move_consume_work_results(void)
     PERF_PUSH("apply movement updates");
 
     s_soft_block_budget = SEEK_BLOCK_BUDGET_PER_TICK;
+    struct result_left *left = stalloc(&s_move_work.mem, s_move_work.nwork * sizeof(struct result_left));
+    s_apply_alone_active = true;
+    Sched_ParallelFor(apply_alone_range, left, s_move_work.nwork, APPLY_CHUNK);
+    s_apply_alone_active = false;
+
+    /* What reaches past the unit goes in one at a time, in the order of the work. */
     for(int i = 0; i < s_move_work.nwork; i++) {
-        struct move_work_out *out = &s_move_work.out[i];
-        struct movestate *ms = movestate_get(out->ent_uid);
-        struct movestate_aux *aux = movestate_aux_get(out->ent_uid);
-        if(!aux)
+        const struct move_work_out *out = &s_move_work.out[i];
+        if(left[i].gone)
             continue;
-        /* A stop applied below records what stood in the way this tick. */
-        record_way(aux, &s_move_work.in[i], out);
-        entity_apply_cp_stall(aux, !!(out->cp_flags & CP_OUT_STALLED));
-        entity_apply_update(out->ent_uid, ms, aux, &out->patch);
-        entity_apply_cp_side(aux, out->cp_side);
+        if(!left[i].alone) {
+            entity_apply_update(out->ent_uid, left[i].ms, left[i].aux, &out->patch, false);
+            continue;
+        }
+        push_step(out->ent_uid, &out->patch);
+        if(out->patch.flags & UPDATE_SET_NEXT_POS)
+            entity_follow_own_move(out->ent_uid, left[i].ms, left[i].pos_at);
     }
 
     PERF_POP();
