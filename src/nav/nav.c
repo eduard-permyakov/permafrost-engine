@@ -8540,36 +8540,51 @@ vec2_t N_ClosestReachableInRange(void *nav_private, vec3_t map_pos,
         &priv->chunks[layer][src_desc.chunk_r * priv->width + src_desc.chunk_c];
     uint16_t src_iid = src_chunk->islands[src_desc.tile_r][src_desc.tile_c];
 
-    /* Find the set of tiles that are within range of the target */
-    struct tile_desc tds[2048];
-    size_t ntiles = M_Tile_AllUnderCircle(res, xz_target, range, 
-        map_pos, tds, ARR_SIZE(tds));
-
-    /* Pick out the closest one that's on the same global island (i.e. potentially reachable) */
     const vec2_t tile_dims = N_TileDims();
+    const int nrows = priv->height * FIELD_RES_R;
+    const int ncols = priv->width * FIELD_RES_C;
+    const float row0 = map_pos.z, col0 = map_pos.x;
+
+    int minr = MAX((int)floorf((xz_target.z - range - row0) / tile_dims.z), 0);
+    int maxr = MIN((int)floorf((xz_target.z + range - row0) / tile_dims.z), nrows - 1);
+    int minc = MAX((int)floorf((col0 - xz_target.x - range) / tile_dims.x), 0);
+    int maxc = MIN((int)floorf((col0 - xz_target.x + range) / tile_dims.x), ncols - 1);
+
+    /* Pick out the closest one in range that's on the same global island (i.e. potentially
+     * reachable). The reach may take in thousands of tiles, nearly all of which are ruled
+     * out by their distance alone. */
     float min_dist = INFINITY;
     vec2_t nearest_pos;
 
-    for(int i = 0; i < ntiles; i++) {
+    for(int r = minr; r <= maxr; r++) {
 
-        const struct tile_desc *curr = &tds[i];
-        const struct nav_chunk *curr_chunk = 
-            &priv->chunks[layer][curr->chunk_r * priv->width + curr->chunk_c];
-        uint16_t curr_iid = curr_chunk->islands[curr->tile_r][curr->tile_c];
-
-        if(curr_iid != src_iid)
+        float z = row0 + r * tile_dims.z;
+        float near_z = CLAMP(xz_target.z, z, z + tile_dims.z);
+        float dz = near_z - xz_target.z;
+        float src_dz = z - xz_src.z;
+        if(src_dz * src_dz >= min_dist)
             continue;
 
-        vec2_t tile_center = (vec2_t){
-            map_pos.x - (curr->chunk_c * FIELD_RES_C + curr->tile_c) * tile_dims.x,
-            map_pos.z + (curr->chunk_r * FIELD_RES_R + curr->tile_r) * tile_dims.z,
-        };
-        vec2_t delta;
-        PFM_Vec2_Sub(&xz_src, &tile_center, &delta);
+        for(int c = minc; c <= maxc; c++) {
 
-        if(PFM_Vec2_Len(&delta) < min_dist) {
-            min_dist = PFM_Vec2_Len(&delta);
-            nearest_pos = tile_center;
+            float x = col0 - c * tile_dims.x;
+            float src_dx = x - xz_src.x;
+            float dist = src_dx * src_dx + src_dz * src_dz;
+            if(dist >= min_dist)
+                continue;
+
+            float near_x = CLAMP(xz_target.x, x - tile_dims.x, x);
+            float dx = near_x - xz_target.x;
+            if(dx * dx + dz * dz > range * range)
+                continue;
+
+            const struct nav_chunk *curr_chunk = &priv->chunks[layer]
+                [(r / FIELD_RES_R) * priv->width + (c / FIELD_RES_C)];
+            if(curr_chunk->islands[r % FIELD_RES_R][c % FIELD_RES_C] != src_iid)
+                continue;
+
+            min_dist = dist;
+            nearest_pos = (vec2_t){x, z};
         }
     }
 
