@@ -830,6 +830,8 @@ static uint32_t        s_work_cursor[JOB_PASS_TICKS];
 static bool            s_jobs_capped;
 /* Keyed by site and resource */
 static khash_t(pending)*s_pending;
+/* Of the pass over the requests under way. Kept between passes for its room */
+static khash_t(en_route)*s_en_route;
 static uint32_t        s_tick;
 static bool            s_tick_due;
 static bool            s_judging_due;
@@ -2263,7 +2265,10 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
     struct asked_memo asked[16];
     size_t nasked = 0;
     spare_hold();
-    khash_t(en_route) *memo = kh_init(en_route);
+    khash_t(en_route) *memo = s_en_route;
+    if(memo) {
+        kh_clear(en_route, memo);
+    }
 
     for(int i = 0; i < vec_size(sites); i++) {
 
@@ -2361,9 +2366,6 @@ static void collect_requests(vec_request_t *out, const vec_entity_t *sites)
         }
     }
 
-    if(memo) {
-        kh_destroy(en_route, memo);
-    }
     spare_release();
     STFREE(stale);
     STFREE(may);
@@ -7218,6 +7220,7 @@ bool G_Automation_Init(void)
     vec_entity_init(&s_crew_listed);
     vec_entity_init(&s_cart_listed);
     s_reach_reads = kh_init(reach);
+    s_en_route = kh_init(en_route);
     s_counts_stale = false;
     sync_tick();
     s_nclasses = 0;
@@ -7387,6 +7390,10 @@ void G_Automation_Shutdown(void)
     if(s_reach_reads) {
         kh_destroy(reach, s_reach_reads);
         s_reach_reads = NULL;
+    }
+    if(s_en_route) {
+        kh_destroy(en_route, s_en_route);
+        s_en_route = NULL;
     }
     kh_destroy(events, s_events);
     kh_destroy(trace, s_traces);
