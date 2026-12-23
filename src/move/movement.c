@@ -6555,9 +6555,8 @@ static bool ent_selected(uint32_t uid)
     return false;
 }
 
-static void move_push_work(struct move_work_in in)
+static void move_set_work(size_t idx, struct move_work_in in)
 {
-    size_t idx = s_move_work.nwork++;
     in.dyn_neighbs  = s_move_work.neighb_mem + (2 * idx + 0) * MAX_NEIGHBOURS;
     in.stat_neighbs = s_move_work.neighb_mem + (2 * idx + 1) * MAX_NEIGHBOURS;
     in.tile_obs = s_move_work.tile_mem + idx * CLEARPATH_MAX_TILE_OBS;
@@ -7889,10 +7888,21 @@ void Move_TickPrepare(void)
     PERF_POP();
 }
 
-/* The read side of the submit, one slot per unit in UID order, gathered in
- * parallel; the side effects follow in the same order on the main thread. */
+enum motion_note{
+    MOTION_NOTE_NONE,
+    MOTION_NOTE_START,
+    MOTION_NOTE_END
+};
+
+/* What the submit finds of each unit, one slot per unit in UID order, filled in
+ * parallel; what touches more than the unit follows in the same order on the
+ * main thread. */
 struct submit_gather{
     uint32_t                      uid;
+    struct movestate             *ms;
+    struct movestate_aux         *aux;
+    size_t                        work_idx;
+    enum motion_note              note;
     float                         radius;
     uint32_t                      flags;
     bool                          still;
@@ -7915,10 +7925,15 @@ static void submit_gather_range(int begin, int end, void *arg)
         sg->flock_idx = -1;
         sg->in_formation = false;
 
-        const struct movestate *ms = movestate_get(curr);
+        struct movestate *ms = movestate_get(curr);
+        sg->ms = ms;
+        sg->aux = movestate_aux_get(curr);
         sg->still = ent_still(ms);
-        if(sg->still)
+        if(sg->still) {
+            sg->aux->parked = false;
+            sg->aux->phasing = false;
             continue;
+        }
 
         /* A seeker answers to the fight; its order waits until it is over. */
         if(ms->state == STATE_SEEK_ENEMIES)
@@ -7928,6 +7943,132 @@ static void submit_gather_range(int begin, int end, void *arg)
         if(fit != kh_end(s_flock_index))
             sg->flock_idx = kh_val(s_flock_index, fit);
         sg->in_formation = Move_Formation_SubmitStateGather(curr, &sg->fss);
+    }
+}
+
+struct submit_ctx{
+    struct submit_gather *gather;
+    uint32_t              debug_uid;
+};
+
+static void submit_fill_range(int begin, int end, void *arg)
+{
+    const struct submit_ctx *ctx = arg;
+    for(int i = begin; i <= end; i++) {
+
+        struct submit_gather *sg = &ctx->gather[i];
+        if(sg->still)
+            continue;
+        uint32_t curr = sg->uid;
+        const struct movestate *ms = sg->ms;
+        float radius = sg->radius;
+
+        struct flock *flock = NULL;
+        const struct flock_snap *fsnap = NULL;
+        if(sg->flock_idx >= 0) {
+            flock = &vec_AT(&s_flocks, sg->flock_idx);
+            fsnap = &s_move_work.flock_snaps[sg->flock_idx];
+        }
+
+        vec2_t pos = (vec2_t){ms->prev_pos.x, ms->prev_pos.z};
+
+        struct cp_ent curr_cp = (struct cp_ent) {
+            .xz_pos = pos,
+            .xz_vel = ms->velocity,
+            .radius = radius
+        };
+
+        vec2_t cell_pos = sg->cell_pos;
+        vec2_t cell_arrival_vdes = sg->cell_arrival_vdes;
+
+        const struct formation_submit_state fss = sg->fss;
+        bool in_formation = sg->in_formation;
+
+        struct movestate_aux *caux = sg->aux;
+        /* A unit whose cell assignment has not landed yet has no cell to have
+         * arrived at, and reads as arrived. Parking it there would flip the
+         * whole formation to its idle clip for the width of that window.
+         */
+        bool parked = in_formation && fss.assigned_to_cell
+                   && fss.arrived_at_cell && !fss.may_park;
+        caux->parked = parked;
+
+        bool straggler = in_formation && fss.straggler;
+        if(!straggler)
+            caux->phase_ticks = 0;
+        else if(caux->phase_ticks < UINT16_MAX)
+            caux->phase_ticks++;
+        /* The pass is bounded; a straggler that has spent it is judged like
+         * every other member (settle_members).
+         */
+        bool pass = straggler && (caux->phase_ticks <= PHASE_MAX_TICKS);
+        if(caux->wedge_ticks > 0) {
+            caux->wedge_ticks--;
+        }else if(caux->veto_ticks >= WEDGE_VETO_S * hz_count(s_move_work.hz)) {
+            caux->wedge_ticks = WEDGE_PASS_TICKS;
+            caux->veto_ticks = 0;
+        }
+        pass = pass || caux->wedge_ticks > 0;
+        /* The last few units onto a cell cross the clearance rings of the
+         * parked neighbours; the lattice keeps the cell itself body-clear, so
+         * the rings are transit margin here, not bodies.
+         */
+        vec2_t to_cell;
+        PFM_Vec2_Sub(&cell_pos, &curr_cp.xz_pos, &to_cell);
+        bool closing = (ms->state == STATE_ARRIVING_TO_CELL) && fss.assigned_to_cell
+                    && !parked && (PFM_Vec2_Len(&to_cell) < cell_closing_radius(radius));
+        caux->phasing = pass || closing;
+
+        /* Both notifications are level-triggered and idempotent through the
+         * motion_stopped latch, so the pair is self-healing: whichever way the
+         * unit leaves the parked condition, the very next tick puts the clip
+         * back in step. A unit on its way to settling is left alone, since
+         * entity_finish_moving announces its own end.
+         */
+        bool standing = caux->standing_ticks >= MOTION_IDLE_S * hz_count(s_move_work.hz);
+        if(parked || standing) {
+            sg->note = caux->motion_stopped ? MOTION_NOTE_NONE : MOTION_NOTE_END;
+        }else if(caux->motion_stopped && !caux->soft_blocking
+              && !(in_formation && fss.arrived_at_cell && fss.may_park)) {
+            sg->note = MOTION_NOTE_START;
+        }
+
+        float max_speed = ms->max_speed;
+        if(!in_formation && flock && N_DestUsesRoads(flock->dest_id)) {
+            max_speed *= G_Roads_SpeedFactor(curr_cp.xz_pos);
+        }
+
+        /* A formation paced by its slowest member may march at little more
+         * than the still speed: judged by that, a member checked for a moment
+         * is a wall to those around it, and they to it.
+         */
+        caux->still_speed = in_formation
+            ? MIN(CLEARPATH_STILL_SPEED, CLEARPATH_STILL_SPEED * fss.speed / hz_count(s_move_work.hz))
+            : CLEARPATH_STILL_SPEED;
+
+        move_set_work(sg->work_idx, (struct move_work_in){
+            .ent_uid = curr,
+            .flock = flock,
+            .fsnap = fsnap,
+            .speed = in_formation ? fss.speed : max_speed,
+            .max_speed = max_speed,
+            .cell_pos = cell_pos,
+            .cp_ent = curr_cp,
+            .cp_side = caux->cp_side,
+            .save_debug = (curr == ctx->debug_uid),
+            .fstate.fid = fss.fid,
+            .fstate.assignment_ready = fss.assignment_ready,
+            .fstate.assigned_to_cell = fss.assigned_to_cell,
+            .fstate.in_range_of_cell = fss.in_range_of_cell,
+            .fstate.arrived_at_cell = fss.arrived_at_cell,
+            .fstate.may_park = fss.may_park,
+            .fstate.straggler = fss.straggler,
+            .fstate.normal_cohesion_force = fss.cohesion_force,
+            .fstate.normal_align_force = fss.alignment_force,
+            .fstate.normal_drag_force = fss.drag_force,
+            .fstate.target_orientation = fss.target_orientation,
+            .cell_arrival_vdes = cell_arrival_vdes
+        });
     }
 }
 
@@ -7994,9 +8135,9 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
 
     for(size_t i = 0; i < nunits; i++) {
 
-        const struct submit_gather *sg = &gather[i];
+        struct submit_gather *sg = &gather[i];
         uint32_t curr = sg->uid;
-        struct movestate *ms = movestate_get(curr);
+        const struct movestate *ms = sg->ms;
 
         switch(ms->state) {
         case STATE_ARRIVED:      s_last_nav_tick_stats.nstate_arrived++; break;
@@ -8022,122 +8163,22 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
             s_move_work.small_max_radius[curr_class] =
                 MAX(s_move_work.small_max_radius[curr_class], radius);
             s_move_work.small_max_step[curr_class] = MAX(s_move_work.small_max_step[curr_class],
-                movestate_get(curr)->max_speed / hz_count(s_move_work.hz));
+                ms->max_speed / hz_count(s_move_work.hz));
         }
 
-        if(sg->still) {
-            struct movestate_aux *saux = movestate_aux_get(curr);
-            saux->parked = false;
-            saux->phasing = false;
-            continue;
+        if(!sg->still)
+            sg->work_idx = s_move_work.nwork++;
+    }
+
+    struct submit_ctx sctx = (struct submit_ctx){ .gather = gather, .debug_uid = debug_uid };
+    Sched_ParallelFor(submit_fill_range, &sctx, nunits, 64);
+
+    for(size_t i = 0; i < nunits; i++) {
+        if(gather[i].note == MOTION_NOTE_START) {
+            move_notify_motion_start(gather[i].uid, gather[i].ms);
+        }else if(gather[i].note == MOTION_NOTE_END) {
+            move_notify_motion_end(gather[i].uid);
         }
-
-        struct flock *flock = NULL;
-        const struct flock_snap *fsnap = NULL;
-        if(sg->flock_idx >= 0) {
-            flock = &vec_AT(&s_flocks, sg->flock_idx);
-            fsnap = &s_move_work.flock_snaps[sg->flock_idx];
-        }
-
-        vec2_t pos = (vec2_t){ms->prev_pos.x, ms->prev_pos.z};
-
-        struct cp_ent curr_cp = (struct cp_ent) {
-            .xz_pos = pos,
-            .xz_vel = ms->velocity,
-            .radius = radius
-        };
-
-        vec2_t cell_pos = sg->cell_pos;
-        vec2_t cell_arrival_vdes = sg->cell_arrival_vdes;
-
-        const struct formation_submit_state fss = sg->fss;
-        bool in_formation = sg->in_formation;
-
-        struct movestate_aux *caux = movestate_aux_get(curr);
-        /* A unit whose cell assignment has not landed yet has no cell to have
-         * arrived at, and reads as arrived. Parking it there would flip the
-         * whole formation to its idle clip for the width of that window.
-         */
-        bool parked = in_formation && fss.assigned_to_cell
-                   && fss.arrived_at_cell && !fss.may_park;
-        caux->parked = parked;
-
-        bool straggler = in_formation && fss.straggler;
-        if(!straggler)
-            caux->phase_ticks = 0;
-        else if(caux->phase_ticks < UINT16_MAX)
-            caux->phase_ticks++;
-        /* The pass is bounded; a straggler that has spent it is judged like
-         * every other member (settle_members).
-         */
-        bool pass = straggler && (caux->phase_ticks <= PHASE_MAX_TICKS);
-        if(caux->wedge_ticks > 0) {
-            caux->wedge_ticks--;
-        }else if(caux->veto_ticks >= WEDGE_VETO_S * hz_count(s_move_work.hz)) {
-            caux->wedge_ticks = WEDGE_PASS_TICKS;
-            caux->veto_ticks = 0;
-        }
-        pass = pass || caux->wedge_ticks > 0;
-        /* The last few units onto a cell cross the clearance rings of the
-         * parked neighbours; the lattice keeps the cell itself body-clear, so
-         * the rings are transit margin here, not bodies.
-         */
-        vec2_t to_cell;
-        PFM_Vec2_Sub(&cell_pos, &curr_cp.xz_pos, &to_cell);
-        bool closing = (ms->state == STATE_ARRIVING_TO_CELL) && fss.assigned_to_cell
-                    && !parked && (PFM_Vec2_Len(&to_cell) < cell_closing_radius(radius));
-        caux->phasing = pass || closing;
-
-        /* Both notifications are level-triggered and idempotent through the
-         * motion_stopped latch, so the pair is self-healing: whichever way the
-         * unit leaves the parked condition, the very next tick puts the clip
-         * back in step. A unit on its way to settling is left alone, since
-         * entity_finish_moving announces its own end.
-         */
-        bool standing = caux->standing_ticks >= MOTION_IDLE_S * hz_count(hz);
-        if(parked || standing) {
-            move_notify_motion_end(curr);
-        }else if(caux->motion_stopped && !caux->soft_blocking
-              && !(in_formation && fss.arrived_at_cell && fss.may_park)) {
-            move_notify_motion_start(curr, ms);
-        }
-
-        float max_speed = ms->max_speed;
-        if(!in_formation && flock && N_DestUsesRoads(flock->dest_id)) {
-            max_speed *= G_Roads_SpeedFactor(curr_cp.xz_pos);
-        }
-
-        /* A formation paced by its slowest member may march at little more
-         * than the still speed: judged by that, a member checked for a moment
-         * is a wall to those around it, and they to it.
-         */
-        caux->still_speed = in_formation
-            ? MIN(CLEARPATH_STILL_SPEED, CLEARPATH_STILL_SPEED * fss.speed / hz_count(hz))
-            : CLEARPATH_STILL_SPEED;
-
-        move_push_work((struct move_work_in){
-            .ent_uid = curr,
-            .flock = flock,
-            .fsnap = fsnap,
-            .speed = in_formation ? fss.speed : max_speed,
-            .max_speed = max_speed,
-            .cell_pos = cell_pos,
-            .cp_ent = curr_cp,
-            .cp_side = movestate_aux_get(curr)->cp_side,
-            .save_debug = (curr == debug_uid),
-            .fstate.fid = fss.fid,
-            .fstate.assignment_ready = fss.assignment_ready,
-            .fstate.assigned_to_cell = fss.assigned_to_cell,
-            .fstate.in_range_of_cell = fss.in_range_of_cell,
-            .fstate.arrived_at_cell = fss.arrived_at_cell,
-            .fstate.may_park = fss.may_park,
-            .fstate.straggler = fss.straggler,
-            .fstate.normal_cohesion_force = fss.cohesion_force,
-            .fstate.normal_align_force = fss.alignment_force,
-            .fstate.normal_drag_force = fss.drag_force,
-            .fstate.target_orientation = fss.target_orientation,
-            .cell_arrival_vdes = cell_arrival_vdes
-        });
     }
     s_last_nav_tick_stats.submit_us =
         perf_ticks_to_us(SDL_GetPerformanceCounter() - phase_start);
