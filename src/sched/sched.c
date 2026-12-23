@@ -3462,7 +3462,8 @@ void Sched_Tick(void)
     tick.realtime = false;
 
     if(counted) {
-        sched_frame_counted(self, &tick, deadline);
+        /* Its tasks are cut by counts: one already late has nothing to wait for */
+        sched_frame_counted(self, &tick, own_deadline ? deadline : 0);
     }else do{
         struct task *curr = home_pick(MAIN_HOME);
         if(curr) {
