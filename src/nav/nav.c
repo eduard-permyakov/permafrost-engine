@@ -3463,6 +3463,13 @@ static void field_patch_blocked(const struct nav_private *priv, enum nav_layer l
     }
 }
 
+/* Whether the sight field is missing, or its rebuild due since what stands about has changed */
+static bool n_los_field_wanted(struct nav_private *priv, dest_id_t id, struct coord chunk)
+{
+    return !N_FC_ContainsLOSField(priv->fieldcache, id, chunk)
+        || N_FC_DestLOSRebuildDue(priv->fieldcache, id, chunk);
+}
+
 /* The destination chunk's field toward the destination tile and, unless the
  * tile stands in for an unreachable one, its LOS field.
  */
@@ -3511,7 +3518,7 @@ static void n_build_dest_fields(struct nav_private *priv, vec3_t map_pos, enum n
     /* Create the LOS field for the destination chunk, if necessary */
     struct coord dst_chunk_coord = (struct coord){dst_desc.chunk_r, dst_desc.chunk_c};
     if(with_los
-    && !N_FC_ContainsLOSField(priv->fieldcache, ret, dst_chunk_coord)
+    && n_los_field_wanted(priv, ret, dst_chunk_coord)
     && !(on_task && los_work_pending(ret, dst_chunk_coord))) {
 
         if(on_task) {
@@ -3985,7 +3992,7 @@ walk:;
         (void)N_FC_FlowFieldAt(priv->fieldcache, new_id);
 
         if(!surrogate
-        && !N_FC_ContainsLOSField(priv->fieldcache, ret, chunk_coord)
+        && n_los_field_wanted(priv, ret, chunk_coord)
         && !(on_task && los_work_pending(ret, chunk_coord))) {
 
             assert((abs(prev_los_coord.r - chunk_coord.r) 
@@ -6853,14 +6860,15 @@ enum los_ensure_result N_EnsureDestLOS(dest_id_t id, vec2_t curr_pos, void *nav_
                        N_DestLayer(id), N_DestUsesRoads(id), &ret))
         return LOS_ENSURE_FAIL;
 
+    /* A field made again is not to be answered for by the one it replaces */
+    if(los_work_pending(id, chunk))
+        return LOS_ENSURE_DEFERRED;
     /* A capacity flush inside the request may have published the field already */
     if(N_FC_ContainsLOSField(priv->fieldcache, id, chunk)) {
         const struct LOS_field *lf = N_FC_LOSFieldAt(priv->fieldcache, id, chunk);
         *out_vis = lf->field[tile.tile_r][tile.tile_c].visible;
         return LOS_ENSURE_ANSWER;
     }
-    if(los_work_pending(id, chunk))
-        return LOS_ENSURE_DEFERRED;
     return LOS_ENSURE_FAIL;
 }
 
