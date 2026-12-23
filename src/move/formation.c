@@ -84,6 +84,8 @@
 #define FIELD_RES_SMALL          (95)  /* Must be odd */
 #define FIELD_RES_LARGE          (143) /* Must be odd */
 #define FIELD_STEP_UP_UNITS      (160)
+/* The field tasks' scratch kept for the next ones to use */
+#define MAX_KEPT_SCRATCH         (32)
 #define MAX_CHILDREN             (16)
 /* The most units to a block of an order shared out among several formations, of a
  * wide shape and of a deep one, and the gap between blocks and their lines in cells */
@@ -468,6 +470,10 @@ static queue_cell_recompute_t s_requests;
 /* The tick the latest cell field dispatched is due at, and how many are due then */
 static uint64_t               s_field_due_tick;
 static int                    s_field_due_count;
+/* An order lays a field for every member: with scratch of its own each would have
+ * the system clear new pages for it, which takes longer than the field
+ */
+static uint64_t               s_scratch[MAX_KEPT_SCRATCH];
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
@@ -478,6 +484,30 @@ static size_t workspace_size(int arrival_res)
     size_t padding = 64;
     size_t count = (size_t)arrival_res * arrival_res;
     return count * (sizeof(float) + sizeof(bool) + sizeof(struct tile_desc) * 2) + padding;
+}
+
+/* Room for a field of either resolution, private to the task until it is given back */
+static void *scratch_take(void)
+{
+    for(int i = 0; i < MAX_KEPT_SCRATCH; i++) {
+        if(!LF_LOAD(&s_scratch[i], LF_RLX))
+            continue;
+        uint64_t kept = LF_XCHG(&s_scratch[i], 0, LF_ACQ);
+        if(kept)
+            return (void*)(uintptr_t)kept;
+    }
+    return PF_MALLOC(workspace_size(FIELD_RES_LARGE + 1));
+}
+
+static void scratch_give(void *scratch)
+{
+    for(int i = 0; i < MAX_KEPT_SCRATCH; i++) {
+        uint64_t none = 0;
+        if(LF_LOAD(&s_scratch[i], LF_RLX) == 0
+        && LF_CAS(&s_scratch[i], &none, (uint64_t)(uintptr_t)scratch, LF_REL, LF_RLX))
+            return;
+    }
+    PF_FREE(scratch);
 }
 
 static uint8_t *occupied_layer(struct formation *formation, enum nav_layer layer)
@@ -613,6 +643,13 @@ static bool try_occupy_cell(struct coord *curr, vec2_t orientation, uint16_t iid
         1, 1, field_res, field_res,
         field_x_dim, field_z_dim
     };
+    /* The footprint takes in the tile itself: one taken is told by it alone */
+    if(curr->r < 0 || curr->r >= field_res || curr->c < 0 || curr->c >= field_res)
+        return false;
+    const uint8_t own = occupied[FIELD_IDX3(field_res, layer, curr->r, curr->c)];
+    if(islands[IDX(curr->r, field_res, curr->c)] != iid || (own != TILE_FREE && own != TILE_VISITED))
+        return false;
+
     /* Find the center point of the tile, in field-local coordinates */
     vec2_t center = (vec2_t){
         (curr->c + 0.5f) * -tile_x_dim,
@@ -3704,7 +3741,7 @@ static struct result cell_field_task(void *arg)
      * yields, so a shared buffer could be picked up by another field
      * task interleaved on the same thread.
      */
-    void *workspace = PF_MALLOC(size);
+    void *workspace = scratch_take();
     if(!workspace) {
         memset(result, 0, (size_t)arrival_res * arrival_res / 2);
         sp_release(map);
@@ -3715,7 +3752,7 @@ static struct result cell_field_task(void *arg)
         input->layer, input->enemy_faction_mask, input->cell_tile, input->center_tile,
         result, workspace, size, &work->overlay);
 
-    PF_FREE(workspace);
+    scratch_give(workspace);
     sp_release(map);
     work->done_pc = SDL_GetPerformanceCounter();
     PERF_RETURN(NULL_RESULT);
@@ -3732,7 +3769,7 @@ static struct result cell_field_fixup_task(void *arg)
     int arrival_res = input->field_res + 1;
     size_t size = workspace_size(arrival_res);
 
-    void *workspace = PF_MALLOC(size);
+    void *workspace = scratch_take();
     if(!workspace) {
         memset(result, 0, (size_t)arrival_res * arrival_res / 2);
         sp_release(map);
@@ -3747,7 +3784,7 @@ static struct result cell_field_fixup_task(void *arg)
         arrival_res, arrival_res, input->layer, input->enemy_faction_mask,
         input->curr_tile, input->center_tile, result, workspace, size, &work->overlay);
 
-    PF_FREE(workspace);
+    scratch_give(workspace);
     sp_release(map);
     work->done_pc = SDL_GetPerformanceCounter();
     PERF_RETURN(NULL_RESULT);
@@ -5515,6 +5552,11 @@ void Move_Formation_Shutdown(void)
     kh_foreach_ptr(s_formations, formation, {
         destroy_formation(formation);
     });
+    for(int i = 0; i < MAX_KEPT_SCRATCH; i++) {
+        void *kept = (void*)(uintptr_t)s_scratch[i];
+        PF_FREE(kept);
+        s_scratch[i] = 0;
+    }
 
     E_Global_Unregister(EVENT_1HZ_TICK, on_1hz_tick);
     E_Global_Unregister(EVENT_BUILDING_FOUNDED, on_building_found);
