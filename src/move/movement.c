@@ -7095,16 +7095,11 @@ static void compute_los_state(void)
 static uint64_t dispatch_async_fields(void)
 {
     uint64_t phase_start = SDL_GetPerformanceCounter();
-    uint64_t last_dispatch_yield = SDL_GetPerformanceCounter();
-    const uint64_t dispatch_yield_ticks = SDL_GetPerformanceFrequency() / 500; /* ~2ms */
     for(int i = 0; i < s_move_work.nwork; i++) {
         struct move_work_in *in = &s_move_work.in[i];
         request_async_field(in->ent_uid);
         request_arrival_field(in->ent_uid);
-        if(SDL_GetPerformanceCounter() - last_dispatch_yield > dispatch_yield_ticks) {
-            Sched_TryYield();
-            last_dispatch_yield = SDL_GetPerformanceCounter();
-        }
+        Sched_TryYield();
     }
     return SDL_GetPerformanceCounter() - phase_start;
 }
@@ -7153,12 +7148,10 @@ static void compute_path_requests(uint64_t dispatch_ticks)
 
     /* Serial pre-build of point-seek paths and blocked-tile repairs, which mutate
      * the shared cache and so cannot run in the parallel desired-velocity phase.
-     * Yield periodically so the scheduler can still meet its frame budget.
+     * The end of the frame waits for this task, which gives way between any two units.
      */
     phase_start = SDL_GetPerformanceCounter();
     const struct map *map = s_move_work.gamestate.map;
-    uint64_t last_yield = SDL_GetPerformanceCounter();
-    const uint64_t yield_ticks = SDL_GetPerformanceFrequency() / 500; /* ~2ms */
     unsigned checked = 0, rebuilds = 0;
     size_t first_missing = (size_t)-1;
     size_t nwork = s_move_work.nwork;
@@ -7191,10 +7184,7 @@ static void compute_path_requests(uint64_t dispatch_ticks)
             service_path(in, idx, tc, pos, false, &first_missing);
         }
 
-        if(SDL_GetPerformanceCounter() - last_yield > yield_ticks) {
-            Task_Yield();
-            last_yield = SDL_GetPerformanceCounter();
-        }
+        Sched_TryYield();
     }
 
     /* What is left goes to the paths still served from an older field */
@@ -7215,10 +7205,7 @@ static void compute_path_requests(uint64_t dispatch_ticks)
         M_NavServicePathRequest(map, t, pos);
         rebuilds++;
 
-        if(SDL_GetPerformanceCounter() - last_yield > yield_ticks) {
-            Task_Yield();
-            last_yield = SDL_GetPerformanceCounter();
-        }
+        Sched_TryYield();
     }
 
     if(first_missing != (size_t)-1) {
