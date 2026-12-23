@@ -115,9 +115,8 @@ static struct slice  s_slices[MAX_DEPTH];
 
 static uint64_t now_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t count = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+    return count / freq * 1000000000ull + count % freq * 1000000000ull / freq;
 }
 
 static void put(const void *data, size_t size)

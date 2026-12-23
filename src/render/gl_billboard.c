@@ -566,8 +566,8 @@ static void bb_frame_for_elev(const struct bb_model_desc *desc, int elev_deg,
 
     /* The orthographic bake's window depth is linear in the view distance */
     float dist = bb_bake_cam_dist(out);
-    float far = bb_bake_far(out);
-    out->depth_decode = (vec2_t){far - BB_BAKE_NEAR, BB_BAKE_NEAR - dist};
+    float far_dist = bb_bake_far(out);
+    out->depth_decode = (vec2_t){far_dist - BB_BAKE_NEAR, BB_BAKE_NEAR - dist};
 }
 
 static float bb_bake_cam_dist(const struct bb_frame *frame)

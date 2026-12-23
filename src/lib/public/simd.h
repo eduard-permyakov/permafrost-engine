@@ -76,6 +76,7 @@
 #  define SIMD_CTZ32(x)      ((unsigned)__builtin_ctz(x))
 #  define SIMD_CTZ64(x)      ((unsigned)__builtin_ctzll(x))
 #  define SIMD_POPCOUNT32(x) ((unsigned)__builtin_popcount(x))
+#  define SIMD_POPCOUNT64(x) ((unsigned)__builtin_popcountll(x))
 #elif defined(_MSC_VER)
 static inline unsigned simd_ctz32(unsigned x)
 {
@@ -92,6 +93,7 @@ static inline unsigned simd_ctz64(unsigned long long x)
 #  define SIMD_CTZ32(x)      simd_ctz32(x)
 #  define SIMD_CTZ64(x)      simd_ctz64(x)
 #  define SIMD_POPCOUNT32(x) ((unsigned)__popcnt(x))
+#  define SIMD_POPCOUNT64(x) ((unsigned)__popcnt64(x))
 #else
 static inline unsigned simd_ctz32(unsigned x)
 {
@@ -114,6 +116,7 @@ static inline unsigned simd_popcount32(unsigned x)
 #  define SIMD_CTZ32(x)      simd_ctz32(x)
 #  define SIMD_CTZ64(x)      simd_ctz64(x)
 #  define SIMD_POPCOUNT32(x) simd_popcount32(x)
+#  define SIMD_POPCOUNT64(x) (simd_popcount32((unsigned)(x)) + simd_popcount32((unsigned)((x) >> 32)))
 #endif
 
 /* SIMD_TARGET_* : per-function attribute enabling a wider ISA in the

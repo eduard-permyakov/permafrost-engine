@@ -70,6 +70,7 @@
 #include "../lib/public/queue.h"
 #include "../lib/public/string_intern.h"
 #include "../lib/public/lockfree.h"
+#include "../lib/public/compiler.h"
 #include "../lib/public/hash64.h"
 
 #include <assert.h>
@@ -601,7 +602,7 @@ static uint16_t          *s_fac_refcnts[MAX_FACTIONS];
 static struct combat_work s_combat_work;
 static struct combat_view s_view;
 /* Set while this thread computes a work item: the entity reads go to the view */
-static __thread bool      t_view_reads;
+static PF_THREAD_LOCAL bool      t_view_reads;
 /* The 1 Hz modifier ticks due, run once the work in flight is joined */
 static int                s_mods_ticks_due;
 static queue_cmd_t        s_combat_commands;

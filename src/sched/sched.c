@@ -50,6 +50,8 @@
 #include "../lib/public/vec.h"
 #include "../lib/public/khash.h"
 #include "../lib/public/lockfree.h"
+#include "../lib/public/compiler.h"
+#include "../lib/public/simd.h"
 #include "../lib/public/pf_string.h"
 #include "../lib/public/hash64.h"
 #include "../perf/public/mem.h"
@@ -126,7 +128,7 @@ enum taskkind{
 
 #if defined(_WIN32)
 
-struct context{
+struct PF_ALIGNED(16) context{
     uint64_t rbx;
     uint64_t rsp;
     uint64_t rbp;
@@ -149,11 +151,11 @@ struct context{
     INT128(xmm13);
     INT128(xmm14);
     INT128(xmm15);
-} __attribute__((packed, aligned(16)));
+};
 
 #else // System V ABI
 
-struct context{
+struct PF_ALIGNED(8) context{
     uint64_t rbx;
     uint64_t rsp;
     uint64_t rbp;
@@ -164,7 +166,7 @@ struct context{
     uint32_t mxcsr;
     uint16_t fpucw;
     uint16_t __pad0;
-} __attribute__((packed, aligned(8)));
+};
 
 #endif
 
@@ -411,7 +413,7 @@ static struct lf_istack        s_free_mnodes;
 static uint32_t                s_free_mnode_links[MAX_MNODES];
 
 static struct sched_thread     s_threads[MAX_WORKER_THREADS + 2];
-static __thread struct sched_thread *t_self;
+static PF_THREAD_LOCAL struct sched_thread *t_self;
 static size_t                  s_nworkers;
 
 /* Ready unpinned tasks, one ring per priority level, most urgent first */
@@ -596,14 +598,12 @@ static void sched_asan_capture_self_stack(const void **out_lo, size_t *out_sz)
 /* The thread's record. A fiber may resume on another thread after any switch,
  * so this is read afresh each time and never cached across one.
  */
-__attribute__((noinline
 #if defined(__GNUC__) && !defined(__clang__)
-    , noipa
+__attribute__((noipa))
 #endif
-))
-static struct sched_thread *sched_self(void)
+PF_NOINLINE static struct sched_thread *sched_self(void)
 {
-    __asm__ volatile("" ::: "memory");
+    PF_COMPILER_BARRIER();
     return t_self;
 }
 
@@ -864,7 +864,7 @@ static bool wake_worker(void)
             continue;
 
         LF_FADD(&s_sync.nspinning, 1, LF_SC);
-        if(lf_parker_unpark(&s_threads[__builtin_ctzll(bit) + 1].parker)) {
+        if(lf_parker_unpark(&s_threads[SIMD_CTZ64(bit) + 1].parker)) {
             SchedStats_Count(SC_SIGNALS, 1);
         }else{
             /* It withdrew from parking on its own, and is up */
@@ -2599,10 +2599,7 @@ static void main_idle_wait(uint64_t deadline)
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
-#ifndef _MSC_VER
-__attribute__((used))
-#endif
-void sched_task_exit(struct result ret)
+PF_USED void sched_task_exit(struct result ret)
 {
     struct sched_thread *self = sched_self();
     struct task *task = self->curr;
@@ -3730,7 +3727,7 @@ void Sched_ParallelFor(void (*fn)(int begin, int end, void *arg), void *arg,
     SchedStats_Batch((void*)fn, nitems, SchedStats_Now() - t0,
         LF_LOAD(&b->work_self, LF_RLX),
         LF_LOAD(&b->work_others, LF_RLX),
-        __builtin_popcountll(LF_LOAD(&b->thread_mask, LF_RLX)));
+        SIMD_POPCOUNT64(LF_LOAD(&b->thread_mask, LF_RLX)));
     /* Nothing touches the slot once its pending count is spent */
     LF_STORE(&b->busy, 0, LF_REL);
 }

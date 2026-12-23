@@ -55,6 +55,7 @@
 #include "../lib/public/stalloc.h"
 #include "../lib/public/stb_image.h"
 #include "../lib/public/hash64.h"
+#include "../lib/public/compiler.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -374,9 +375,9 @@ static mp_strbuff_t     s_stringpool;
  * ask for in turn, the name it was asked for by, which another module may have interned as its
  * own, and the string pool it is from
  */
-static __thread const char *t_last_key;
-static __thread const char *t_last_name;
-static __thread uint32_t    t_last_pool;
+static PF_THREAD_LOCAL const char *t_last_key;
+static PF_THREAD_LOCAL const char *t_last_name;
+static PF_THREAD_LOCAL uint32_t    t_last_pool;
 static uint32_t             s_stringpool_id;
 /* Whether a call that found no site state was told of */
 static bool             s_stateless_told;

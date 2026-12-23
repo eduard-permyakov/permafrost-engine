@@ -449,7 +449,7 @@ void debug_callback(GLenum source, GLenum type, GLuint id, GLenum severity,
     char buff[512];
     pf_snprintf(buff, sizeof(buff), " *** [%s][%s][%s] %s\n", source_str(source), type_str(type),
         severity_str(severity), message);
-    OutputDebugString(buff);
+    OutputDebugStringA(buff);
 #else
     fprintf(stderr, " *** [%s][%s][%s] %s\n", source_str(source), type_str(type), 
         severity_str(severity), message);

@@ -43,7 +43,7 @@
 
 #ifdef _MSC_VER
 #include "../lib/public/windows.h"
-#define PRINT(_text) OutputDebugString(_text)
+#define PRINT(_text) OutputDebugStringA(_text)
 #else
 #define PRINT(_text) fprintf(stderr, "%s", (_text))
 #endif

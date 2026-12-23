@@ -148,6 +148,17 @@
     <ClCompile Include="..\src\sched\task.c" />
     <ClCompile Include="..\src\ui\ui.c" />
     <ClCompile Include="..\src\version.c" />
+    <ClCompile Include="..\src\camera\cam_pan.c" />
+    <ClCompile Include="..\src\game\chain.c" />
+    <ClCompile Include="..\src\game\det.c" />
+    <ClCompile Include="..\src\game\entity_path.c" />
+    <ClCompile Include="..\src\game\snapshot.c" />
+    <ClCompile Include="..\src\input.c" />
+    <ClCompile Include="..\src\lib\pose_curve.c" />
+    <ClCompile Include="..\src\map\borders.c" />
+    <ClCompile Include="..\src\render\gl_borders.c" />
+    <ClCompile Include="..\src\render\gl_haze.c" />
+    <ClCompile Include="..\src\watchdog.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\anim\anim_ctx.h" />
@@ -291,6 +302,19 @@
     <ClInclude Include="..\src\sched\public\task.h" />
     <ClInclude Include="..\src\ui\public\ui.h" />
     <ClInclude Include="..\src\ui\ui_private.h" />
+    <ClInclude Include="..\src\camera\public\cam_pan.h" />
+    <ClInclude Include="..\src\game\chain.h" />
+    <ClInclude Include="..\src\game\det.h" />
+    <ClInclude Include="..\src\game\entity_path.h" />
+    <ClInclude Include="..\src\game\snapshot.h" />
+    <ClInclude Include="..\src\input.h" />
+    <ClInclude Include="..\src\lib\public\compiler.h" />
+    <ClInclude Include="..\src\lib\public\hash64.h" />
+    <ClInclude Include="..\src\lib\public\lockfree.h" />
+    <ClInclude Include="..\src\lib\public\pose_curve.h" />
+    <ClInclude Include="..\src\render\gl_haze.h" />
+    <ClInclude Include="..\src\script\script_thread.h" />
+    <ClInclude Include="..\src\watchdog.h" />
   </ItemGroup>
   <ItemGroup>
     <MASM Include="..\src\sched\context_switch.asm">
@@ -402,12 +426,13 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
       <PreprocessToFile>false</PreprocessToFile>
       <PreprocessorDefinitions>DNDEBUG</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(SolutionDir)..\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;SDL2.lib;OpenAL32.lib;mimalloc.lib;opengl32.lib;glew32d.lib;python27_d.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;psapi.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;SDL2.lib;OpenAL32.lib;mimalloc.lib;opengl32.lib;glew32d.lib;python27_d.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>NotSet</SubSystem>
       <ForceSymbolReferences>mi_version</ForceSymbolReferences>
     </Link>
@@ -421,7 +446,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Link>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;SDL2.lib;OpenAL32.lib;mimalloc.lib;opengl32.lib;glew32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;psapi.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;SDL2.lib;OpenAL32.lib;mimalloc.lib;opengl32.lib;glew32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <ForceSymbolReferences>mi_version</ForceSymbolReferences>
       <SubSystem>
@@ -429,6 +454,7 @@
     </Link>
     <ClCompile>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <EnableFiberSafeOptimizations>true</EnableFiberSafeOptimizations>
       <Optimization>MaxSpeed</Optimization>
     </ClCompile>
     <ClCompile>

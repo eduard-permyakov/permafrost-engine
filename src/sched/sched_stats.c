@@ -40,6 +40,7 @@
 #include "../settings.h"
 #include "../lib/public/pf_string.h"
 #include "../lib/public/lockfree.h"
+#include "../lib/public/compiler.h"
 
 #include <SDL.h>
 
@@ -121,7 +122,7 @@ struct totals{
 
 bool                        g_sched_stats_on;
 
-static __thread int         t_idx = -1;
+static PF_THREAD_LOCAL int  t_idx = -1;
 static int                  s_nthreads;
 static struct thread_stats  s_threads[MAX_STAT_THREADS];
 static struct totals        s_prev;
@@ -233,7 +234,7 @@ static void create_settings(void)
 /* Never inlined, so that the thread-local address is not computed once and
  * carried across a fiber's context switch onto another thread.
  */
-__attribute__((noinline)) static struct thread_stats *stats_self(void)
+PF_NOINLINE static struct thread_stats *stats_self(void)
 {
     int idx = t_idx;
     if(idx < 0)

@@ -122,6 +122,7 @@ WINDOWS_LDFLAGS = \
 	-llibpython2.7 \
 	-lOpenAL32 \
 	-lopengl32 \
+	-lpsapi \
 	-luuid
 
 WINDOWS_DEFS = -DMS_WIN64
