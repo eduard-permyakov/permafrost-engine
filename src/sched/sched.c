@@ -550,10 +550,16 @@ static uint64_t                s_tick_rt_ticks;
 /* The deadline of the last task loop that ran to it, and the smoothed time
  * from there to the next frame's worker start and its smoothed deviation: the
  * part of the frame the loop's deadline leaves for, a slice past it included.
+ * The frames of the ticks that run no scripts have a tail of their own: more
+ * jobs are under way in them, and the wait for those is part of it.
  */
+struct frame_tail{
+    double ema_us;
+    double dev_us;
+};
 static uint64_t                s_tail_start_pc;
-static double                  s_frame_tail_ema_us = 2000.0;
-static double                  s_frame_tail_dev_us = 0.0;
+static struct frame_tail       s_frame_tails[2] = {{2000.0, 0.0}, {2000.0, 0.0}};
+static struct frame_tail      *s_frame_tail = &s_frame_tails[0];
 static uint64_t                s_worker_spin_ticks;
 static uint64_t                s_batch_spin_ticks;
 
@@ -3192,10 +3198,10 @@ void Sched_StartBackgroundTasks(void)
     if(s_tail_start_pc) {
         double tail_us = (SDL_GetPerformanceCounter() - s_tail_start_pc)
                        * 1e6 / SDL_GetPerformanceFrequency();
-        double dev_us = (tail_us > s_frame_tail_ema_us) ? (tail_us - s_frame_tail_ema_us)
-                                                        : (s_frame_tail_ema_us - tail_us);
-        s_frame_tail_dev_us = 0.8 * s_frame_tail_dev_us + 0.2 * dev_us;
-        s_frame_tail_ema_us = 0.8 * s_frame_tail_ema_us + 0.2 * tail_us;
+        struct frame_tail *tail = s_frame_tail;
+        double dev_us = (tail_us > tail->ema_us) ? (tail_us - tail->ema_us) : (tail->ema_us - tail_us);
+        tail->dev_us = 0.8 * tail->dev_us + 0.2 * dev_us;
+        tail->ema_us = 0.8 * tail->ema_us + 0.2 * tail_us;
         s_tail_start_pc = 0;
     }
 
@@ -3331,8 +3337,12 @@ static void sched_frame_counted(struct sched_thread *self, struct script_tick *t
     }
     if(LF_LOAD(&s_frame_mode, LF_RLX) == SCHED_FRAME_COUNTED_UNPACED)
         return;
-    while(SDL_GetPerformanceCounter() < deadline) {
-        SDL_Delay(1);
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    uint64_t now;
+    while((now = SDL_GetPerformanceCounter()) < deadline) {
+        /* A sleep may last a good millisecond longer than asked for */
+        uint64_t left_us = (deadline - now) * 1000000 / freq;
+        SDL_Delay(left_us < 2000 ? 0 : (left_us - 1000) / 1000);
     }
 }
 
@@ -3431,7 +3441,8 @@ void Sched_Tick(void)
     struct sched_thread *self = sched_self();
     const uint64_t freq = SDL_GetPerformanceFrequency();
     const double budget_us = 1e6 / CONFIG_SCHED_TARGET_FPS;
-    double loop_us = budget_us - s_frame_tail_ema_us - TAIL_DEVIATIONS * s_frame_tail_dev_us;
+    s_frame_tail = &s_frame_tails[G_SimTickScripted(G_SimTick()) ? 1 : 0];
+    double loop_us = budget_us - s_frame_tail->ema_us - TAIL_DEVIATIONS * s_frame_tail->dev_us;
     if(loop_us < SCHED_MIN_LOOP_US)
         loop_us = SCHED_MIN_LOOP_US;
     uint64_t deadline = Perf_FrameStartTicks() + (uint64_t)(loop_us * freq / 1e6);
