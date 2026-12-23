@@ -2109,36 +2109,40 @@ static void render_cells(struct subformation *formation)
     }
 }
 
-static bool compare_priorities(uint32_t a, uint32_t b, uint64_t typea, uint64_t typeb)
+struct type_key{
+    int      priority;
+    uint64_t type;
+    size_t   idx;
+    uint32_t uid;
+};
+
+static int compare_type_keys(const void *a, const void *b)
 {
-    if(S_FormationPriority(a) == S_FormationPriority(b))
-        return (typea > typeb);
-    return (S_FormationPriority(a) > S_FormationPriority(b));
+    const struct type_key *ka = a, *kb = b;
+    if(ka->priority != kb->priority)
+        return (ka->priority > kb->priority) - (ka->priority < kb->priority);
+    if(ka->type != kb->type)
+        return (ka->type > kb->type) - (ka->type < kb->type);
+    return (ka->idx > kb->idx) - (ka->idx < kb->idx);
 }
 
+/* By formation priority, then type; those alike keep their order */
 static size_t sort_by_type(size_t size, uint32_t *ents, uint64_t *types)
 {
     if(size == 0)
         return 0;
 
-    int i = 1;
-    while(i < size) {
-        int j = i;
-        while(j > 0 && compare_priorities(ents[j-1], ents[j], types[j-1], types[j])) {
-
-            /* swap UIDs */
-            uint32_t tmp = ents[j-1];
-            ents[j-1] = ents[j];
-            ents[j] = tmp;
-
-            /* swap types */
-            uint64_t tmp2 = types[j-1];
-            types[j-1] = types[j];
-            types[j] = tmp2;
-
-            j--;
+    struct type_key *keys = PF_MALLOC(size * sizeof(struct type_key));
+    if(keys) {
+        for(size_t i = 0; i < size; i++) {
+            keys[i] = (struct type_key){S_FormationPriority(ents[i]), types[i], i, ents[i]};
         }
-        i++;
+        qsort(keys, size, sizeof(struct type_key), compare_type_keys);
+        for(size_t i = 0; i < size; i++) {
+            ents[i] = keys[i].uid;
+            types[i] = keys[i].type;
+        }
+        PF_FREE(keys);
     }
 
     size_t ret = 1;
