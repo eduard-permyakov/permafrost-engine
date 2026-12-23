@@ -132,21 +132,6 @@ static void los_defer_create(struct nav_private *priv, vec3_t map_pos, dest_id_t
  * it are taken, so one on a cell boundary takes none of its neighbour's */
 #define FOOTPRINT_INSET          (0.05f)
 
-#define FOREACH_PORTAL(_priv, _layer, _local, ...)                                              \
-    do{                                                                                         \
-        for(int chunk_r = 0; chunk_r < (_priv)->height; chunk_r++) {                            \
-        for(int chunk_c = 0; chunk_c < (_priv)->width;  chunk_c++) {                            \
-                                                                                                \
-            struct nav_chunk *curr_chunk = &(_priv)->chunks[_layer]                             \
-                                                           [IDX(chunk_r, (_priv)->width, chunk_c)]; \
-            for((_local) = curr_chunk->portals;                                                 \
-                (_local) < curr_chunk->portals + curr_chunk->num_portals; (_local)++) {         \
-                                                                                                \
-                __VA_ARGS__                                                                     \
-            }                                                                                   \
-        }}                                                                                      \
-    }while(0)
-
 QUEUE_TYPE(td, struct tile_desc)
 QUEUE_IMPL(static, td, struct tile_desc)
 
@@ -248,6 +233,8 @@ static vec_cupd_t   s_chunk_updates;
 
 /* Scratch list of writer byte-ranges to publish to the canonical each tick. */
 static vec_crange_t s_pub_ranges;
+/* The portals whose component changed in the layer's last recomputation, by chunk */
+static vec_crange_t s_component_ranges[NAV_LAYER_MAX];
 /* The ranges to publish as disjoint spans of whole pages, each published on its own */
 static vec_crange_t s_pub_spans;
 
@@ -911,62 +898,109 @@ static void n_link_chunk_portals(struct nav_private *priv, struct nav_chunk *chu
     vec_coord_destroy(&path);
 }
 
-static void n_visit_portal(struct nav_private *priv, enum nav_layer layer,
-                           struct portal *port, int comp_id)
-{
-    if(port->component_id != 0)
-        return;
-
-    port->component_id = comp_id;
-    struct portal *conn = n_portal(priv, layer, port->connected);
-    if(conn)
-        n_visit_portal(priv, layer, conn, comp_id);
-
-    for(int i = 0; i < port->num_neighbours; i++) {
-
-        struct portal *curr = n_portal(priv, layer, port->edges[i].neighbour);
-        if(port->edges[i].es == EDGE_STATE_BLOCKED)
-            continue;
-        n_visit_portal(priv, layer, curr, comp_id);
-    }
-}
-
+/* Portals that can reach one another get the same number. Only the numbers that change
+ * are written, as a write costs a private copy of its page and the publishing of it;
+ * their chunks are left in 's_component_ranges'.
+ */
 static void n_update_components(struct nav_private *priv, enum nav_layer layer)
 {
-    struct portal *port;
-    FOREACH_PORTAL(priv, layer, port,{
-        port->component_id = 0;
-    });
+    struct nav_chunk *chunks = priv->chunks[layer];
+    size_t nchunks = priv->width * priv->height;
+    size_t nrefs = nchunks << PORTAL_REF_PORTAL_BITS;
+    vec_crange_t *ranges = &s_component_ranges[layer];
+    vec_crange_reset(ranges);
 
-    int comp_id = 1;
-    FOREACH_PORTAL(priv, layer, port, {
-        n_visit_portal(priv, layer, port, comp_id++);
-    });
+    int *ids = calloc(nrefs, sizeof(int));
+    portal_ref *stack = malloc(nrefs * sizeof(portal_ref));
+    if(!ids || !stack) {
+        fprintf(stderr, "Out of memory for the components of navigation layer %d.\n", layer);
+        abort();
+    }
+
+    int comp_id = 0;
+    for(size_t c = 0; c < nchunks; c++) {
+    for(int p = 0; p < chunks[c].num_portals; p++) {
+
+        comp_id++;
+        portal_ref start = portal_ref_make(c, p);
+        if(ids[start] != 0)
+            continue;
+
+        size_t depth = 0;
+        ids[start] = comp_id;
+        stack[depth++] = start;
+        while(depth > 0) {
+
+            const struct portal *port = n_portal(priv, layer, stack[--depth]);
+            if(port->connected != PORTAL_REF_NONE && ids[port->connected] == 0) {
+                ids[port->connected] = comp_id;
+                stack[depth++] = port->connected;
+            }
+            for(int i = 0; i < port->num_neighbours; i++) {
+                portal_ref next = port->edges[i].neighbour;
+                if(port->edges[i].es == EDGE_STATE_BLOCKED || ids[next] != 0)
+                    continue;
+                ids[next] = comp_id;
+                stack[depth++] = next;
+            }
+        }
+    }}
+
+    for(size_t c = 0; c < nchunks; c++) {
+        bool changed = false;
+        for(int p = 0; p < chunks[c].num_portals; p++) {
+            int id = ids[portal_ref_make(c, p)];
+            if(chunks[c].portals[p].component_id != id) {
+                chunks[c].portals[p].component_id = id;
+                changed = true;
+            }
+        }
+        if(changed) {
+            vec_crange_push(ranges, (struct cow_range){
+                (layer * nchunks + c) * sizeof(struct nav_chunk) + offsetof(struct nav_chunk, portals),
+                sizeof(chunks[c].portals)
+            });
+        }
+    }
+    free(ids);
+    free(stack);
+}
+
+/* The local islands that a portal's non-blocked tiles lie on, each once */
+struct port_islands{
+    int      n;
+    uint16_t ids[MAX(FIELD_RES_R, FIELD_RES_C)];
+};
+
+static void n_port_islands(const struct portal *port, const struct nav_chunk *chunk,
+                           struct port_islands *out)
+{
+    out->n = 0;
+    for(int r = port->endpoints[0].r; r <= port->endpoints[1].r; r++) {
+    for(int c = port->endpoints[0].c; c <= port->endpoints[1].c; c++) {
+
+        uint16_t id = chunk->local_islands[r][c];
+        if(chunk->blockers[r][c] > 0 || id == ISLAND_NONE)
+            continue;
+        int i = 0;
+        while(i < out->n && out->ids[i] != id)
+            i++;
+        if(i == out->n) {
+            assert(out->n < ARR_SIZE(out->ids));
+            out->ids[out->n++] = id;
+        }
+    }}
 }
 
 /* Two portals are considered reachable from one another if they
  * have at least one local island ID in common between their 
  * non-blocked tiles. */
-static bool n_local_ports_connected(struct portal *a, struct portal *b, 
-                                    const struct nav_chunk *chunk)
+static bool n_local_ports_connected(const struct port_islands *a, const struct port_islands *b)
 {
-    for(int r1 = a->endpoints[0].r; r1 <= a->endpoints[1].r; r1++) {
-    for(int c1 = a->endpoints[0].c; c1 <= a->endpoints[1].c; c1++) {
-
-        if(chunk->blockers[r1][c1] > 0)
-            continue;
-
-        for(int r2 = b->endpoints[0].r; r2 <= b->endpoints[1].r; r2++) {
-        for(int c2 = b->endpoints[0].c; c2 <= b->endpoints[1].c; c2++) {
-
-            if(chunk->blockers[r2][c2] > 0)
-                continue;
-
-            if(chunk->local_islands[r1][c1] == ISLAND_NONE)
-                continue;
-            if(chunk->local_islands[r1][c1] == chunk->local_islands[r2][c2])
-                return true;
-        }}
+    for(int i = 0; i < a->n; i++) {
+    for(int j = 0; j < b->n; j++) {
+        if(a->ids[i] == b->ids[j])
+            return true;
     }}
     return false;
 }
@@ -975,14 +1009,20 @@ static int n_update_edge_states(struct nav_private *priv, enum nav_layer layer,
                                 struct nav_chunk *chunk, int *out_opened)
 {
     int ret = 0;
+    struct port_islands islands[MAX_PORTALS_PER_CHUNK];
+    for(int i = 0; i < chunk->num_portals; i++) {
+        n_port_islands(&chunk->portals[i], chunk, &islands[i]);
+    }
     for(int i = 0; i < chunk->num_portals; i++) {
 
         struct portal *port = &chunk->portals[i];
 
         for(int j = 0; j < port->num_neighbours; j++) {
 
-            struct portal *neighb = n_portal(priv, layer, port->edges[j].neighbour);
-            bool conn = n_local_ports_connected(port, neighb, chunk);
+            /* A portal's neighbours are of its own chunk */
+            const struct portal *neighb = n_portal(priv, layer, port->edges[j].neighbour);
+            assert(neighb >= chunk->portals && neighb < chunk->portals + chunk->num_portals);
+            bool conn = n_local_ports_connected(&islands[i], &islands[neighb - chunk->portals]);
 
             enum edge_state new_es = conn ? EDGE_STATE_ACTIVE : EDGE_STATE_BLOCKED;
             enum edge_state old_es = port->edges[j].es;
@@ -1191,55 +1231,56 @@ static void n_visit_island(struct nav_private *priv, uint16_t id,
     queue_td_destroy(&frontier);
 }
 
-static void n_visit_island_local(struct nav_private *priv, struct coord chunk_coord,
-                                 struct nav_chunk *chunk, uint16_t id, struct coord start)
+/* A stretch of free tiles in one row of a chunk */
+struct island_run{
+    uint8_t  r, begin, end;
+    uint16_t root;
+};
+
+static int n_run_root(struct island_run *runs, int i)
 {
-    struct map_resolution res;
-    N_GetResolution(priv, &res);
-
-    struct tile_desc start_td = {
-        chunk_coord.r, chunk_coord.c, start.r, start.c
-    };
-
-    queue_td_t frontier;
-    queue_td_init(&frontier, 1024);
-    queue_td_push(&frontier, &start_td);
-
-    while(queue_size(frontier) > 0) {
-    
-        struct tile_desc curr;
-        queue_td_pop(&frontier, &curr);
-
-        struct coord deltas[] = {
-            { 0, -1},
-            { 0, +1},
-            {-1,  0},
-            {+1,  0},
-        };
-
-        if(curr.chunk_r != chunk_coord.r || curr.chunk_c != chunk_coord.c)
-            continue;
-        if(chunk->cost_base[curr.tile_r][curr.tile_c] == COST_IMPASSABLE)
-            continue;
-        if(N_TileInSlit(chunk, curr.tile_r, curr.tile_c))
-            continue;
-        if(chunk->blockers[curr.tile_r][curr.tile_c] > 0)
-            continue;
-        if(chunk->local_islands[curr.tile_r][curr.tile_c] != ISLAND_NONE)
-            continue;
-
-        chunk->local_islands[curr.tile_r][curr.tile_c] = id;
-
-        for(int i = 0; i < ARR_SIZE(deltas); i++) {
-        
-            struct tile_desc neighb = curr;
-            if(!M_Tile_RelativeDesc(res, &neighb, deltas[i].c, deltas[i].r))
-                continue;
-            queue_td_push(&frontier, &neighb);
-        }
+    while(runs[i].root != i) {
+        runs[i].root = runs[runs[i].root].root;
+        i = runs[i].root;
     }
+    return i;
+}
 
-    queue_td_destroy(&frontier);
+/* The chunk's free tiles as runs in scan order. The root of each is the first run of
+ * the island it lies on, tiles being connected over their sides.
+ */
+static int n_island_runs(const struct nav_chunk *chunk, struct island_run *out)
+{
+    int n = 0, above = 0;
+    for(int r = 0; r < FIELD_RES_R; r++) {
+
+        int row = n;
+        for(int c = 0; c < FIELD_RES_C; c++) {
+
+            if(chunk->cost_base[r][c] == COST_IMPASSABLE || chunk->blockers[r][c] > 0
+            || N_TileInSlit(chunk, r, c))
+                continue;
+            if(n > row && out[n - 1].end == c - 1) {
+                out[n - 1].end = c;
+                continue;
+            }
+            out[n] = (struct island_run){r, c, c, n};
+            n++;
+        }
+
+        for(int i = row, j = above; i < n && j < row;) {
+            if(out[i].begin <= out[j].end && out[j].begin <= out[i].end) {
+                int a = n_run_root(out, i), b = n_run_root(out, j);
+                out[MAX(a, b)].root = MIN(a, b);
+            }
+            if(out[i].end < out[j].end)
+                i++;
+            else
+                j++;
+        }
+        above = row;
+    }
+    return n;
 }
 
 static bool enemy_ent(uint32_t ent, void *arg)
@@ -1262,55 +1303,48 @@ static bool enemy_ent(uint32_t ent, void *arg)
  * come and go around it. Fragments of a split island take the lowest free
  * ids after the one that kept the old id.
  */
-static void n_update_local_islands(struct nav_private *priv, struct coord chunk_coord, 
-                                   struct nav_chunk *chunk)
+static void n_update_local_islands(struct nav_chunk *chunk)
 {
-    enum { MAX_LOCAL_ISLANDS = FIELD_RES_R * FIELD_RES_C };
-    uint16_t old[FIELD_RES_R][FIELD_RES_C];
-    memcpy(old, chunk->local_islands, sizeof(old));
-    memset(chunk->local_islands, 0xff, sizeof(chunk->local_islands));
+    enum { MAX_RUNS = FIELD_RES_R * (FIELD_RES_C / 2), MAX_LOCAL_ISLANDS = FIELD_RES_R * FIELD_RES_C };
+    struct island_run runs[MAX_RUNS];
+    int nruns = n_island_runs(chunk, runs);
 
-    uint16_t want[MAX_LOCAL_ISLANDS];
-    int nislands = 0;
-
-    for(int r = 0; r < FIELD_RES_R; r++) {
-    for(int c = 0; c < FIELD_RES_C; c++) {
-
-        if(chunk->local_islands[r][c] != ISLAND_NONE)
-            continue;
-        if(chunk->cost_base[r][c] == COST_IMPASSABLE)
-            continue;
-        if(chunk->blockers[r][c] > 0 || N_TileInSlit(chunk, r, c))
-            continue;
-        want[nislands] = old[r][c];
-        n_visit_island_local(priv, chunk_coord, chunk, nislands + 1, (struct coord){r, c});
-        nislands++;
-    }}
-
+    /* An island keeps the ID its first tile had, unless an earlier one took it */
     bool taken[MAX_LOCAL_ISLANDS + 1] = {0};
-    uint16_t final[MAX_LOCAL_ISLANDS];
-    for(int i = 0; i < nislands; i++) {
-        uint16_t id = want[i];
-        bool keep = (id != ISLAND_NONE) && (id >= 1) && (id <= MAX_LOCAL_ISLANDS) && !taken[id];
-        final[i] = keep ? id : 0;
-        if(keep)
+    uint16_t ids[MAX_RUNS];
+    for(int i = 0; i < nruns; i++) {
+        ids[i] = 0;
+        if(runs[i].root != i)
+            continue;
+        uint16_t id = chunk->local_islands[runs[i].r][runs[i].begin];
+        if(id >= 1 && id <= MAX_LOCAL_ISLANDS && !taken[id]) {
+            ids[i] = id;
             taken[id] = true;
+        }
     }
     uint16_t next = 1;
-    for(int i = 0; i < nislands; i++) {
-        if(final[i] != 0)
+    for(int i = 0; i < nruns; i++) {
+        if(runs[i].root != i || ids[i] != 0)
             continue;
         while(taken[next])
             next++;
-        final[i] = next;
+        ids[i] = next;
         taken[next] = true;
     }
 
-    for(int r = 0; r < FIELD_RES_R; r++) {
-    for(int c = 0; c < FIELD_RES_C; c++) {
-        if(chunk->local_islands[r][c] != ISLAND_NONE)
-            chunk->local_islands[r][c] = final[chunk->local_islands[r][c] - 1];
-    }}
+    /* Rows that stay the same are not written, see 'n_update_components' */
+    for(int r = 0, i = 0; r < FIELD_RES_R; r++) {
+        uint16_t row[FIELD_RES_C];
+        memset(row, 0xff, sizeof(row));
+        for(; i < nruns && runs[i].r == r; i++) {
+            uint16_t id = ids[n_run_root(runs, i)];
+            for(int c = runs[i].begin; c <= runs[i].end; c++) {
+                row[c] = id;
+            }
+        }
+        if(memcmp(row, chunk->local_islands[r], sizeof(row)) != 0)
+            memcpy(chunk->local_islands[r], row, sizeof(row));
+    }
 }
 
 static void n_update_local_island_field(struct nav_private *priv, enum nav_layer layer)
@@ -1319,7 +1353,7 @@ static void n_update_local_island_field(struct nav_private *priv, enum nav_layer
     for(int chunk_c = 0; chunk_c < priv->width;  chunk_c++) {
 
         struct nav_chunk *curr_chunk = &priv->chunks[layer][IDX(chunk_r, priv->width, chunk_c)];
-        n_update_local_islands(priv, (struct coord){chunk_r, chunk_c}, curr_chunk);
+        n_update_local_islands(curr_chunk);
     }}
 }
 
@@ -1339,7 +1373,7 @@ static void n_update_dirty_local_islands(void *nav_private, enum nav_layer layer
         struct coord curr = (struct coord){ key >> 16, key & 0xffff };
 
         struct nav_chunk *chunk = &priv->chunks[layer][IDX(curr.r, priv->width, curr.c)];
-        n_update_local_islands(priv, (struct coord){curr.r, curr.c}, chunk);
+        n_update_local_islands(chunk);
     }
     priv->local_islands_dirty[layer] = false;
 }
@@ -4249,6 +4283,8 @@ bool N_Init(void)
     vec_cupd_init(&s_chunk_updates);
     vec_crange_init(&s_pub_ranges);
     vec_crange_init(&s_pub_spans);
+    for(int i = 0; i < NAV_LAYER_MAX; i++)
+        vec_crange_init(&s_component_ranges[i]);
 
     if(!N_FC_InitSingleton())
         goto fail_alloc;
@@ -4330,7 +4366,7 @@ static void n_update_chunk_range(int begin, int end, void *arg)
         struct nav_chunk *chunk = &cu->priv->chunks[cu->layer]
                                                    [IDX(cu->coord.r, cu->priv->width, cu->coord.c)];
         if(cu->islands) {
-            n_update_local_islands(cu->priv, cu->coord, chunk);
+            n_update_local_islands(chunk);
         }
         cu->nopened = 0;
         cu->nflipped = n_update_edge_states(cu->priv, cu->layer, chunk, &cu->nopened);
@@ -4421,9 +4457,6 @@ void N_Update(void *nav_private)
                 .opened  = (cu->nopened != 0)
             });
         }
-        if(s_components_dirty[layer]) {
-            s_full_layer[layer] = true;
-        }
         /* The per-dirty-chunk sweep above reconciled every flipped chunk. */
         priv->edge_chunks_dirty[layer] = false;
     }
@@ -4431,8 +4464,8 @@ void N_Update(void *nav_private)
     PERF_POP();
 
     /* Commit the writer view's changes to the canonical so snapshot readers see
-     * them: whole layers whose components were recomputed (component_id touched
-     * every portal), plus the individual dirty chunks of the other layers. */
+     * them: whole layers where roads changed, and elsewhere the dirty chunks and
+     * those with a portal whose component changed. */
     PERF_PUSH("publish");
     vec_crange_reset(&s_pub_ranges);
     for(int layer = 0; layer < NAV_LAYER_MAX; layer++) {
@@ -4443,6 +4476,13 @@ void N_Update(void *nav_private)
                 layer_chunks * sizeof(struct nav_chunk)
             });
             continue;
+        }
+
+        if(s_components_dirty[layer]) {
+            const vec_crange_t *changed = &s_component_ranges[layer];
+            for(int i = 0; i < vec_size(changed); i++) {
+                vec_crange_push(&s_pub_ranges, vec_AT(changed, i));
+            }
         }
 
         khash_t(coord) *set = priv->dirty_chunks[layer];
@@ -4519,6 +4559,8 @@ void N_Shutdown(void)
     N_FC_ShutdownSingleton();
     vec_inval_destroy(&s_pending_inval);
     vec_cupd_destroy(&s_chunk_updates);
+    for(int i = 0; i < NAV_LAYER_MAX; i++)
+        vec_crange_destroy(&s_component_ranges[i]);
     vec_crange_destroy(&s_pub_ranges);
     vec_crange_destroy(&s_pub_spans);
     kh_destroy(ffpend, s_field_work.pending);
