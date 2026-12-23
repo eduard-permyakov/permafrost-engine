@@ -243,6 +243,10 @@ struct cell_field_work{
     uint64_t                     done_pc;
     struct cell_field_work_input input;
     struct nav_cell_overlay      overlay;
+    /* The ground's costs, of the subformation's cell_costs; NULL for a field that reads
+     * the map's snapshot, which is not to be published over until it is done
+     */
+    const uint8_t               *costs;
     /* 4-bit-packed cell arrival flow fields, the latest written and the two
      * it alternates between, pointing into the owning subformation's
      * cell_rasters block. The one published is never written.
@@ -330,6 +334,10 @@ struct subformation{
      * to the parent formation's field resolution.
      */
     uint8_t             *cell_rasters;
+    /* What its fields handed out together share, pinned as they are: the costs of the ground
+     * to its members, then to its stragglers
+     */
+    uint8_t             *cell_costs;
     vec_tile_t           blocked_tiles;
 };
 
@@ -451,7 +459,7 @@ static uint32_t unit_in_front(uint32_t uid, struct subformation *formation);
 static struct cell_field_work *cell_get_work(uint32_t uid);
 static void dispatch_cell_task(struct formation *parent, vec2_t center, uint32_t uid,
                                struct subformation *formation, struct cell_field_work *work, 
-                               struct cell *cell, struct result (*func)(void*));
+                               struct cell *cell, struct result (*func)(void*), bool *shared);
 
 static struct result cell_field_task(void *arg);
 static struct result cell_field_fixup_task(void *arg);
@@ -2226,6 +2234,7 @@ static void init_subformation(vec2_t target, struct subformation *formation,
     formation->results = kh_init(result);
     vec_work_init(&formation->futures);
     formation->cell_rasters = NULL;
+    formation->cell_costs = NULL;
     vec_tile_init(&formation->blocked_tiles);
 }
 
@@ -3649,13 +3658,13 @@ static void on_1hz_tick(void *user, void *event)
                     work->recompute_pending = true;
                 }else{
                     dispatch_cell_task(formation, formation->center, desc.uid, sub, work, cell,
-                        cell_field_task);
+                        cell_field_task, NULL);
                 }
                 break;
             case CELL_FIXUP:
                 if(work->consumed) {
                     dispatch_cell_task(formation, formation->center, desc.uid, sub, work, cell,
-                        cell_field_fixup_task);
+                        cell_field_fixup_task, NULL);
                 }
                 break;
             default: assert(0);
@@ -3703,6 +3712,7 @@ static void destroy_subformation(struct subformation *formation)
     complete_cell_field_work(formation, false);
     vec_work_destroy(&formation->futures);
     PF_FREE(formation->cell_rasters);
+    PF_FREE(formation->cell_costs);
     vec_tile_destroy(&formation->blocked_tiles);
     vec_cell_destroy(&formation->cells);
     kh_destroy(result, formation->results);
@@ -3798,7 +3808,7 @@ static struct result cell_field_task(void *arg)
 
     M_NavCellArrivalFieldCreate(map->snapshot, arrival_res, arrival_res,
         input->layer, input->enemy_faction_mask, input->cell_tile, input->center_tile,
-        result, workspace, size, &work->overlay);
+        result, workspace, size, &work->overlay, work->costs);
 
     scratch_give(workspace);
     sp_release(map);
@@ -3826,7 +3836,7 @@ static struct result cell_field_fixup_task(void *arg)
 
     M_NavCellArrivalFieldCreate(map->snapshot, arrival_res, arrival_res,
         input->layer, input->enemy_faction_mask, input->cell_tile, input->center_tile,
-        result, workspace, size, &work->overlay);
+        result, workspace, size, &work->overlay, NULL);
     Sched_TryYield();
     M_NavCellArrivalFieldUpdateToNearestPathable(map->snapshot,
         arrival_res, arrival_res, input->layer, input->enemy_faction_mask,
@@ -3838,9 +3848,32 @@ static struct result cell_field_fixup_task(void *arg)
     PERF_RETURN(NULL_RESULT);
 }
 
+/* The costs of the ground for one of the fields handed out together, NULL if it is not to
+ * have them. 'made' tells which of the two grids have been.
+ */
+static const uint8_t *shared_costs(const struct map *map, const struct subformation *sub,
+                                   const struct cell_field_work *work, bool straggler,
+                                   bool made[2])
+{
+    const size_t res = work->input.field_res + 1;
+    if(!sub->cell_costs || !M_NavCellCostGridServes(map, res, res,
+        work->input.cell_tile, work->input.center_tile))
+        return NULL;
+
+    uint8_t *ret = sub->cell_costs + (straggler ? M_NavCellCostGridSize(res, res) : 0);
+    if(!made[straggler]) {
+        made[straggler] = M_NavCellCostGridCreate(map, res, res, work->input.layer,
+            work->input.enemy_faction_mask, work->input.center_tile, &work->overlay, ret);
+    }
+    return made[straggler] ? ret : NULL;
+}
+
+/* 'shared' tells which costs of the ground the fields handed out with this one have; NULL
+ * for a field on its own
+ */
 static void dispatch_cell_task(struct formation *parent, vec2_t center, uint32_t uid,
                                struct subformation *formation, struct cell_field_work *work, 
-                               struct cell *cell, struct result (*func)(void*))
+                               struct cell *cell, struct result (*func)(void*), bool *shared)
 {
     ASSERT_IN_MAIN_THREAD();
 
@@ -3884,6 +3917,7 @@ static void dispatch_cell_task(struct formation *parent, vec2_t center, uint32_t
     work->map = rmap;
     work->overlay = (struct nav_cell_overlay){formation->blocked_tiles.array,
         vec_size(&formation->blocked_tiles)};
+    work->costs = NULL;
     work->uid = uid;
     work->last_update_ticks = G_ClockTicks();
 
@@ -3898,6 +3932,10 @@ static void dispatch_cell_task(struct formation *parent, vec2_t center, uint32_t
     work->input.field_res = parent->field_res;
     work->input.cell_tile = cell_td;
     work->input.center_tile = center_td;
+    if(shared) {
+        work->costs = shared_costs(rmap->snapshot, formation, work,
+            cell->member == MEMBER_STRAGGLER, shared);
+    }
 
     khiter_t k = kh_get(result, formation->results, uid);
     const uint8_t *published = (k != kh_end(formation->results)) ? kh_val(formation->results, k) : NULL;
@@ -3957,6 +3995,9 @@ static void dispatch_cell_field_work(struct formation *parent, vec2_t center,
         return;
 
     build_blocked_overlay(parent, formation);
+    PF_FREE(formation->cell_costs);
+    formation->cell_costs = PF_MALLOC(2 * M_NavCellCostGridSize(arrival_res, arrival_res));
+    bool shared[2] = {false, false};
 
     int i = 0;
     uint32_t uid;
@@ -3970,7 +4011,7 @@ static void dispatch_cell_field_work(struct formation *parent, vec2_t center,
         struct coord coord = kh_val(formation->assignment, k);
         struct cell *cell = &vec_AT(&formation->cells,
             CELL_IDX(coord.r, coord.c, formation->ncols));
-        dispatch_cell_task(parent, center, uid, formation, curr, cell, cell_field_task);
+        dispatch_cell_task(parent, center, uid, formation, curr, cell, cell_field_task, shared);
         i++;
     });
 }
@@ -4078,7 +4119,7 @@ static void on_60hz_tick(void *user, void *event)
                         struct cell *cell = &vec_AT(&sub->cells,
                             CELL_IDX(coord.r, coord.c, sub->ncols));
                         dispatch_cell_task(formation, formation->center, uid, sub, curr, cell,
-                            cell_field_task);
+                            cell_field_task, NULL);
                     }
                 }
                 if(!curr->consumed && cell_field_joined(curr)) {
@@ -4847,6 +4888,7 @@ static bool subformation_load_state(struct formation *parent, struct subformatio
     vec_cell_init(&sub->cells);
     vec_work_init(&sub->futures);
     sub->cell_rasters = NULL;
+    sub->cell_costs = NULL;
     vec_tile_init(&sub->blocked_tiles);
 
     struct attr attr;
@@ -5264,7 +5306,7 @@ static void finish_cell_field(struct formation *formation, struct subformation *
         struct coord coord = kh_val(sub->assignment, k);
         struct cell *cell = &vec_AT(&sub->cells, CELL_IDX(coord.r, coord.c, sub->ncols));
         dispatch_cell_task(formation, formation->center, work->uid, sub, work, cell,
-            cell_field_task);
+            cell_field_task, NULL);
     }
     if(!work->consumed && Sched_FutureIsReady(&work->future))
         publish_cell_field(sub, work);
@@ -5917,7 +5959,7 @@ void Move_Formation_FinishSnapshotReaders(void)
             struct subformation *sub = &vec_AT(&formation->subformations, i);
             for(int j = 0; j < vec_size(&sub->futures); j++) {
                 struct cell_field_work *curr = &vec_AT(&sub->futures, j);
-                if(curr->tid == NULL_TID || Sched_FutureIsReady(&curr->future))
+                if(curr->tid == NULL_TID || curr->costs || Sched_FutureIsReady(&curr->future))
                     continue;
                 /* Its join is counted where its result is taken up */
                 Sched_AwaitHelping(curr->tid, &curr->future);

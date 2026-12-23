@@ -1009,7 +1009,21 @@ void N_CellArrivalFieldCreate(void *nav_private, size_t rdim, size_t cdim,
                               enum nav_layer layer, uint16_t enemies,
                               struct tile_desc target, struct tile_desc center,
                               uint8_t *out, void *workspace, size_t workspace_size,
-                              const struct nav_cell_overlay *overlay);
+                              const struct nav_cell_overlay *overlay, const uint8_t *costs);
+
+/* ------------------------------------------------------------------------
+ * The costs of the ground a formation's fields share, the overlay's tiles
+ * among them, for 'costs' above (otherwise NULL): a field given them reads
+ * nothing of the map that changes. They serve the fields of the same centre,
+ * dimensions, layer and enemies for which N_CellCostGridServes.
+ * ------------------------------------------------------------------------
+ */
+size_t N_CellCostGridSize(size_t rdim, size_t cdim);
+bool   N_CellCostGridServes(void *nav_private, size_t rdim, size_t cdim,
+                            struct tile_desc target, struct tile_desc center);
+bool   N_CellCostGridCreate(void *nav_private, size_t rdim, size_t cdim,
+                            enum nav_layer layer, uint16_t enemies, struct tile_desc center,
+                            const struct nav_cell_overlay *overlay, uint8_t *out);
 
 /* ------------------------------------------------------------------------
  * Updates a field previously created by N_CellArrivalFieldCreate to 

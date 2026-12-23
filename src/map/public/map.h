@@ -692,7 +692,13 @@ void     M_NavCellArrivalFieldCreate(const struct map *map, size_t rdim, size_t 
                                      enum nav_layer layer, uint16_t enemies,
                                      struct tile_desc target, struct tile_desc center,
                                      uint8_t *out, void *workspace, size_t workspace_size,
-                                     const struct nav_cell_overlay *overlay);
+                                     const struct nav_cell_overlay *overlay, const uint8_t *costs);
+size_t   M_NavCellCostGridSize(size_t rdim, size_t cdim);
+bool     M_NavCellCostGridServes(const struct map *map, size_t rdim, size_t cdim,
+                                 struct tile_desc target, struct tile_desc center);
+bool     M_NavCellCostGridCreate(const struct map *map, size_t rdim, size_t cdim,
+                                 enum nav_layer layer, uint16_t enemies, struct tile_desc center,
+                                 const struct nav_cell_overlay *overlay, uint8_t *out);
 void     M_NavCellArrivalFieldUpdateToNearestPathable(const struct map *map,
                                   size_t rdim, size_t cdim, enum nav_layer layer, uint16_t enemies,
                                   struct tile_desc start, struct tile_desc center,

@@ -659,6 +659,7 @@ static void region_cost_grid(
  * the integration field incomplete. The caller must not derive a flow
  * field from it in that case. It does not yield: callers do so before they take
  * scratch for it, or as many as are queued would each hold theirs at once.
+ * 'costs' (may be NULL) is the region's cost grid, in place of reading the map for it.
  */
 static bool field_build_integration_region(
     pq_td_t                  *frontier,
@@ -667,7 +668,8 @@ static bool field_build_integration_region(
     uint16_t                  enemies,
     struct region             region,
     float                     inout[],
-    const bool               *overlay_mask)
+    const bool               *overlay_mask,
+    const uint8_t            *costs)
 {
     /* More than any one tile's cost */
     enum{ NBUCKETS = COST_IMPASSABLE + 1 };
@@ -686,7 +688,11 @@ static bool field_build_integration_region(
     if(!next)
         return false;
     uint8_t *cost = (uint8_t*)(next + ncells);
-    region_cost_grid(priv, layer, enemies, region, overlay_mask, w, cost);
+    if(costs) {
+        memcpy(cost, costs, ncells);
+    }else{
+        region_cost_grid(priv, layer, enemies, region, overlay_mask, w, cost);
+    }
 
     int32_t head[NBUCKETS] = {LIST_END};
     memset(next, 0xff, ncells * sizeof(int32_t));
@@ -2100,7 +2106,7 @@ static void field_update_enemies(
 
     struct region region = (struct region){base, rdim, cdim};
     if(field_build_integration_region(&frontier, priv, layer, 0,
-        region, integration_field, NULL)) {
+        region, integration_field, NULL, NULL)) {
         field_build_flow_region(rdim, cdim, roff, coff, integration_field, inout_flow);
     }
     field_mark_goals(inout_flow, res, base, init_frontier, ninit, roff, coff);
@@ -2175,7 +2181,7 @@ static void field_update_entity(
     const int coff = (chunk_coord.c > 0) ? FIELD_RES_C / 2 + (FIELD_RES_C % 2) : 0;
 
     struct region region = (struct region){base, rdim, cdim};
-    if(field_build_integration_region(&frontier, priv, layer, 0, region, integration_field, NULL)) {
+    if(field_build_integration_region(&frontier, priv, layer, 0, region, integration_field, NULL, NULL)) {
         field_build_flow_region(rdim, cdim, roff, coff, integration_field, inout_flow);
     }
     field_mark_goals(inout_flow, res, base, init_frontier, ninit, roff, coff);
@@ -2396,7 +2402,7 @@ static void field_update_zone(
     const int coff = (chunk_coord.c > 0) ? FIELD_RES_C / 2 + (FIELD_RES_C % 2) : 0;
 
     struct region region = (struct region){base, rdim, cdim};
-    if(field_build_integration_region(&frontier, priv, layer, 0, region, integration_field, NULL)) {
+    if(field_build_integration_region(&frontier, priv, layer, 0, region, integration_field, NULL, NULL)) {
         field_build_flow_region(rdim, cdim, roff, coff, integration_field, inout_flow);
     }
 
@@ -3213,11 +3219,71 @@ vec2_t N_FlowDir(enum flow_dir dir)
     return s_flow_dir_lookup[dir];
 }
 
+/* The least corner of the field about the centre, which may lie outside the map. Clamped
+ * to hold the target, to account for off-by-one errors due to rounding and binning.
+ */
+static struct tile_desc cell_field_base(struct map_resolution res, size_t rdim, size_t cdim,
+                                        struct tile_desc target, struct tile_desc center)
+{
+    int base_abs_r = center.chunk_r * res.tile_h + center.tile_r - (int)(rdim / 2);
+    int base_abs_c = center.chunk_c * res.tile_w + center.tile_c - (int)(cdim / 2);
+
+    int target_abs_r = target.chunk_r * res.tile_h + target.tile_r;
+    int target_abs_c = target.chunk_c * res.tile_w + target.tile_c;
+    if((target_abs_r - base_abs_r) >= (int)rdim) {
+        base_abs_r = target_abs_r - ((int)rdim - 1);
+    }
+    if((target_abs_c - base_abs_c) >= (int)cdim) {
+        base_abs_c = target_abs_c - ((int)cdim - 1);
+    }
+    return (struct tile_desc){
+        base_abs_r / res.tile_h,
+        base_abs_c / res.tile_w,
+        base_abs_r % res.tile_h,
+        base_abs_c % res.tile_w,
+    };
+}
+
+size_t N_CellCostGridSize(size_t rdim, size_t cdim)
+{
+    return (rdim + 2) * (cdim + 2);
+}
+
+bool N_CellCostGridServes(void *nav_private, size_t rdim, size_t cdim,
+                          struct tile_desc target, struct tile_desc center)
+{
+    struct map_resolution res;
+    N_GetResolution(nav_private, &res);
+    struct tile_desc own = cell_field_base(res, rdim, cdim, target, center);
+    struct tile_desc shared = cell_field_base(res, rdim, cdim, center, center);
+    return 0 == memcmp(&own, &shared, sizeof(own));
+}
+
+bool N_CellCostGridCreate(void *nav_private, size_t rdim, size_t cdim,
+                          enum nav_layer layer, uint16_t enemies, struct tile_desc center,
+                          const struct nav_cell_overlay *overlay, uint8_t *out)
+{
+    struct map_resolution res;
+    N_GetResolution(nav_private, &res);
+    struct region region = {cell_field_base(res, rdim, cdim, center, center), rdim, cdim};
+
+    bool *overlay_mask = NULL;
+    if(overlay && overlay->nblocked > 0) {
+        overlay_mask = PF_MALLOC(rdim * cdim * sizeof(bool));
+        if(!overlay_mask)
+            return false;
+        build_overlay_mask(overlay, res, region.base, rdim, cdim, overlay_mask);
+    }
+    region_cost_grid(nav_private, layer, enemies, region, overlay_mask, cdim + 2, out);
+    PF_FREE(overlay_mask);
+    return true;
+}
+
 void N_CellArrivalFieldCreate(void *nav_private, size_t rdim, size_t cdim,
                               enum nav_layer layer, uint16_t enemies,
                               struct tile_desc target, struct tile_desc center,
                               uint8_t *out, void *workspace, size_t workspace_size,
-                              const struct nav_cell_overlay *overlay)
+                              const struct nav_cell_overlay *overlay, const uint8_t *costs)
 {
     PERF_ENTER();
     assert(rdim % 2 == 0);
@@ -3243,30 +3309,7 @@ void N_CellArrivalFieldCreate(void *nav_private, size_t rdim, size_t cdim,
         integration_field[r * rdim + c] = INFINITY;
     }}
 
-    int base_abs_r = center.chunk_r * res.tile_h + center.tile_r - (rdim / 2);
-    int base_abs_c = center.chunk_c * res.tile_w + center.tile_c - (cdim / 2);
-
-    /* Clamp the base coordinate to account for any off-by-one 
-     * errors due to rounding and binning.
-     */
-    int target_abs_r = target.chunk_r * res.tile_h + target.tile_r;
-    int target_abs_c = target.chunk_c * res.tile_w + target.tile_c;
-    if((target_abs_r - base_abs_r) >= rdim) {
-        base_abs_r = target_abs_r - (rdim - 1);
-    }
-    if((target_abs_c - base_abs_c) >= cdim) {
-        base_abs_c = target_abs_c - (cdim - 1);
-    }
-
-    /* Find the clamped minimum coordinate of the field. Note that the 'base'
-     * coordinate may fall outside the map bounds.
-     */
-    struct tile_desc base = (struct tile_desc){
-        base_abs_r / res.tile_h,
-        base_abs_c / res.tile_w,
-        base_abs_r % res.tile_h,
-        base_abs_c % res.tile_w,
-    };
+    struct tile_desc base = cell_field_base(res, rdim, cdim, target, center);
 
     int dr, dc;
     M_Tile_Distance(res, &base, &target, &dr, &dc);
@@ -3279,14 +3322,14 @@ void N_CellArrivalFieldCreate(void *nav_private, size_t rdim, size_t cdim,
     struct region region = (struct region){base, rdim, cdim};
 
     bool *overlay_mask = NULL;
-    if(overlay && overlay->nblocked > 0) {
+    if(!costs && overlay && overlay->nblocked > 0) {
         assert(workspace_size >= integration_field_size + rdim * cdim * sizeof(bool));
         overlay_mask = (bool*)(integration_field + rdim * cdim);
         build_overlay_mask(overlay, res, base, rdim, cdim, overlay_mask);
     }
 
     if(field_build_integration_region(&frontier, priv, layer, enemies, region,
-        integration_field, overlay_mask)) {
+        integration_field, overlay_mask, costs)) {
         field_build_flow_unaligned(rdim, cdim, integration_field, out);
     }
 
@@ -3365,7 +3408,7 @@ void N_GroupArrivalFieldCreate(void *nav_private, size_t rdim, size_t cdim,
     }
 
     if(field_build_integration_region(&frontier, priv, layer, enemies, region,
-        integration_field, overlay_mask)) {
+        integration_field, overlay_mask, NULL)) {
         field_build_flow_unaligned(rdim, cdim, integration_field, out);
     }
 
