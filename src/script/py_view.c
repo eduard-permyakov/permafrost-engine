@@ -211,6 +211,7 @@ static const char *s_polled[] = {
     "pf.get_resolution",
     "pf.districts_shown",
     "pf.lens_shown",
+    "pf.get_right_click_attack",
     "pf.CombatableEntity.get_bonus",
     "pf.GarrisonableEntity.ingredients",
     NULL
