@@ -3613,6 +3613,8 @@ static enum request_status send_feeder(const struct job_request *req, const char
 {
     int faction = G_GetFactionID(req->site);
     int district = G_District_Of(req->site);
+    if(good_weight(faction, district, rname) <= 0.0f)
+        return REQUEST_NO_CARRIER;
     if(feeder_missed(misses, faction, district, rname))
         return REQUEST_NO_CARRIER;
     struct feeder_ask ask = (struct feeder_ask){
@@ -7768,6 +7770,16 @@ static bool hands_wanted_more(uint32_t uid, struct automation_state *astate, str
     return false;
 }
 
+static bool gathering_off(uint32_t uid, const struct automation_state *astate, const char *rname, uint32_t node)
+{
+    int faction = G_GetFactionID(uid);
+    if(good_weight(faction, work_district(uid, astate), rname) <= 0.0f)
+        return true;
+    /* One that roams drops off far from where it gathers */
+    return astate->home_district == 0 && G_EntityExists(node) && !G_EntityIsZombie(node)
+        && node_weight(faction, node, rname) <= 0.0f;
+}
+
 static bool leaves_gathering(uint32_t uid, const char *rname, uint32_t node)
 {
     struct automation_state *astate = astate_get(uid);
@@ -7783,6 +7795,9 @@ static bool leaves_gathering(uint32_t uid, const char *rname, uint32_t node)
     if(build_pinned(astate))
         return true;
     int faction = G_GetFactionID(uid);
+    /* A good whose gathering is off is left whatever its stock */
+    if(gathering_off(uid, astate, rname, node))
+        return true;
     struct work_snapshot *snap = snapshot_get();
     struct good_demand *demand = demand_get(snap, faction, rname);
     /* The few that keep up its rate stay on, and so do the rest while nothing
@@ -7798,12 +7813,6 @@ static bool leaves_gathering(uint32_t uid, const char *rname, uint32_t node)
         demand->workers--;
         return true;
     }
-    if(good_weight(faction, work_district(uid, astate), rname) <= 0.0f)
-        return true;
-    /* One that roams drops off far from where it gathers */
-    if(astate->home_district == 0 && G_EntityExists(node) && !G_EntityIsZombie(node)
-    && node_weight(faction, node, rname) <= 0.0f)
-        return true;
     if(astate->pinned[0] || !(G_FlagsGet(uid) & ENTITY_FLAG_BUILDER))
         return false;
     if(wanted_elsewhere(uid, astate, snap)) {
@@ -7953,6 +7962,19 @@ uint32_t G_Automation_GatherNode(uint32_t uid, const char *rname)
     if(!astate)
         return NULL_UID;
     return gather_node(uid, astate, rname, snapshot_get());
+}
+
+bool G_Automation_LeavesFeeding(uint32_t uid, const char *rname, uint32_t node)
+{
+    const struct automation_state *astate = astate_get(uid);
+    if(!astate || !astate->automatic_work || G_Duty_ByPlayer(uid) || pinned_to(astate, rname))
+        return false;
+    if(!gathering_off(uid, astate, rname, node))
+        return false;
+    if(G_Duty_Kind(uid) == DUTY_GATHER) {
+        G_Duty_End(uid, "leaves");
+    }
+    return true;
 }
 
 bool G_Automation_LeavesGathering(uint32_t uid, const char *rname, uint32_t node)

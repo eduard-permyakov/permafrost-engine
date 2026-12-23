@@ -1847,6 +1847,10 @@ int  G_Automation_AssignedTransporters(uint32_t site);
  * good is no longer wanted, or a site near it wants builders 
  */
 bool G_Automation_LeavesGathering(uint32_t uid, const char *rname, uint32_t node);
+/* The same for one that gathers for a store as long as it asks: only the good's
+ * gathering being off where it works takes it away
+ */
+bool G_Automation_LeavesFeeding(uint32_t uid, const char *rname, uint32_t node);
 
 /* What the faction's sites can give away of a resource, and what they ask 
  * for and are not yet getting 

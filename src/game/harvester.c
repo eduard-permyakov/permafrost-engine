@@ -2033,10 +2033,13 @@ static void on_arrive_at_storage(void *user, void *event)
         uint32_t resource = target_resource(uid, hs, rname);
         /* Its duty ended on the way: the load was the last of it */
         bool done = hs->drop_off_only || (G_Duty_Kind(uid) != DUTY_GATHER);
-        if(done || (!feeding && G_Automation_LeavesGathering(uid, rname, resource))) {
+        bool leaves = !done && (feeding ? G_Automation_LeavesFeeding(uid, rname, resource)
+                                        : G_Automation_LeavesGathering(uid, rname, resource));
+        if(done || leaves) {
             hs->state = STATE_NOT_HARVESTING;
             hs->ss_uid = NULL_UID;
             hs->res_name = NULL;
+            hs->gather_for = NULL_UID;
             state_changed(uid, hs);
             clear_queued_command(uid);
         }else if(G_EntityExists(resource) && !G_EntityIsZombie(resource)) {
