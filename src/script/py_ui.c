@@ -3389,8 +3389,12 @@ void S_UI_Frame(void)
     UI_ScriptFrameAsk();
     struct sval sync = {.as_bool = false};
     Settings_Get("pf.debug.script_ui_sync", &sync);
-    if(sync.as_bool || s_frame_sync || !S_Thread_Running()) {
+    if(sync.as_bool || !S_Thread_Running() || (s_frame_sync && !G_ScriptView_Current())) {
         S_Thread_Call(ui_frame, NULL);
+        return;
+    }
+    if(s_frame_sync) {
+        S_Thread_BeginFrame();
         return;
     }
     S_Thread_Poke(S_POKE_UI);

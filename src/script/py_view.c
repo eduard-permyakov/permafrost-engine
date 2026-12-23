@@ -528,6 +528,15 @@ bool S_View_RunJoinSlice(void)
     return ret;
 }
 
+void S_View_RunFrameSlices(void)
+{
+    s_current = G_ScriptView_Pin();
+    if(!s_current)
+        return;
+    Sched_RunFrameSlices();
+    view_unpin();
+}
+
 int S_View_Read(const struct script_view **out)
 {
     *out = NULL;

@@ -115,7 +115,9 @@ bool            S_UI_MouseOverWindow(int mouse_x, int mouse_y);
 bool            S_UI_MouseOverObscuringWindow(int mouse_x, int mouse_y);
 /* Called once a frame by the main thread: the scripts' windows are drawn */
 void            S_UI_Frame(void);
-/* Set while a journal of the input is kept: the windows are drawn with the main thread waiting */
+/* Set while a journal of the input is kept: the windows are drawn between two
+ * fixed points of the main thread's frame, S_UI_Frame and S_Thread_JoinFrame
+ */
 void            S_UI_SetFrameSync(bool on);
 void            S_UpdateErrorWindow(void);
 bool            S_ErrorShown(void);
@@ -135,6 +137,11 @@ enum{
 };
 void            S_Thread_Poke(int what);
 void            S_EventsPump(void);
+/* The frame of the scripts' windows is drawn alongside the main thread from
+ * here, up to the join or the main thread's next call to the script thread
+ */
+void            S_Thread_BeginFrame(void);
+void            S_Thread_JoinFrame(void);
 /* Called by the main thread where a script may run: a view slice that waits
  * for the world is finished now, so that the slices behind it need not wait
  * for the main thread's next call

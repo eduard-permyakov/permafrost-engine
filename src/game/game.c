@@ -3541,8 +3541,8 @@ void G_Update(void)
     g_set_contextual_cursor();
 
     PERF_PUSH("UI updates");
-    E_Global_NotifyImmediate(EVENT_UPDATE_UI, NULL, ES_ENGINE);
     S_UI_Frame();
+    E_Global_NotifyImmediate(EVENT_UPDATE_UI, NULL, ES_ENGINE);
     PERF_POP();
 
     PERF_RETURN_VOID();
@@ -3809,6 +3809,7 @@ void G_Render(void)
     s_stage_us[5] = stage_us(st0);
 
     R_BeginCapture();
+    S_Thread_JoinFrame();
     E_Global_NotifyImmediate(EVENT_RENDER_UI, NULL, ES_ENGINE);
     scene.ui = R_EndCapture();
 

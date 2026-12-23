@@ -92,6 +92,12 @@ static int             s_poked;         /* atomic */
  * starts, so that none reaches the world in the middle of them
  */
 static int             s_hold_views;    /* atomic */
+/* Set by the main thread for the script thread to draw the frame of the
+ * windows it has made ready, whether the views are held or not
+ */
+static int             s_frame_along;   /* atomic */
+/* The main thread's: such a frame may not have been joined yet */
+static bool            s_frame_out;
 static uint64_t        s_caller_spin_ticks;
 /* How long the main thread waited on the script thread since the stats were turned on */
 static uint64_t        s_wait_ticks;
@@ -163,6 +169,15 @@ static void wait_serving(struct st_side *self, int *flag, uint64_t spin_ticks)
             return;
 
         struct st_call *call = LF_XCHG(&self->inbox, NULL, LF_ACQ);
+        /* Asked for before the call was made, the frame comes before it: the
+         * main thread's next call is where the two meet
+         */
+        if(!flag && LF_XCHG(&s_frame_along, 0, LF_SC)) {
+            S_View_RunFrameSlices();
+            spin_end = SDL_GetPerformanceCounter() + spin_ticks;
+            if(!call)
+                continue;
+        }
         if(call) {
             /* A view lasts until the frame's first call writes past it, and
              * the calls come too close for a slice to fall between them: the
@@ -205,6 +220,7 @@ static void wait_serving(struct st_side *self, int *flag, uint64_t spin_ticks)
         bool wake = (flag && LF_LOAD(flag, LF_SC))
                  || (!flag && LF_LOAD(&s_quit, LF_SC))
                  || (!flag && LF_LOAD(&s_poked, LF_SC))
+                 || (!flag && LF_LOAD(&s_frame_along, LF_SC))
                  || LF_LOAD(&self->inbox, LF_SC);
         if(wake) {
             lf_parker_cancel(&self->parker);
@@ -372,9 +388,36 @@ static void parked_window(void *arg)
     (void)arg;
 }
 
+static void frame_ready(void *arg)
+{
+    (void)arg;
+    S_UI_FramePump();
+}
+
+void S_Thread_BeginFrame(void)
+{
+    ASSERT_IN_MAIN_THREAD();
+    assert(s_running && !s_frame_out);
+    S_Thread_Call(frame_ready, NULL);
+    s_frame_out = true;
+    LF_STORE(&s_frame_along, 1, LF_SC);
+    lf_parker_unpark(&s_script.parker);
+}
+
+void S_Thread_JoinFrame(void)
+{
+    if(!s_frame_out)
+        return;
+    s_frame_out = false;
+    S_Thread_Call(parked_window, NULL);
+}
+
 void S_Thread_ServeParked(void)
 {
-    if(!s_running || !Sched_HasParked())
+    /* Whether the frame drawn alongside has parked by now is a matter of
+     * timing: it is left to the join
+     */
+    if(!s_running || s_frame_out || !Sched_HasParked())
         return;
     /* The call does nothing itself: taking it, the script thread finishes
      * the slice that waits for the world

@@ -179,6 +179,10 @@ bool     Sched_HasParked(void);
  * next world window, before any other script code
  */
 void     Sched_ViewPark(void);
+/* Called on the script thread: runs the frame of the scripts' windows, where
+ * it is ready, until it is drawn or parks
+ */
+void     Sched_RunFrameSlices(void);
 /* Called on the script thread as a world window opens: runs the parked view
  * task's slice to its end
  */

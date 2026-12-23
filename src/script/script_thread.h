@@ -61,6 +61,10 @@ bool S_View_RunSlice(void);
  * none is due or no view of that tick was published
  */
 bool S_View_RunJoinSlice(void);
+/* The slices of the frame of the windows made ready, on the newest view, until
+ * it is drawn or waits for the world
+ */
+void S_View_RunFrameSlices(void);
 /* For a binding: the view to read in a view slice, or NULL for the live world.
  * Returns -1 if the task was ended while it waited for the world. */
 struct script_view;

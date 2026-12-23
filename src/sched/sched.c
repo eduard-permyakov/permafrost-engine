@@ -2958,6 +2958,33 @@ bool Sched_RunViewSlice(bool fresh, bool join)
     return true;
 }
 
+static bool is_windows_frame(void *arg)
+{
+    struct task *task = *(struct task**)arg;
+    const uint32_t flags = TASK_VIEW_STALE_OK | TASK_RUN_DURING_PAUSE;
+    return (task->flags & flags) == flags;
+}
+
+void Sched_RunFrameSlices(void)
+{
+    struct sched_thread *self = sched_self();
+    assert(thread_home(self) == SCRIPT_HOME);
+
+    struct home *home = VIEW_HOME;
+    drain_inbox(home);
+    while(!s_parked) {
+        struct task *curr = NULL;
+        if(!pop_runnable(&home->rt_heap, &curr, is_windows_frame)
+        && !pop_runnable(&home->heap, &curr, is_windows_frame))
+            break;
+        task_publish(curr, TK_ACTIVE);
+        LF_STORE(&s_view_slice, 1, LF_SC);
+        run_slice(self, curr);
+        LF_STORE(&s_view_slice, 0, LF_REL);
+        drain_inbox(home);
+    }
+}
+
 void Sched_JoinViews(void)
 {
     struct sched_thread *self = sched_self();
