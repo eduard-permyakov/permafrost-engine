@@ -4980,6 +4980,8 @@ static void do_set_dest(uint32_t uid, vec2_t dest_xz, bool attack)
         if(ent_still(ms)) {
             entity_unblock_still(uid, ms);
             move_notify_motion_start(uid, ms);
+            /* Sent again to where it gave up, it has all its patience anew */
+            settle_reset(daux);
         }
         ms->state = STATE_MOVING;
         return;
