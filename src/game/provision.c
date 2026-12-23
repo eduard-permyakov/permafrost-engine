@@ -380,6 +380,13 @@ static bool can_walk_to_store(uint32_t uid, uint32_t site)
     return M_NavIsAdjacentToIslandOBB(s_map, walk_layer(uid), &obb, G_Pos_GetXZ(uid));
 }
 
+/* A worker does not go after a server on the move, as a wagon on the march: it would
+ * follow it out of the town */
+static bool leaves_behind(uint32_t uid, uint32_t site)
+{
+    return (G_FlagsGet(uid) & ENTITY_FLAG_HARVESTER) && !Move_Still(site);
+}
+
 /* The nearest store with a reach that serves the unit the good, and how far
  * the unit stands outside that reach (0 inside it) */
 static uint32_t nearest_server(uint32_t uid, const char *good, float *out_gap)
@@ -399,7 +406,7 @@ static uint32_t nearest_server(uint32_t uid, const char *good, float *out_gap)
          */
         float gap = dist_from(pos, site) - radius - REACH_SLACK;
         if(gap < best || (gap == best && site < ret)) {
-            if(gap > 0.0f && !can_walk_into_reach(uid, site, radius))
+            if(gap > 0.0f && (leaves_behind(uid, site) || !can_walk_into_reach(uid, site, radius)))
                 continue;
             best = gap;
             ret = site;
@@ -629,6 +636,8 @@ static bool trip_holds(uint32_t uid, int kind, uint32_t site, const char *good)
         return false;
     switch(kind) {
     case TRIP_SERVER:
+        if(dist_to(uid, site) > G_Provision_GetServeRadius(site) + REACH_SLACK && leaves_behind(uid, site))
+            return false;
         return serves(site, G_GetFactionID(uid), G_Group_ForEnt(uid), good);
     default:
         return spare_of(site, good) > 0;
