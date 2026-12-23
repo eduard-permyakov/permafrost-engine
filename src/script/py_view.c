@@ -147,6 +147,7 @@ static const char *s_allowed[] = {
     "pf.set_active_font",
     "pf.get_active_font",
     "pf.get_ticks",
+    "pf.ticks_delta",
     "pf.slice_work",
     "pf.give_way",
     "pf.sim_bound",
