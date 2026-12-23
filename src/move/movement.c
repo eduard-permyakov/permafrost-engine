@@ -4612,6 +4612,13 @@ static int near_ent_dist_cmp(const void *a, const void *b)
     return (na->uid > nb->uid) - (na->uid < nb->uid);
 }
 
+static bool paused_on_way(const struct movestate *ms, const struct movestate_aux *aux)
+{
+    return (ms->state == STATE_MOVING || ms->state == STATE_SURROUND_ENTITY)
+        && !aux->soft_blocking && !aux->parked && !aux->way_void
+        && PFM_Vec2_Len((vec2_t*)&aux->way_dir) > EPSILON;
+}
+
 static void find_neighbours(uint32_t uid, vec2_t ahead,
                             struct cp_ent *out_dyn, size_t *out_ndyn,
                             struct cp_ent *out_stat, size_t *out_nstat,
@@ -4744,7 +4751,17 @@ static void find_neighbours(uint32_t uid, vec2_t ahead,
         if(in_the_way && *out_nlinks < MAX_WAY_LINKS)
             out_links[(*out_nlinks)++] = curr;
 
-        if(ent_still(ms) || PFM_Vec2_Len(&ms->velocity) < curr_aux->still_speed || at_slot) {
+        /* One on its way that has paused, to turn or for want of a step, goes on
+         * as soon as it can: taken for a still body, it would stop those about
+         * it, and they it, until all of them stood.
+         */
+        bool slow = PFM_Vec2_Len(&ms->velocity) < curr_aux->still_speed;
+        if(slow && !at_slot && paused_on_way(ms, curr_aux)) {
+            PFM_Vec2_Scale(&curr_aux->way_dir, curr_aux->still_speed, &newdesc.xz_vel);
+            slow = false;
+        }
+
+        if(ent_still(ms) || slow || at_slot) {
             /* A static neighbour is a stationary obstacle; its velocity-obstacle apex
              * must sit on its body, not be offset by a stale/leftover velocity. */
             newdesc.xz_vel = (vec2_t){0.0f, 0.0f};
