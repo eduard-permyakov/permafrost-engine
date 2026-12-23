@@ -772,7 +772,7 @@ void Audio_Pause(void)
     Audio_EffectPause();
 }
 
-void Audio_Resume(uint32_t dt)
+void Audio_Resume(void)
 {
     for(int i = 0; i < AUDIO_NUM_FG_CHANNELS; i++) {
         ALint fg_state;
@@ -782,7 +782,7 @@ void Audio_Resume(uint32_t dt)
             alSourcePlay(s_foreground_sources[i]);
         }
     }
-    Audio_EffectResume(dt);
+    Audio_EffectResume();
 }
 
 void Audio_ClearState(void)

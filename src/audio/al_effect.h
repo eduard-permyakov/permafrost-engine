@@ -46,7 +46,7 @@ void  Audio_Effect_Shutdown(void);
 float Audio_EffectVolume(void);
 void  Audio_EffectClearState(void);
 void  Audio_EffectPause(void);
-void  Audio_EffectResume(uint32_t dt);
+void  Audio_EffectResume(void);
 bool  Audio_EffectSaveState(struct SDL_RWops *stream);
 bool  Audio_EffectLoadState(struct SDL_RWops *stream);
 

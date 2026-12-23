@@ -62,7 +62,7 @@ size_t      Audio_GetAllMusic(size_t maxout, const char *out[]);
 const char *Audio_CurrMusic(void);
 bool        Audio_Effect_Add(vec3_t pos, const char *track);
 void        Audio_Pause(void);
-void        Audio_Resume(unsigned int dt);
+void        Audio_Resume(void);
 void        Audio_ClearState(void);
 bool        Audio_SaveState(struct SDL_RWops *stream);
 bool        Audio_LoadState(struct SDL_RWops *stream);

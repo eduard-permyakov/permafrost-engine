@@ -1435,11 +1435,10 @@ static void g_change_simstate(void)
     if(s_gs.ss == s_gs.requested_ss)
         return;
 
-    /* The game's clock stops while it is paused; the sound's goes on */
     uint32_t curr_tick = SDL_GetTicks();
     switch(s_gs.requested_ss) {
     case G_RUNNING:
-        Audio_Resume(curr_tick - s_gs.ss_change_tick);
+        Audio_Resume();
         break;
     case G_PAUSED_FULL:
     case G_PAUSED_UI_RUNNING:

@@ -85,6 +85,8 @@ struct al_effect{
     vec3_t   pos;
     uint32_t start_tick;
     uint32_t end_tick;
+    ALuint   buffer;
+    /* Held only by those in 's_active': a device has few of them */
     ALuint   source;
 };
 
@@ -107,10 +109,18 @@ static ALfloat          s_effect_volume = 5.0f;
  * a source depends on the audio device, which must not shift the entity uids
  */
 static uint32_t         s_next_effect_uid;
+static bool             s_paused;
+static uint32_t         s_pause_tick;
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
+
+/* The effects' clock stands still with the game's */
+static uint32_t audio_clock(void)
+{
+    return s_paused ? s_pause_tick : SDL_GetTicks();
+}
 
 static bool effects_equal(const struct al_effect *a, const struct al_effect *b)
 {
@@ -140,7 +150,7 @@ static void audio_update_active_set(vec_effect_t *active)
         if(!G_Fog_PlayerVisible(xz_pos))
             continue;
 
-        if(SDL_TICKS_PASSED(SDL_GetTicks(), curr->end_tick))
+        if(SDL_TICKS_PASSED(audio_clock(), curr->end_tick))
             continue;
 
         vec_effect_push(active, potential[i]);
@@ -156,24 +166,15 @@ static size_t audio_nsamples(ALuint buffer)
     return nbytes * 8 / (channels * bits);
 }
 
-static void audio_advance(const struct al_effect *effect)
+/* How far into its clip the effect is by the clock */
+static ALint audio_clock_offset(const struct al_effect *effect)
 {
-    ALint state;
-    alGetSourcei(effect->source, AL_SOURCE_STATE, &state);
-    assert(state == AL_INITIAL);
-
-    uint32_t curr = SDL_GetTicks();
-    uint32_t elapsed = curr - effect->start_tick;
+    uint32_t elapsed = audio_clock() - effect->start_tick;
     uint32_t total = effect->end_tick - effect->start_tick;
-
-    ALint buffer;
-    alGetSourcei(effect->source, AL_BUFFER, &buffer);
-    const size_t nsamples = audio_nsamples(buffer);
-
-    ALint sample_offset = (((float)elapsed) / total) * nsamples;
-    sample_offset = MIN(sample_offset, nsamples-1);
-    alSourcei(effect->source, AL_SAMPLE_OFFSET, sample_offset);
-    AL_ASSERT_OK();
+    const size_t nsamples = audio_nsamples(effect->buffer);
+    if(total == 0 || nsamples == 0)
+        return 0;
+    return MIN((size_t)((((float)elapsed) / total) * nsamples), nsamples - 1);
 }
 
 static void audio_active_difference(vec_effect_t *curr, vec_effect_t *prev,
@@ -191,7 +192,6 @@ static void audio_active_difference(vec_effect_t *curr, vec_effect_t *prev,
     /* use the algorithm for finding the symmetric difference 
      * of two sorted arrays: */
 
-    size_t nchanged = 0;
     int i = 0, j = 0;
     while(i < n && j < m) {
 
@@ -202,6 +202,7 @@ static void audio_active_difference(vec_effect_t *curr, vec_effect_t *prev,
             vec_effect_push(removed, prev->array[j]);
             j++;
         }else{
+            curr->array[i].source = prev->array[j].source;
             i++;
             j++;
         }
@@ -218,8 +219,47 @@ static void audio_active_difference(vec_effect_t *curr, vec_effect_t *prev,
     }
 }
 
+static ALuint audio_make_effect_source(const struct al_effect *effect)
+{
+    ALuint source;
+    alGenSources(1, &source);
+    if(alGetError() != AL_NO_ERROR)
+        return INVALID_SOURCE;
+
+    alSourcef(source,  AL_PITCH, 1);
+    alSourcef(source,  AL_GAIN, s_effect_volume);
+    alSourcei(source,  AL_BUFFER, effect->buffer);
+    alSource3f(source, AL_POSITION, effect->pos.x, effect->pos.y, effect->pos.z);
+    alSource3f(source, AL_VELOCITY, 0, 0, 0);
+    alSourcei(source,  AL_LOOPING, AL_FALSE);
+    alSourcei(source,  AL_SOURCE_RELATIVE, AL_FALSE);
+    alSourcef(source,  AL_MAX_DISTANCE, HEARING_RANGE * 2.0f);
+    alSourcef(source,  AL_ROLLOFF_FACTOR, 0.5f);
+    alSourcei(source,  AL_SAMPLE_OFFSET, audio_clock_offset(effect));
+    alSourcePlay(source);
+
+    if(alGetError() != AL_NO_ERROR) {
+        alDeleteSources(1, &source);
+        alGetError();
+        return INVALID_SOURCE;
+    }
+    return source;
+}
+
+static void audio_free_effect_source(struct al_effect *effect)
+{
+    if(effect->source == INVALID_SOURCE)
+        return;
+    alSourceStop(effect->source);
+    alDeleteSources(1, &effect->source);
+    effect->source = INVALID_SOURCE;
+}
+
 static void on_update_start(void *user, void *event)
 {
+    if(s_paused)
+        return;
+
     PERF_PUSH("audio_effect::on_update_start");
 
     /* Pack the effect bitmap-grid once per frame so range queries (used to
@@ -237,28 +277,24 @@ static void on_update_start(void *user, void *event)
     audio_update_active_set(&s_active);
     audio_active_difference(&s_active, &prev, &added, &removed);
 
-    for(int i = 0; i < vec_size(&added); i++) {
-        struct al_effect *curr = &added.array[i];
-        audio_advance(curr);
-        alSourcef(curr->source, AL_GAIN, s_effect_volume);
-        alSourcePlay(curr->source);
-        /* We couldn't play the source - possibly due to hitting 
-         * the maximum source limit on our hardware. Keep huffing 
-         * and puffing along. There unfortunaly doesn't seem to be
-         * a foolproof, portable way to query this limit in OpenAL.
-         */
-        if(alGetError() != AL_NO_ERROR) {
-            alSourceStop(curr->source);
-            int idx = vec_effect_indexof(&s_active, *curr, effects_equal);
-            assert(idx >= 0);
-            vec_effect_del(&s_active, idx);
-        }
+    for(int i = 0; i < vec_size(&removed); i++) {
+        audio_free_effect_source(&removed.array[i]);
     }
 
-    for(int i = 0; i < vec_size(&removed); i++) {
-        struct al_effect *curr = &removed.array[i];
-        alSourceStop(curr->source);
-        alSourceRewind(curr->source);
+    /* Once the device has no more to give, the rest are tried again next frame */
+    bool full = false;
+    for(int i = 0; i < vec_size(&added); i++) {
+        struct al_effect *curr = &added.array[i];
+        ALuint source = full ? INVALID_SOURCE : audio_make_effect_source(curr);
+        full = (source == INVALID_SOURCE);
+
+        int idx = vec_effect_indexof(&s_active, *curr, effects_equal);
+        assert(idx >= 0);
+        if(full) {
+            vec_effect_del(&s_active, idx);
+        }else{
+            vec_AT(&s_active, idx).source = source;
+        }
     }
 
     vec_effect_destroy(&prev);
@@ -298,7 +334,7 @@ static void on_new_map(void *user, void *event)
 static void on_1hz_tick(void *user, void *event)
 {
     PERF_PUSH("audio_effect::on_1hz_tick");
-    uint32_t now = SDL_GetTicks();
+    uint32_t now = audio_clock();
 
     for(int i = vec_size(&s_effects)-1; i >= 0; i--) {
         struct al_effect curr = s_effects.array[i];
@@ -309,7 +345,6 @@ static void on_1hz_tick(void *user, void *event)
         if(idx != -1)
             continue;
 
-        alDeleteSources(1, &curr.source);
         vec_effect_del(&s_effects, i);
         bg_effect_delete(&s_effect_tree, curr.pos.x, curr.pos.z, curr);
     }
@@ -357,39 +392,9 @@ static void audio_create_settings(void)
     assert(status == SS_OKAY);
 }
 
-static void audio_make_effect_source(ALuint *out, vec3_t pos, ALint buffer)
-{
-    ALuint source;
-    alGenSources(1, &source);
-
-    /* Resort to dropping the request if we are not able 
-     * to generate more sources */
-    ALenum error = alGetError();
-    if(error == AL_OUT_OF_MEMORY) {
-        *out = INVALID_SOURCE;
-        return;
-    }
-
-    alSourcef(source,  AL_PITCH, 1);
-    alSourcef(source,  AL_GAIN, s_effect_volume);
-    alSourcei(source,  AL_BUFFER, buffer);
-    alSource3f(source, AL_POSITION, pos.x, pos.y, pos.z);
-    alSource3f(source, AL_VELOCITY, 0, 0, 0);
-    alSourcei(source,  AL_LOOPING, AL_FALSE);
-    alSourcei(source,  AL_SOURCE_RELATIVE, AL_FALSE);
-    alSourcef(source,  AL_MAX_DISTANCE, HEARING_RANGE * 2.0f);
-    alSourcef(source,  AL_ROLLOFF_FACTOR, 0.5f);
-
-    *out = source;
-    AL_ASSERT_OK();
-}
-
 static bool audio_save_effect(SDL_RWops *stream, const struct al_effect *effect)
 {
-    ALint buffer;
-    alGetSourcei(effect->source, AL_BUFFER, &buffer);
-
-    const char *name = Audio_GetEffectName(buffer);
+    const char *name = Audio_GetEffectName(effect->buffer);
     struct attr name_attr = (struct attr){ .type = TYPE_STRING, };
     pf_strlcpy(name_attr.val.as_string, name, sizeof(name_attr.val.as_string));
     CHK_TRUE_RET(Attr_Write(stream, &name_attr, "name"));
@@ -406,16 +411,19 @@ static bool audio_save_effect(SDL_RWops *stream, const struct al_effect *effect)
     };
     CHK_TRUE_RET(Attr_Write(stream, &pos_attr, "pos"));
 
-    ALint offset;
-    alGetSourcei(effect->source, AL_SAMPLE_OFFSET, &offset);
+    int idx = vec_effect_indexof(&s_active, *effect, effects_equal);
+    ALint offset = audio_clock_offset(effect);
+    ALint state = AL_INITIAL;
+    if(idx != -1) {
+        alGetSourcei(vec_AT(&s_active, idx).source, AL_SAMPLE_OFFSET, &offset);
+        alGetSourcei(vec_AT(&s_active, idx).source, AL_SOURCE_STATE, &state);
+    }
     struct attr offset_attr = (struct attr){
         .type = TYPE_INT, 
         .val.as_int = offset
     };
     CHK_TRUE_RET(Attr_Write(stream, &offset_attr, "offset"));
 
-    ALint state;
-    alGetSourcei(effect->source, AL_SOURCE_STATE, &state);
     struct attr state_attr = (struct attr){
         .type = TYPE_INT, 
         .val.as_int = state
@@ -451,63 +459,26 @@ static bool audio_load_effect(SDL_RWops *stream)
     CHK_TRUE_RET(attr.type == TYPE_INT);
     ALint state = attr.val.as_int;
 
+    /* One that had run out has nothing left to play */
     ALint buffer;
-    if(Audio_GetEffectBuffer(name, &buffer)) {
+    if(state == AL_STOPPED || !Audio_GetEffectBuffer(name, &buffer))
+        return true;
 
-        ALuint source;
-        audio_make_effect_source(&source, pos, buffer);
-        if(source == INVALID_SOURCE)
-            return false;
-        alSourcei(source, AL_SAMPLE_OFFSET, offset);
+    const size_t nsamples = audio_nsamples(buffer);
+    const float duration = Audio_BufferDuration(buffer);
+    const float elapsed = nsamples ? (((float)offset) / nsamples) * duration : 0.0f;
+    uint32_t start_tick = audio_clock() - elapsed * 1000;
 
-        if(alGetError() != AL_NO_ERROR) {
-            alDeleteSources(1, &source);
-            return true;
-        }
-
-        switch(state){
-        case AL_INITIAL:
-            break;
-        case AL_PLAYING:
-            alSourcePlay(source);
-            break;
-        case AL_PAUSED:
-            alSourcePlay(source);
-            alSourcePause(source);
-            break;
-        case AL_STOPPED:
-            alSourcePlay(source);
-            alSourceStop(source);
-            break;
-        }
-
-        if(alGetError() != AL_NO_ERROR) {
-            alSourceStop(source);
-            alDeleteSources(1, &source);
-            return true;
-        }
-
-        const size_t nsamples = audio_nsamples(buffer);
-        const float duration = Audio_BufferDuration(buffer);
-        const float elapsed = (((float)offset) / nsamples) * duration;
-
-        uint32_t start_tick = SDL_GetTicks() - elapsed * 1000;
-        uint32_t end_tick = start_tick + duration * 1000;
-
-        struct al_effect effect = (struct al_effect) {
-            .uid = uid,
-            .pos = pos,
-            .start_tick = start_tick,
-            .end_tick = end_tick,
-            .source = source
-        };
-        vec_effect_push(&s_effects, effect);
-        bg_effect_insert(&s_effect_tree, pos.x, pos.z, effect);
-
-        if(state == AL_PLAYING || state == AL_PAUSED) {
-            vec_effect_push(&s_active, effect);
-        }
-    }
+    struct al_effect effect = (struct al_effect) {
+        .uid = uid,
+        .pos = pos,
+        .start_tick = start_tick,
+        .end_tick = start_tick + duration * 1000,
+        .buffer = buffer,
+        .source = INVALID_SOURCE
+    };
+    vec_effect_push(&s_effects, effect);
+    bg_effect_insert(&s_effect_tree, pos.x, pos.z, effect);
     return true;
 }
 
@@ -533,7 +504,7 @@ bool Audio_Effect_Init(void)
         goto fail_tree;
 
     vec_effect_init(&s_active);
-    if(!vec_effect_resize(&s_effects, 64))
+    if(!vec_effect_resize(&s_active, 64))
         goto fail_active;
 
     audio_create_settings();
@@ -555,13 +526,7 @@ fail_vec:
 void Audio_Effect_Shutdown(void)
 {
     for(int i = 0; i < vec_size(&s_active); i++) {
-        struct al_effect *curr = &s_active.array[i];
-        alSourceStop(curr->source);
-    }
-
-    for(int i = 0; i < vec_size(&s_effects); i++) {
-        struct al_effect *curr = &s_effects.array[i];
-        alDeleteSources(1, &curr->source);
+        audio_free_effect_source(&s_active.array[i]);
     }
 
     E_Global_Unregister(EVENT_NEW_GAME, on_new_map);
@@ -581,13 +546,7 @@ bool Audio_Effect_Add(vec3_t pos, const char *track)
     if(!Audio_GetEffectBuffer(track, &buffer))
         return false;
 
-    ALuint source;
-    audio_make_effect_source(&source, pos, buffer);
-    /* Every source of the device is playing: the effect is dropped, not failed */
-    if(source == INVALID_SOURCE)
-        return true;
-
-    uint32_t start_tick = SDL_GetTicks();
+    uint32_t start_tick = audio_clock();
     float duration = Audio_BufferDuration(buffer);
     uint32_t end_tick = start_tick + duration * 1000;
 
@@ -596,7 +555,8 @@ bool Audio_Effect_Add(vec3_t pos, const char *track)
         .pos = pos,
         .start_tick = start_tick,
         .end_tick = end_tick,
-        .source = source
+        .buffer = buffer,
+        .source = INVALID_SOURCE
     };
 
     vec_effect_push(&s_effects, effect);
@@ -611,31 +571,44 @@ float Audio_EffectVolume(void)
 
 void Audio_EffectPause(void)
 {
+    if(s_paused)
+        return;
+    s_paused = true;
+    s_pause_tick = SDL_GetTicks();
     for(int i = 0; i < vec_size(&s_active); i++) {
         struct al_effect *curr = &s_active.array[i];
         alSourcePause(curr->source);
     }
 }
 
-void Audio_EffectResume(uint32_t dt)
+void Audio_EffectResume(void)
 {
+    if(!s_paused)
+        return;
+    s_paused = false;
+    const uint32_t dt = SDL_GetTicks() - s_pause_tick;
+
     for(int i = 0; i < vec_size(&s_active); i++) {
         struct al_effect *curr = &s_active.array[i];
         alSourcePlay(curr->source);
         curr->start_tick += dt;
         curr->end_tick += dt;
     }
+
+    bg_effect_clear(&s_effect_tree);
+    for(int i = 0; i < vec_size(&s_effects); i++) {
+        struct al_effect *curr = &s_effects.array[i];
+        curr->start_tick += dt;
+        curr->end_tick += dt;
+        bg_effect_insert(&s_effect_tree, curr->pos.x, curr->pos.z, *curr);
+    }
 }
 
 void Audio_EffectClearState(void)
 {
+    s_paused = false;
     for(int i = 0; i < vec_size(&s_active); i++) {
-        struct al_effect *curr = &s_active.array[i];
-        alSourceStop(curr->source);
-    }
-    for(int i = 0; i < vec_size(&s_effects); i++) {
-        struct al_effect *curr = &s_effects.array[i];
-        alDeleteSources(1, &curr->source);
+        audio_free_effect_source(&s_active.array[i]);
     }
     vec_effect_reset(&s_active);
     vec_effect_reset(&s_effects);
