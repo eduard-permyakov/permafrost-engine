@@ -574,6 +574,7 @@ static uint64_t                s_batch_spin_ticks;
 
 #if defined(__SANITIZE_ADDRESS__)
 #include <sanitizer/common_interface_defs.h>
+#include <sanitizer/asan_interface.h>
 #include <pthread.h>
 extern int pthread_getattr_np(pthread_t, pthread_attr_t *);
 
@@ -725,6 +726,8 @@ static void sched_init_ctx(struct task *task, void *code)
      * will context switch to this task. */
     stack_base -= 8;
 #if defined(__SANITIZE_ADDRESS__)
+    /* The last task on this stack left it without returning from its frames */
+    ASAN_UNPOISON_MEMORY_REGION(stack_end, stack_size);
     task->entry_code = code;
     *(uint64_t*)stack_base = (uintptr_t)sched_fiber_asan_entry;
 #else
