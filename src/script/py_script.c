@@ -9570,6 +9570,13 @@ bool S_LoadState(SDL_RWops *stream)
     PyObject *fresh_pf = PyDict_GetItemString(interp->modules, "pf");
     Py_XINCREF(fresh_pf);
 
+    /* The importer types are not ones that pickling knows: they come back as
+     * empty classes of the same name, on which the first import from a folder
+     * not seen before the save would fail
+     */
+    PyObject *path_hooks = PySys_GetObject("path_hooks");
+    Py_XINCREF(path_hooks);
+
     PyInterpreterState_Clear(interp);
 
     interp->modules = PyTuple_GET_ITEM(state, 0);
@@ -9587,6 +9594,10 @@ bool S_LoadState(SDL_RWops *stream)
     Py_INCREF(interp->codec_search_path);
     Py_INCREF(interp->codec_search_cache);
     Py_INCREF(interp->codec_error_registry);
+
+    if(path_hooks)
+        PyDict_SetItemString(interp->sysdict, "path_hooks", path_hooks);
+    Py_XDECREF(path_hooks);
 
     /* The module comes back as it was saved: the bindings the engine has
      * gained since are taken from the fresh module and its constants set
