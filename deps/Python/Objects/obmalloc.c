@@ -53,6 +53,35 @@ static void set_allocator_unlocked(PyMemAllocatorDomain, PyMemAllocatorEx *);
 /* low-level allocator implementations */
 /***************************************/
 
+/* Permafrost Engine: the live bytes and blocks of the allocations that go to
+ * malloc, kept for the engine's memory accounting by the allocator's usable
+ * sizes, so that no pointer is changed for it. Two threads at once may lose a
+ * count; no allocation can be harmed by that.
+ */
+#if defined(MS_WINDOWS)
+#  include <malloc.h>
+#  define PF_USABLE_SIZE(p) _msize(p)
+#else
+extern size_t malloc_usable_size(void *);
+#  define PF_USABLE_SIZE(p) malloc_usable_size(p)
+#endif
+
+static Py_ssize_t pf_raw_bytes = 0;
+static Py_ssize_t pf_raw_count = 0;
+
+static inline void *
+pf_account(void *ptr, Py_ssize_t sign)
+{
+    if (ptr != NULL) {
+        Py_ssize_t size = (Py_ssize_t)PF_USABLE_SIZE(ptr);
+        _Py_atomic_store_ssize_relaxed(&pf_raw_bytes,
+            _Py_atomic_load_ssize_relaxed(&pf_raw_bytes) + sign * size);
+        _Py_atomic_store_ssize_relaxed(&pf_raw_count,
+            _Py_atomic_load_ssize_relaxed(&pf_raw_count) + sign);
+    }
+    return ptr;
+}
+
 /* the default raw allocator (wraps malloc) */
 
 void *
@@ -64,7 +93,7 @@ _PyMem_RawMalloc(void *Py_UNUSED(ctx), size_t size)
        To solve these problems, allocate an extra byte. */
     if (size == 0)
         size = 1;
-    return malloc(size);
+    return pf_account(malloc(size), 1);
 }
 
 void *
@@ -78,7 +107,7 @@ _PyMem_RawCalloc(void *Py_UNUSED(ctx), size_t nelem, size_t elsize)
         nelem = 1;
         elsize = 1;
     }
-    return calloc(nelem, elsize);
+    return pf_account(calloc(nelem, elsize), 1);
 }
 
 void *
@@ -86,13 +115,17 @@ _PyMem_RawRealloc(void *Py_UNUSED(ctx), void *ptr, size_t size)
 {
     if (size == 0)
         size = 1;
-    return realloc(ptr, size);
+    (void)pf_account(ptr, -1);
+    void *grown = realloc(ptr, size);
+    // On failure the block given is still there
+    (void)pf_account(grown != NULL ? grown : ptr, 1);
+    return grown;
 }
 
 void
 _PyMem_RawFree(void *Py_UNUSED(ctx), void *ptr)
 {
-    free(ptr);
+    free(pf_account(ptr, -1));
 }
 
 #ifdef WITH_MIMALLOC
@@ -3867,3 +3900,58 @@ _PyObject_DebugMallocStats(FILE *out)
 }
 
 #endif /* #ifdef WITH_PYMALLOC */
+
+
+/* Permafrost Engine: the live Python heap, for memory accounting */
+
+#ifdef Py_GIL_DISABLED
+struct pf_heap_stats {
+    Py_ssize_t bytes;
+    Py_ssize_t count;
+};
+
+static bool
+pf_count_area(const mi_heap_t *heap, const mi_heap_area_t *area, void *block,
+              size_t block_size, void *arg)
+{
+    struct pf_heap_stats *stats = arg;
+    stats->bytes += (Py_ssize_t)area->committed;
+    stats->count++;
+    return true;
+}
+#endif
+
+void
+_PyObject_MemStats(Py_ssize_t *arena_bytes, Py_ssize_t *arena_count,
+                   Py_ssize_t *raw_bytes, Py_ssize_t *raw_count)
+{
+    Py_ssize_t bytes = 0, count = 0;
+#ifdef Py_GIL_DISABLED
+    struct pf_heap_stats stats = { 0, 0 };
+    PyThreadState *tstate = _PyThreadState_GET();
+    if (tstate != NULL) {
+        mi_heap_t *heaps = ((_PyThreadStateImpl *)tstate)->mimalloc.heaps;
+        for (int i = 0; i < _Py_MIMALLOC_HEAP_COUNT; i++) {
+            mi_heap_visit_blocks(&heaps[i], false, pf_count_area, &stats);
+        }
+    }
+    bytes = stats.bytes;
+    count = stats.count;
+    stats = (struct pf_heap_stats){ 0, 0 };
+    mi_heap_visit_blocks(mi_heap_get_default(), false, pf_count_area, &stats);
+    if (raw_bytes) *raw_bytes = stats.bytes;
+    if (raw_count) *raw_count = stats.count;
+#else
+#  ifdef WITH_PYMALLOC
+    OMState *state = _PyInterpreterState_GET()->obmalloc;
+    if (state != NULL) {
+        count = (Py_ssize_t)narenas_currently_allocated;
+        bytes = count * ARENA_SIZE;
+    }
+#  endif
+    if (raw_bytes) *raw_bytes = _Py_atomic_load_ssize_relaxed(&pf_raw_bytes);
+    if (raw_count) *raw_count = _Py_atomic_load_ssize_relaxed(&pf_raw_count);
+#endif
+    if (arena_bytes) *arena_bytes = bytes;
+    if (arena_count) *arena_count = count;
+}
