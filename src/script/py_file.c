@@ -204,6 +204,11 @@ static FILE *open_allowed(const char *path, char kind, bool plus)
 
     bool write = plus || (kind != 'r');
     const char *rest = find_root(resolved, write, root);
+    if(!rest && write && PF_OutFile_PlayerScene(path, resolved)) {
+        /* Followed from the top, so that no folder on the way can be a link */
+        pf_strlcpy(root, "/", sizeof(root));
+        rest = resolved + 1;
+    }
     if(!rest) {
         errno = EACCES;
         return NULL;

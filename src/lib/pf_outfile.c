@@ -321,6 +321,44 @@ bool PF_OutFile_Trusted(const char *dir)
     return granted(dir);
 }
 
+bool PF_OutFile_PlayerScene(const char *path, const char *resolved)
+{
+    static const char *endings[] = {".pfmap", ".pfscene"};
+
+    const char *slash = strrchr(resolved, '/');
+#if defined(_WIN32)
+    const char *back = strrchr(resolved, '\\');
+    if(back && (!slash || back > slash))
+        slash = back;
+#endif
+    if(!slash || slash[1] == '.')
+        return false;
+
+    const char *name = slash + 1;
+    size_t len = strlen(name);
+    bool ending = false;
+    for(int i = 0; i < sizeof(endings)/sizeof(endings[0]); i++) {
+        size_t elen = strlen(endings[i]);
+        ending = ending || (len > elen && 0 == strcmp(name + len - elen, endings[i]));
+    }
+    if(!ending)
+        return false;
+
+    char dir[PF_PATH_LEN];
+    pf_snprintf(dir, sizeof(dir), "%.*s", (int)(slash == resolved ? 1 : slash - resolved), resolved);
+    if(!granted(dir))
+        return false;
+
+    /* What stands there is replaced only if a file itself, not a link */
+#if defined(_WIN32)
+    struct _stat64 st;
+    return (0 == _stat64(path, &st)) ? ((st.st_mode & S_IFMT) == S_IFREG) : (errno == ENOENT);
+#else
+    struct stat st;
+    return (0 == lstat(path, &st)) ? S_ISREG(st.st_mode) : (errno == ENOENT);
+#endif
+}
+
 bool PF_OutFile_Check(const char *path, enum pf_filekind kind, 
                       char out[PF_PATH_LEN], char *err, size_t errlen)
 {

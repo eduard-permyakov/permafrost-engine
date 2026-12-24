@@ -76,6 +76,11 @@ int         PF_OpenBeneath(const char *root, const char *rest, int flags);
 void        PF_OutFile_Grant(const char *dir);
 bool        PF_OutFile_Trusted(const char *dir);
 
+/* Whether open() may write at 'path', which resolves to 'resolved', by the
+ * player's click alone: a map or a scene in a folder of the file window
+ */
+bool        PF_OutFile_PlayerScene(const char *path, const char *resolved);
+
 /* Whether a file of the kind may be written at 'path', taken from the kind's own
  * folder if relative. 'out' is the path to hand to PF_OutFile_Open, 'err' says
  * why not and where it may.
