@@ -5847,7 +5847,7 @@ static PyObject *PyPf_ensure_directory(PyObject *self, PyObject *args)
         Py_RETURN_NONE;
     }
 #else
-    if((mkdir(path, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH) == -1)
+    if((mkdir(path, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH) == 0)
     || errno == EEXIST) {
         Py_RETURN_NONE;
     }
