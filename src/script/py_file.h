@@ -38,10 +38,14 @@
 
 #include <Python.h> /* must be first */
 #include <stdbool.h>
+#include <stdio.h>
 
 /* Puts the engine's file object in the place of the built-in open(). It opens
  * nothing outside the folders that scripts are let into.
  */
 bool S_File_Init(void);
+bool S_File_Check(PyObject *obj);
+/* NULL once the file is closed */
+FILE *S_File_FP(PyObject *obj);
 
 #endif

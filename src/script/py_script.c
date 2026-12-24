@@ -38,8 +38,10 @@
 
 #include <Python.h> /* Must be included first */
 #include <frameobject.h>
+#include <marshal.h>
 
 #include "py_entity.h"
+#include "py_compat.h"
 #include "script_thread.h"
 #include "py_ui.h"
 #include "py_tile.h"
@@ -52,6 +54,7 @@
 #include "py_console.h"
 #include "py_perf.h"
 #include "py_prof.h"
+#include "py_file.h"
 #include "public/script.h"
 #include "../entity.h"
 #include "../game/public/game.h"
@@ -1995,6 +1998,13 @@ static PyMethodDef pf_module_methods[] = {
 };
 
 static const char        *s_progname = NULL;
+
+/* sys.modules and the dictionaries of sys and builtins as they stood when the
+ * interpreter had started: a session holds what has changed since.
+ */
+static PyObject           *s_fresh_modules;
+static PyObject           *s_fresh_sys;
+static PyObject           *s_fresh_builtins;
 static struct py_err_ctx  s_err_ctx = {false,};
 /* The game clock as last read, by whom, and how many times in a row */
 static uint32_t           s_clock_seen;
@@ -2010,19 +2020,14 @@ static void clear_stale_error(const char *where, PyObject *what)
 {
     if(!PyErr_Occurred())
         return;
-    PyObject *type, *value, *tb;
-    PyErr_Fetch(&type, &value, &tb);
-    PyObject *vr = value ? PyObject_Repr(value) : NULL;
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *vr = PyObject_Repr(exc);
     PyObject *wr = what ? PyObject_Repr(what) : NULL;
     fprintf(stderr, "[stale-exc] %s: %s %s left set before %s\n", where,
-        type ? ((PyTypeObject*)type)->tp_name : "?",
-        vr && PyString_Check(vr) ? PyString_AS_STRING(vr) : "?",
-        wr && PyString_Check(wr) ? PyString_AS_STRING(wr) : "?");
+        Py_TYPE(exc)->tp_name, S_StrOr(vr, "?"), S_StrOr(wr, "?"));
     Py_XDECREF(vr);
     Py_XDECREF(wr);
-    Py_XDECREF(type);
-    Py_XDECREF(value);
-    Py_XDECREF(tb);
+    Py_DECREF(exc);
     PyErr_Clear();
 }
 
@@ -2073,7 +2078,7 @@ static void s_start_dispatch_task(void)
     /* The module, not its dictionary: a loaded session brings its own, and
      * the one this task reads would be emptied when let go
      */
-    PyDict_SetItemString(globals, "__builtins__", PyImport_AddModule("__builtin__"));
+    PyDict_SetItemString(globals, "__builtins__", PyImport_AddModule("builtins"));
     PyObject *ret = PyRun_String(src, Py_file_input, globals, globals);
     if(!ret) {
         PyErr_Print();
@@ -2102,6 +2107,10 @@ void S_UpdateErrorWindow(void)
     assert(!ST_OFF_SCRIPT());
     S_Error_Update(&s_err_ctx);
 }
+
+/* The interpreter's counters, which its public headers don't name */
+PyAPI_FUNC(void) _PyObject_MemStats(Py_ssize_t *arena_bytes, Py_ssize_t *arena_blocks,
+                                    Py_ssize_t *raw_bytes, Py_ssize_t *raw_blocks);
 
 static void s_on_update(void *user, void *event)
 {
@@ -2275,14 +2284,11 @@ static PyObject *PyPf_load_scene(PyObject *self, PyObject *args, PyObject *kwarg
         pf_snprintf(errbuff, sizeof(errbuff), "Unable to load scene from the sepcified file%s",
             PyErr_Occurred() ? ": " : ".");
         if(PyErr_Occurred()) {
-            PyObject *type, *value, *traceback;
-            PyErr_Fetch(&type, &value, &traceback);
-            PyObject *str = PyObject_Repr(value);
-            pf_strlcat(errbuff, PyString_AS_STRING(str), sizeof(errbuff));
+            PyObject *exc = PyErr_GetRaisedException();
+            PyObject *str = PyObject_Repr(exc);
+            pf_strlcat(errbuff, S_StrOr(str, "?"), sizeof(errbuff));
             Py_XDECREF(str);
-            Py_XDECREF(type);
-            Py_XDECREF(value);
-            Py_XDECREF(traceback);
+            Py_DECREF(exc);
         }
         PyErr_SetString(PyExc_RuntimeError, errbuff);
         goto fail_load;
@@ -2975,10 +2981,10 @@ static PyObject *PyPf_show_placement_grid(PyObject *self, PyObject *args)
 
 static bool parse_tileset_entry(PyObject *entry, struct road_tileset *ts, int mask)
 {
-    if(PyString_Check(entry)) {
-        if(PyString_Size(entry) >= MAX_DECAL_PATH_LEN)
+    if(S_IsStr(entry)) {
+        if(strlen(PyUnicode_AsUTF8(entry)) >= MAX_DECAL_PATH_LEN)
             return false;
-        pf_strlcpy(ts->paths[mask][0], PyString_AS_STRING(entry), MAX_DECAL_PATH_LEN);
+        pf_strlcpy(ts->paths[mask][0], PyUnicode_AsUTF8(entry), MAX_DECAL_PATH_LEN);
         ts->nvariants[mask] = 1;
         return true;
     }
@@ -2991,9 +2997,9 @@ static bool parse_tileset_entry(PyObject *entry, struct road_tileset *ts, int ma
 
     for(int i = 0; i < n; i++) {
         PyObject *path = PySequence_GetItem(entry, i);
-        bool ok = path && PyString_Check(path) && PyString_Size(path) < MAX_DECAL_PATH_LEN;
+        bool ok = path && S_IsStr(path) && strlen(PyUnicode_AsUTF8(path)) < MAX_DECAL_PATH_LEN;
         if(ok) {
-            pf_strlcpy(ts->paths[mask][i], PyString_AS_STRING(path), MAX_DECAL_PATH_LEN);
+            pf_strlcpy(ts->paths[mask][i], PyUnicode_AsUTF8(path), MAX_DECAL_PATH_LEN);
         }
         Py_XDECREF(path);
         if(!ok)
@@ -3070,7 +3076,7 @@ static PyObject *PyPf_get_road_tileset(PyObject *self, PyObject *args)
     for(int m = 0; ret && m <= ROAD_LINK_ALL; m++) {
         PyObject *variants = PyList_New(ts->nvariants[m]);
         for(int v = 0; variants && v < ts->nvariants[m]; v++) {
-            PyObject *path = PyString_FromString(ts->paths[m][v]);
+            PyObject *path = PyUnicode_FromString(ts->paths[m][v]);
             if(!path) {
                 Py_CLEAR(variants);
                 break;
@@ -3220,7 +3226,7 @@ static PyObject *PyPf_get_ticks(PyObject *self)
             "the game clock moves only between ticks, so wait for it with a sleep or an event");
         return NULL;
     }
-    return PyInt_FromLong(now);
+    return PyLong_FromLong(now);
 }
 
 static PyObject *PyPf_ticks_delta(PyObject *self, PyObject *args)
@@ -3233,7 +3239,7 @@ static PyObject *PyPf_ticks_delta(PyObject *self, PyObject *args)
     }
 
     uint32_t a32 = a, b32 = b;
-    return PyInt_FromLong((uint32_t)(b - a));
+    return PyLong_FromLong((uint32_t)(b - a));
 }
 
 static PyObject *PyPf_flush_tasks(PyObject *self)
@@ -3629,7 +3635,7 @@ static PyObject *PyPf_get_native_resolution(PyObject *self)
 static PyObject *PyPf_get_basedir(PyObject *self)
 {
     extern const char *g_basepath;
-    return Py_BuildValue("s", g_basepath);
+    return PyUnicode_DecodeFSDefault(g_basepath);
 }
 
 static PyObject *PyPf_get_render_info(PyObject *self)
@@ -3720,12 +3726,18 @@ static PyObject *PyPf_get_file_size(PyObject *self, PyObject *args)
     PyObject *file;
 
     if(!PyArg_ParseTuple(args, "O", &file)
-    || !PyFile_Check(file)) {
+    || !S_File_Check(file)) {
         PyErr_SetString(PyExc_TypeError, "Argument must a file object.");
         return NULL;
     }
 
-    SDL_RWops *rw = SDL_RWFromFP(((PyFileObject*)file)->f_fp, false);
+    FILE *fp = S_File_FP(file);
+    if(!fp) {
+        PyErr_SetString(PyExc_ValueError, "I/O operation on closed file");
+        return NULL;
+    }
+
+    SDL_RWops *rw = SDL_RWFromFP(fp, false);
     PyObject *ret = PyLong_FromLongLong(SDL_RWsize(rw));
     SDL_FreeRW(rw);
 
@@ -3761,12 +3773,12 @@ static PyObject *PyPf_get_key_name(PyObject *self, PyObject *args)
         return NULL;
     }
     const char *ret = SDL_GetKeyName(keysym);
-    return PyString_FromString(ret);
+    return PyUnicode_FromString(ret);
 }
 
 static PyObject *PyPf_get_active_font(PyObject *self)
 {
-    return PyString_FromString(UI_GetActiveFont());
+    return PyUnicode_FromString(UI_GetActiveFont());
 }
 
 static PyObject *PyPf_set_active_font(PyObject *self, PyObject *args)
@@ -3958,7 +3970,7 @@ static PyObject *PyPf_not_idle(PyObject *self, PyObject *args)
 
     PyObject *item;
     while((item = PyIter_Next(iter))) {
-        long uid = PyInt_AsLong(item);
+        long uid = S_AsLong(item);
         if(uid == -1 && PyErr_Occurred()) {
             Py_DECREF(item);
             break;
@@ -4115,7 +4127,7 @@ static PyObject *PyPf_get_resource_list(PyObject *self)
         return NULL;
 
     for(int i = 0; i < nres; i++) {
-        PyObject *str = PyString_FromString(names[i]);
+        PyObject *str = PyUnicode_FromString(names[i]);
         if(!str) {
             Py_DECREF(ret);
             return NULL;
@@ -4141,7 +4153,7 @@ static PyObject *PyPf_get_resource_stored(PyObject *self, PyObject *args)
 
     int stored = (faction < 0) ? G_StorageSite_GetPlayerStored(name)
                                : G_StorageSite_GetFactionStored(faction, name);
-    return PyInt_FromLong(stored);
+    return PyLong_FromLong(stored);
 }
 
 static PyObject *PyPf_get_resource_capacity(PyObject *self, PyObject *args)
@@ -4154,7 +4166,7 @@ static PyObject *PyPf_get_resource_capacity(PyObject *self, PyObject *args)
     }
 
     int cap = G_StorageSite_GetPlayerCapacity(name);
-    return PyInt_FromLong(cap);
+    return PyLong_FromLong(cap);
 }
 
 static PyObject *PyPf_get_resource_produced(PyObject *self, PyObject *args)
@@ -4164,7 +4176,7 @@ static PyObject *PyPf_get_resource_produced(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: resource name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_GetPlayerProduced(name));
+    return PyLong_FromLong(G_StorageSite_GetPlayerProduced(name));
 }
 
 static PyObject *PyPf_get_resource_consumed(PyObject *self, PyObject *args)
@@ -4174,7 +4186,7 @@ static PyObject *PyPf_get_resource_consumed(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: resource name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_GetPlayerConsumed(name));
+    return PyLong_FromLong(G_StorageSite_GetPlayerConsumed(name));
 }
 
 static PyObject *PyPf_set_resource_icon(PyObject *self, PyObject *args)
@@ -4199,7 +4211,7 @@ static PyObject *PyPf_get_resource_icon(PyObject *self, PyObject *args)
     const char *path = G_Resource_GetIcon(name);
     if(!path)
         Py_RETURN_NONE;
-    return PyString_FromString(path);
+    return PyUnicode_FromString(path);
 }
 
 static PyObject *PyPf_get_render_settings(PyObject *self)
@@ -4294,7 +4306,7 @@ static PyObject *PyPf_get_factions_list(PyObject *self)
             goto fail_dict;
         PyList_SetItem(ret, num_set++, fac_dict); /* ret now owns fac_dict */
 
-        PyObject *name = PyString_FromString(names[i]);
+        PyObject *name = PyUnicode_FromString(names[i]);
         if(!name)
             goto fail_dict;
         PyDict_SetItemString(fac_dict, "name", name);
@@ -4309,7 +4321,7 @@ static PyObject *PyPf_get_factions_list(PyObject *self)
         PyObject *control = controllable[i] ? Py_True : Py_False;
         PyDict_SetItemString(fac_dict, "controllable", control);
 
-        PyObject *id = PyInt_FromLong(i);
+        PyObject *id = PyLong_FromLong(i);
         if(!id)
             goto fail_dict;
         PyDict_SetItemString(fac_dict, "id", id);
@@ -4433,12 +4445,12 @@ static PyObject *PyPf_get_diplomacy_state(PyObject *self, PyObject *args)
     }
 
     if(faca == facb) {
-        return PyInt_FromLong(DIPLOMACY_STATE_PEACE);
+        return PyLong_FromLong(DIPLOMACY_STATE_PEACE);
     }
     enum diplomacy_state state;
     bool status = G_GetDiplomacyState(faca, facb, &state);
     if(status) {
-        return PyInt_FromLong(state);
+        return PyLong_FromLong(state);
     }else{
         PyErr_SetString(PyExc_TypeError, "Invalid faction ID(s).");
         return NULL;
@@ -4453,7 +4465,7 @@ static PyObject *PyPf_get_population(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer faction ID.");
         return NULL;
     }
-    return PyInt_FromLong(G_Population_Get(faction_id));
+    return PyLong_FromLong(G_Population_Get(faction_id));
 }
 
 static PyObject *PyPf_get_population_limit(PyObject *self, PyObject *args)
@@ -4464,7 +4476,7 @@ static PyObject *PyPf_get_population_limit(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer faction ID.");
         return NULL;
     }
-    return PyInt_FromLong(G_Population_GetLimit(faction_id));
+    return PyLong_FromLong(G_Population_GetLimit(faction_id));
 }
 
 static PyObject *PyPf_get_allied_population(PyObject *self, PyObject *args)
@@ -4474,7 +4486,7 @@ static PyObject *PyPf_get_allied_population(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer faction ID.");
         return NULL;
     }
-    return PyInt_FromLong(G_Population_GetAllied(faction_id));
+    return PyLong_FromLong(G_Population_GetAllied(faction_id));
 }
 
 static PyObject *PyPf_get_enemy_population(PyObject *self, PyObject *args)
@@ -4484,19 +4496,19 @@ static PyObject *PyPf_get_enemy_population(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer faction ID.");
         return NULL;
     }
-    return PyInt_FromLong(G_Population_GetEnemy(faction_id));
+    return PyLong_FromLong(G_Population_GetEnemy(faction_id));
 }
 
 static PyObject *PyPf_get_player_population(PyObject *self)
 {
     S_VIEW_POLLED(PyPf_get_player_population, self, NULL);
-    return PyInt_FromLong(G_Population_GetPlayer());
+    return PyLong_FromLong(G_Population_GetPlayer());
 }
 
 static PyObject *PyPf_get_player_population_limit(PyObject *self)
 {
     S_VIEW_POLLED(PyPf_get_player_population_limit, self, NULL);
-    return PyInt_FromLong(G_Population_GetPlayerLimit());
+    return PyLong_FromLong(G_Population_GetPlayerLimit());
 }
 
 static PyObject *PyPf_get_tile(PyObject *self, PyObject *args)
@@ -4952,7 +4964,7 @@ static PyObject *PyPf_debug_desc(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_ValueError, "The first argument must be 'move', 'build', 'harvest' or 'garrison'.");
         return NULL;
     }
-    return PyString_FromString(buff);
+    return PyUnicode_FromString(buff);
 }
 
 static PyObject *PyPf_map_ground_open(PyObject *self, PyObject *args, PyObject *kwargs)
@@ -5230,21 +5242,21 @@ static PyObject *PyPf_set_garrison_ui_style(PyObject *self, PyObject *args)
 
     if(PyTuple_Check(val) 
     && PyTuple_GET_SIZE(val) == 4
-    && PyInt_Check(PyTuple_GET_ITEM(val, 0))
-    && PyInt_Check(PyTuple_GET_ITEM(val, 1))
-    && PyInt_Check(PyTuple_GET_ITEM(val, 2))
-    && PyInt_Check(PyTuple_GET_ITEM(val, 3))) {
+    && S_IsInt(PyTuple_GET_ITEM(val, 0))
+    && S_IsInt(PyTuple_GET_ITEM(val, 1))
+    && S_IsInt(PyTuple_GET_ITEM(val, 2))
+    && S_IsInt(PyTuple_GET_ITEM(val, 3))) {
 
         style.type = NK_STYLE_ITEM_COLOR;
-        style.data.color.r = PyInt_AS_LONG(PyTuple_GET_ITEM(val, 0));
-        style.data.color.g = PyInt_AS_LONG(PyTuple_GET_ITEM(val, 1));
-        style.data.color.b = PyInt_AS_LONG(PyTuple_GET_ITEM(val, 2));
-        style.data.color.a = PyInt_AS_LONG(PyTuple_GET_ITEM(val, 3));
+        style.data.color.r = PyLong_AsLong(PyTuple_GET_ITEM(val, 0));
+        style.data.color.g = PyLong_AsLong(PyTuple_GET_ITEM(val, 1));
+        style.data.color.b = PyLong_AsLong(PyTuple_GET_ITEM(val, 2));
+        style.data.color.a = PyLong_AsLong(PyTuple_GET_ITEM(val, 3));
 
-    }else if(PyString_Check(val)) {
+    }else if(S_IsStr(val)) {
 
         style.type = NK_STYLE_ITEM_TEXPATH;
-        pf_strlcpy(style.data.texpath, PyString_AS_STRING(val),
+        pf_strlcpy(style.data.texpath, PyUnicode_AsUTF8(val),
             ARR_SIZE(style.data.texpath));
 
     }else{
@@ -5297,10 +5309,10 @@ static PyObject *PyPf_settings_get(PyObject *self, PyObject *args)
 
 static bool sval_from_pyobj(PyObject *obj, struct sval *out)
 {
-    if(PyString_Check(obj)) {
+    if(S_IsStr(obj)) {
 
         out->type = ST_TYPE_STRING;
-        strncpy(out->as_string, PyString_AS_STRING(obj), sizeof(out->as_string));
+        strncpy(out->as_string, PyUnicode_AsUTF8(obj), sizeof(out->as_string));
         out->as_string[sizeof(out->as_string)-1] = '\0';
 
     }else if(PyBool_Check(obj)) {
@@ -5308,10 +5320,10 @@ static bool sval_from_pyobj(PyObject *obj, struct sval *out)
         out->type = ST_TYPE_BOOL;
         out->as_bool = PyObject_IsTrue(obj);
 
-    }else if(PyInt_Check(obj)) {
+    }else if(S_IsInt(obj)) {
     
         out->type = ST_TYPE_INT;
-        out->as_int = PyInt_AS_LONG(obj);
+        out->as_int = PyLong_AsLong(obj);
 
     }else if(PyFloat_Check(obj)) {
     
@@ -5614,7 +5626,7 @@ static PyObject *PyPf_ui_rand(PyObject *self, PyObject *args)
         return NULL;
     }
     int ret = rand_scaled(Input_UIRand(), (uint64_t)Input_UIRandMax() + 1, max);
-    return PyInt_FromLong(ret);
+    return PyLong_FromLong(ret);
 }
 
 static PyObject *PyPf_rand(PyObject *self, PyObject *args)
@@ -5630,7 +5642,7 @@ static PyObject *PyPf_rand(PyObject *self, PyObject *args)
     bool frame = S_View_Active() || Sched_InFrameWork() || E_InFrameRecords();
     int ret = frame ? rand_scaled(Input_UIRand(), (uint64_t)Input_UIRandMax() + 1, max)
                     : rand_scaled(G_SimRand(), (uint64_t)UINT32_MAX + 1, max);
-    return PyInt_FromLong(ret);
+    return PyLong_FromLong(ret);
 }
 
 static PyObject *PyPf_pickle_object(PyObject *self, PyObject *args)
@@ -5649,32 +5661,36 @@ static PyObject *PyPf_pickle_object(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    PyObject *ret = PyString_FromString("");
-    assert(ret);
-    if(_PyString_Resize(&ret, vops->size(vops)-1) < 0) {
+    /* The stream but for its last byte, the NUL */
+    Py_ssize_t size = vops->size(vops) - 1;
+    PyObject *ret = PyBytes_FromStringAndSize(NULL, size);
+    if(!ret) {
         vops->close(vops);
         return NULL;
     }
 
     vops->seek(vops, 0, RW_SEEK_SET);
-    vops->read(vops, PyString_AS_STRING(ret), 1, vops->size(vops));
+    vops->read(vops, PyBytes_AS_STRING(ret), 1, size);
     vops->close(vops);
     return ret;
 }
 
 static PyObject *PyPf_unpickle_object(PyObject *self, PyObject *args)
 {
-    PyObject *obj_str = PyTuple_GET_ITEM(args, 0);
-
     const char *str;
     Py_ssize_t len;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a string.");
         return NULL;
     }
 
+    /* Fails for no bytes at all */
     SDL_RWops *cmops = SDL_RWFromConstMem(str, len);
+    if(!cmops) {
+        PyErr_SetString(PyExc_ValueError, "Nothing to unpickle.");
+        return NULL;
+    }
     PyObject *ret = S_UnpickleObjgraph(cmops);
     if(!ret) {
         assert(PyErr_Occurred());
@@ -5730,7 +5746,7 @@ static PyObject *PyPf_get_files_in_dir(PyObject *self, PyObject *args)
         struct file *curr = &files[i];
         if(curr->is_dir)
             continue;
-        PyObject *str = PyString_FromString(curr->name);
+        PyObject *str = PyUnicode_FromString(curr->name);
         if(!str) {
             Py_CLEAR(ret);
             break;
@@ -5769,7 +5785,7 @@ static PyObject *dir_list_journalled(struct file *files, size_t nfiles)
     while(ret && listing && *listing) {
         const char *nl = strchr(listing, '\n');
         size_t namelen = nl ? (size_t)(nl - listing) : strlen(listing);
-        PyObject *str = PyString_FromStringAndSize(listing, namelen);
+        PyObject *str = PyUnicode_DecodeFSDefaultAndSize(listing, namelen);
         if(!str || PyList_Append(ret, str) < 0) {
             Py_XDECREF(str);
             Py_CLEAR(ret);
@@ -5802,7 +5818,7 @@ static PyObject *PyPf_get_time_str(PyObject *self)
     }
 
     const char *str = Input_External(INPUT_EXT_TIME_STR, buff);
-    return PyString_FromString(str ? str : buff);
+    return PyUnicode_FromString(str ? str : buff);
 }
 
 static PyObject *PyPf_ensure_directory(PyObject *self, PyObject *args)
@@ -5886,6 +5902,14 @@ static PyObject *PyPf_delete_user_file(PyObject *self, PyObject *args)
     return NULL;
 }
 
+static bool s_list_append_path(PyObject *list, const char *path)
+{
+    PyObject *str = PyUnicode_DecodeFSDefault(path);
+    bool ret = str && (0 == PyList_Append(list, str));
+    Py_XDECREF(str);
+    return ret;
+}
+
 static bool s_sys_path_add_dir(const char *filename)
 {
     if(strlen(filename) >= 512)
@@ -5905,19 +5929,21 @@ static bool s_sys_path_add_dir(const char *filename)
     PyObject *sys_path = PySys_GetObject("path");
     assert(sys_path);
 
-    if(0 != PyList_Append(sys_path, Py_BuildValue("s", copy)) )
+    if(!s_list_append_path(sys_path, copy))
         return false;
 
     return true;
 }
 
-static int s_tracefunc(PyObject *obj, struct _frame *frame, int what, PyObject *arg)
+static int s_tracefunc(PyObject *obj, PyFrameObject *frame, int what, PyObject *arg)
 {
     char name[128];
 
     switch(what) {
     case PyTrace_CALL: {
-        pf_snprintf(name, sizeof(name), "[Py] %s", PyString_AS_STRING(frame->f_code->co_name));
+        PyCodeObject *code = PyFrame_GetCode(frame);
+        pf_snprintf(name, sizeof(name), "[Py] %s", S_StrOr(code->co_name, "?"));
+        Py_DECREF(code);
         Perf_Push(name);
         break;
     }
@@ -6059,7 +6085,7 @@ static PyObject *s_wrap_argv(struct arg_desc *args)
         goto fail;
 
     for(int i = 0; i < args->argc; i++) {
-        PyObject *str = PyString_FromString(args->argv[i]);
+        PyObject *str = PyUnicode_FromString(args->argv[i]);
         if(!str)
             goto fail;
         PyTuple_SET_ITEM(ret, i, str);
@@ -6095,11 +6121,11 @@ static PyObject *PyPf_exec(PyObject *self, PyObject *args, PyObject *kwargs)
 
     for(int i = 0; i < argc; i++) {
         PyObject *arg = PyTuple_GET_ITEM(sargs, i);
-        if(!PyString_Check(arg)) {
+        if(!S_IsStr(arg)) {
             PyErr_SetString(PyExc_TypeError, "Script arguments must be strings");
             return NULL;
         }
-        argv[i] = PyString_AS_STRING(arg);
+        argv[i] = (char*)PyUnicode_AsUTF8(arg);
     }
 
     Session_RequestExec(scriptname, argc, argv, new_game);
@@ -6130,11 +6156,11 @@ static PyObject *PyPf_exec_push(PyObject *self, PyObject *args, PyObject *kwargs
 
     for(int i = 0; i < argc; i++) {
         PyObject *arg = PyTuple_GET_ITEM(sargs, i);
-        if(!PyString_Check(arg)) {
+        if(!S_IsStr(arg)) {
             PyErr_SetString(PyExc_TypeError, "Script arguments must be strings");
             return NULL;
         }
-        argv[i] = PyString_AS_STRING(arg);
+        argv[i] = (char*)PyUnicode_AsUTF8(arg);
     }
 
     Session_RequestPush(scriptname, argc, argv, new_game);
@@ -6161,11 +6187,11 @@ static PyObject *PyPf_exec_pop(PyObject *self, PyObject *args)
 
     for(int i = 0; i < argc; i++) {
         PyObject *arg = PyTuple_GET_ITEM(sargs, i);
-        if(!PyString_Check(arg)) {
+        if(!S_IsStr(arg)) {
             PyErr_SetString(PyExc_TypeError, "Script arguments must be strings");
             return NULL;
         }
-        argv[i] = PyString_AS_STRING(arg);
+        argv[i] = (char*)PyUnicode_AsUTF8(arg);
     }
 
     Session_RequestPop(argc, argv);
@@ -6192,11 +6218,11 @@ static PyObject *PyPf_exec_pop_to_root(PyObject *self, PyObject *args)
 
     for(int i = 0; i < argc; i++) {
         PyObject *arg = PyTuple_GET_ITEM(sargs, i);
-        if(!PyString_Check(arg)) {
+        if(!S_IsStr(arg)) {
             PyErr_SetString(PyExc_TypeError, "Script arguments must be strings");
             return NULL;
         }
-        argv[i] = PyString_AS_STRING(arg);
+        argv[i] = (char*)PyUnicode_AsUTF8(arg);
     }
 
     Session_RequestPopToRoot(argc, argv);
@@ -6239,7 +6265,7 @@ static PyObject *PyPf_replay_check(PyObject *self, PyObject *args)
         return NULL;
     char *saveptr = NULL;
     for(char *line = pf_strtok_r(warn, "\n", &saveptr); line; line = pf_strtok_r(NULL, "\n", &saveptr)) {
-        PyObject *str = PyString_FromString(line);
+        PyObject *str = PyUnicode_FromString(line);
         if(!str || 0 != PyList_Append(warnings, str)) {
             Py_XDECREF(str);
             Py_DECREF(warnings);
@@ -6314,7 +6340,7 @@ static PyObject *PyPf_replay_result(PyObject *self)
 static PyObject *PyPf_session_stack_depth(PyObject *self, PyObject *args)
 {
     int depth = Session_StackDepth();
-    return PyInt_FromLong(depth);
+    return PyLong_FromLong(depth);
 }
 
 static bool s_pred_callable(uint32_t ent, void *arg)
@@ -6574,7 +6600,7 @@ static PyObject *PyPf_curr_music(PyObject *self)
     if(!name) {
         Py_RETURN_NONE;
     }
-    return PyString_FromString(name);
+    return PyUnicode_FromString(name);
 }
 
 static PyObject *PyPf_get_all_music(PyObject *self)
@@ -6587,7 +6613,7 @@ static PyObject *PyPf_get_all_music(PyObject *self)
         return NULL;
 
     for(int i = 0; i < ntracks; i++) {
-        PyObject *str = PyString_FromString(tracks[i]);
+        PyObject *str = PyUnicode_FromString(tracks[i]);
         if(!str) {
             Py_DECREF(ret);
             return NULL;
@@ -6700,7 +6726,7 @@ static PyObject *PyPf_spawn_projectile(PyObject *self, PyObject *args)
 
     uint32_t ret = P_Projectile_Add(origin, velocity, ent_parent, faction_id, cookie,
         dmg_type, flags, pd);
-    return PyInt_FromLong(ret);
+    return PyLong_FromLong(ret);
 }
 
 static bool s_parse_damage_table(PyObject *obj, float out[DAMAGE_TYPE_MAX][ARMOUR_TYPE_MAX],
@@ -6981,7 +7007,7 @@ static PyObject *PyPf_formation_preferred_for_set(PyObject *self, PyObject *args
 
     enum formation_type type = Move_Formation_PreferredForSet(&ents);
     vec_entity_destroy(&ents);
-    return PyInt_FromLong(type);
+    return PyLong_FromLong(type);
 }
 
 static bool s_uids_for_ent_list(PyObject *list, uint32_t *out, size_t *out_nents)
@@ -7016,7 +7042,7 @@ static PyObject *PyPf_group_lock(PyObject *self, PyObject *args)
     if(!s_uids_for_ent_list(list, ents, &nents))
         return NULL;
 
-    return PyInt_FromLong(G_Group_Lock(ents, nents));
+    return PyLong_FromLong(G_Group_Lock(ents, nents));
 }
 
 static PyObject *PyPf_group_unlock(PyObject *self, PyObject *args)
@@ -7043,7 +7069,7 @@ static PyObject *PyPf_group_for_set(PyObject *self, PyObject *args)
     if(!s_uids_for_ent_list(list, ents, &nents))
         return NULL;
 
-    return PyInt_FromLong(G_Group_ForSet(ents, nents));
+    return PyLong_FromLong(G_Group_ForSet(ents, nents));
 }
 
 static PyObject *PyPf_set_group_ui_style(PyObject *self, PyObject *args)
@@ -7062,21 +7088,21 @@ static PyObject *PyPf_set_group_ui_style(PyObject *self, PyObject *args)
 
     }else if(PyTuple_Check(val)
     && PyTuple_GET_SIZE(val) == 4
-    && PyInt_Check(PyTuple_GET_ITEM(val, 0))
-    && PyInt_Check(PyTuple_GET_ITEM(val, 1))
-    && PyInt_Check(PyTuple_GET_ITEM(val, 2))
-    && PyInt_Check(PyTuple_GET_ITEM(val, 3))) {
+    && S_IsInt(PyTuple_GET_ITEM(val, 0))
+    && S_IsInt(PyTuple_GET_ITEM(val, 1))
+    && S_IsInt(PyTuple_GET_ITEM(val, 2))
+    && S_IsInt(PyTuple_GET_ITEM(val, 3))) {
 
         style.type = NK_STYLE_ITEM_COLOR;
-        style.data.color.r = PyInt_AS_LONG(PyTuple_GET_ITEM(val, 0));
-        style.data.color.g = PyInt_AS_LONG(PyTuple_GET_ITEM(val, 1));
-        style.data.color.b = PyInt_AS_LONG(PyTuple_GET_ITEM(val, 2));
-        style.data.color.a = PyInt_AS_LONG(PyTuple_GET_ITEM(val, 3));
+        style.data.color.r = PyLong_AsLong(PyTuple_GET_ITEM(val, 0));
+        style.data.color.g = PyLong_AsLong(PyTuple_GET_ITEM(val, 1));
+        style.data.color.b = PyLong_AsLong(PyTuple_GET_ITEM(val, 2));
+        style.data.color.a = PyLong_AsLong(PyTuple_GET_ITEM(val, 3));
 
-    }else if(PyString_Check(val)) {
+    }else if(S_IsStr(val)) {
 
         style.type = NK_STYLE_ITEM_TEXPATH;
-        pf_strlcpy(style.data.texpath, PyString_AS_STRING(val),
+        pf_strlcpy(style.data.texpath, PyUnicode_AsUTF8(val),
             ARR_SIZE(style.data.texpath));
 
     }else{
@@ -7148,7 +7174,7 @@ static PyObject *PyPf_group_for_ent(PyObject *self, PyObject *args)
 
     uint32_t uid = 0;
     S_Entity_UIDForObj(obj, &uid);
-    return PyInt_FromLong(G_Group_ForEnt(uid));
+    return PyLong_FromLong(G_Group_ForEnt(uid));
 }
 
 static PyObject *PyPf_group_bonuses(PyObject *self, PyObject *args)
@@ -7397,7 +7423,7 @@ static PyObject *PyPf_clusters(PyObject *self, PyObject *args, PyObject *kwargs)
             continue;
         if(faction >= 0 && cfaction != faction)
             continue;
-        PyObject *id = PyInt_FromLong(ids[i]);
+        PyObject *id = PyLong_FromLong(ids[i]);
         if(!id || 0 != PyList_Append(ret, id)) {
             Py_XDECREF(id);
             Py_DECREF(ret);
@@ -7447,7 +7473,7 @@ static PyObject *PyPf_stock_target(PyObject *self, PyObject *args)
     int faction;
     if(!parse_good_faction(args, &name, &faction))
         return NULL;
-    return PyInt_FromLong(G_Automation_GetStockTarget(faction, name));
+    return PyLong_FromLong(G_Automation_GetStockTarget(faction, name));
 }
 
 static PyObject *PyPf_set_stock_target(PyObject *self, PyObject *args)
@@ -7599,7 +7625,7 @@ static PyObject *PyPf_carry_out_mode(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be a district ID.");
         return NULL;
     }
-    return PyInt_FromLong(G_Automation_GetCarryOutMode(district));
+    return PyLong_FromLong(G_Automation_GetCarryOutMode(district));
 }
 
 static PyObject *PyPf_set_carry_out_mode(PyObject *self, PyObject *args)
@@ -7621,7 +7647,7 @@ static PyObject *PyPf_crew_size(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be a faction ID.");
         return NULL;
     }
-    return PyInt_FromLong(G_Automation_GetCrewSize(faction));
+    return PyLong_FromLong(G_Automation_GetCrewSize(faction));
 }
 
 static PyObject *PyPf_set_crew_size(PyObject *self, PyObject *args)
@@ -7656,9 +7682,9 @@ static bool chain_parts(PyObject *dict, struct chain_amount out[CHAIN_MAX_PARTS]
     if(!PyDict_Check(dict) || PyDict_Size(dict) > CHAIN_MAX_PARTS)
         return false;
     while(PyDict_Next(dict, &pos, &key, &value)) {
-        if(!PyString_Check(key) || !PyNumber_Check(value))
+        if(!S_IsStr(key) || !PyNumber_Check(value))
             return false;
-        pf_strlcpy(out[*out_n].good, PyString_AS_STRING(key), sizeof(out[*out_n].good));
+        pf_strlcpy(out[*out_n].good, PyUnicode_AsUTF8(key), sizeof(out[*out_n].good));
         out[*out_n].amount = PyFloat_AsDouble(value);
         (*out_n)++;
     }
@@ -7797,11 +7823,11 @@ static PyObject *PyPf_set_good_class(PyObject *self, PyObject *args)
     }
     for(int i = 0; i < n; i++) {
         PyObject *item = PyList_GetItem(list, i);
-        if(!PyString_Check(item)) {
+        if(!S_IsStr(item)) {
             PyErr_SetString(PyExc_TypeError, "Every member must be a resource name (string).");
             return NULL;
         }
-        members[i] = PyString_AS_STRING(item);
+        members[i] = PyUnicode_AsUTF8(item);
     }
     if(!G_Automation_SetGoodClass(name, members, n)) {
         PyErr_SetString(PyExc_RuntimeError, "Could not set the class.");
@@ -7849,7 +7875,7 @@ static PyObject *PyPf_crew_busy(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be a faction ID.");
         return NULL;
     }
-    return PyInt_FromLong(G_Automation_CrewBusy(faction));
+    return PyLong_FromLong(G_Automation_CrewBusy(faction));
 }
 
 static PyObject *PyPf_awaits_builders(PyObject *self, PyObject *args)
@@ -8043,7 +8069,7 @@ static PyObject *PyPf_workshop_eating(PyObject *self, PyObject *args)
     }
     uint32_t uid;
     S_Entity_UIDForObj(obj, &uid);
-    return PyInt_FromLong(G_Posts_Eating(uid));
+    return PyLong_FromLong(G_Posts_Eating(uid));
 }
 
 static PyObject *PyPf_end_duty(PyObject *self, PyObject *args)
@@ -8093,7 +8119,7 @@ static PyObject *PyPf_provision_demand(PyObject *self, PyObject *args)
     if(!ret)
         return NULL;
     for(int i = 0; i < n; i++) {
-        PyObject *key = PyInt_FromLong(districts[i]);
+        PyObject *key = PyLong_FromLong(districts[i]);
         PyObject *val = PyFloat_FromDouble(rates[i]);
         int status = (key && val) ? PyDict_SetItem(ret, key, val) : -1;
         Py_XDECREF(key);
@@ -8120,7 +8146,7 @@ static PyObject *PyPf_site_needs(PyObject *self, PyObject *args)
     if(!ret)
         return NULL;
     for(int i = 0; i < n; i++) {
-        PyObject *key = PyInt_FromLong(needs[i].district);
+        PyObject *key = PyLong_FromLong(needs[i].district);
         if(!key)
             goto fail;
         PyObject *goods = PyDict_GetItem(ret, key);
@@ -8134,7 +8160,7 @@ static PyObject *PyPf_site_needs(PyObject *self, PyObject *args)
             }
         }
         Py_DECREF(key);
-        PyObject *val = PyInt_FromLong(needs[i].amount);
+        PyObject *val = PyLong_FromLong(needs[i].amount);
         int status = val ? PyDict_SetItemString(goods, needs[i].rname, val) : -1;
         Py_XDECREF(val);
         if(status)
@@ -8157,7 +8183,7 @@ static PyObject *PyPf_cluster_preview_join(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Arguments must be a type string, a faction ID, an (X, Z) tuple and a radius.");
         return NULL;
     }
-    return PyInt_FromLong(G_Cluster_PreviewJoin(type, faction, pos, radius));
+    return PyLong_FromLong(G_Cluster_PreviewJoin(type, faction, pos, radius));
 }
 
 static PyObject *PyPf_set_cluster_preview(PyObject *self, PyObject *args)
@@ -8209,10 +8235,10 @@ static PyObject *PyPf_district_claim_at(PyObject *self, PyObject *args)
         return NULL;
     if(view) {
         float cost;
-        return PyInt_FromLong(G_ScriptView_DistrictAt(view, faction, false, pos, &cost));
+        return PyLong_FromLong(G_ScriptView_DistrictAt(view, faction, false, pos, &cost));
     }
     G_District_Update();
-    return PyInt_FromLong(G_District_ClaimAt(faction, pos));
+    return PyLong_FromLong(G_District_ClaimAt(faction, pos));
 }
 
 static PyObject *PyPf_district_at(PyObject *self, PyObject *args, PyObject *kwargs)
@@ -8293,7 +8319,7 @@ static PyObject *PyPf_districts_of(PyObject *self, PyObject *args, PyObject *kwa
             Py_DECREF(seq);
             return NULL;
         }
-        PyList_SET_ITEM(ret, i, PyInt_FromLong(entity_district(view, uid, homes)));
+        PyList_SET_ITEM(ret, i, PyLong_FromLong(entity_district(view, uid, homes)));
     }
     Py_DECREF(seq);
     return ret;
@@ -8433,7 +8459,7 @@ static PyObject *PyPf_show_district(PyObject *self, PyObject *args)
 
 static PyObject *PyPf_district_shown(PyObject *self)
 {
-    return PyInt_FromLong(G_District_GetFocus());
+    return PyLong_FromLong(G_District_GetFocus());
 }
 
 static PyObject *PyPf_district_trade(PyObject *self, PyObject *args)
@@ -8493,7 +8519,7 @@ static PyObject *PyPf_district_gathered(PyObject *self, PyObject *args)
     if(!ret)
         return NULL;
     for(int i = 0; i < ngoods; i++) {
-        PyObject *total = PyInt_FromLong(totals[i]);
+        PyObject *total = PyLong_FromLong(totals[i]);
         if(!total || PyDict_SetItemString(ret, names[i], total) < 0) {
             Py_XDECREF(total);
             Py_DECREF(ret);
@@ -8516,14 +8542,14 @@ static PyObject *PyPf_set_district_preview(PyObject *self, PyObject *args)
     }
     if(posobj == Py_None) {
         G_District_SetPreview(false, faction, (vec2_t){0}, 0.0f);
-        return PyInt_FromLong(0);
+        return PyLong_FromLong(0);
     }
     vec2_t pos;
     if(!PyArg_ParseTuple(posobj, "ff", &pos.x, &pos.z)) {
         PyErr_SetString(PyExc_TypeError, "The position must be an (X, Z) tuple.");
         return NULL;
     }
-    return PyInt_FromLong(G_District_SetPreview(true, faction, pos, reach));
+    return PyLong_FromLong(G_District_SetPreview(true, faction, pos, reach));
 }
 
 static PyObject *PyPf_show_console(PyObject *self)
@@ -8534,7 +8560,7 @@ static PyObject *PyPf_show_console(PyObject *self)
 
 static PyObject *PyPf_get_version_string(PyObject *self)
 {
-    return PyString_FromString(g_version);
+    return PyUnicode_FromString(g_version);
 }
 
 static PyObject *PyPf_spawn_sprite_static(PyObject *self, PyObject *args)
@@ -8622,12 +8648,20 @@ static void gc_collect_rarely(void)
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
-PyMODINIT_FUNC initpf(void)
+static struct PyModuleDef pf_module_def = {
+    PyModuleDef_HEAD_INIT, "pf", NULL, -1, NULL
+};
+
+static bool s_init_pf(void)
 {
-    PyObject *module;
-    module = Py_InitModule("pf", pf_module_methods);
+    pf_module_def.m_methods = pf_module_methods;
+    PyObject *module = PyModule_Create(&pf_module_def);
     if(!module)
-        return;
+        return false;
+    if(PyDict_SetItemString(PyImport_GetModuleDict(), "pf", module) < 0) {
+        Py_DECREF(module);
+        return false;
+    }
 
     S_Entity_PyRegister(module);
     S_UI_PyRegister(module);
@@ -8637,6 +8671,120 @@ PyMODINIT_FUNC initpf(void)
     S_Region_PyRegister(module);
     S_PerfInfo_PyRegister(module);
     S_Constants_Expose(module);
+    Py_DECREF(module);
+    return true;
+}
+
+static bool s_config_append_path(PyConfig *config, const char *path)
+{
+    wchar_t *wpath = Py_DecodeLocale(path, NULL);
+    if(!wpath)
+        return false;
+    PyStatus status = PyWideStringList_Append(&config->module_search_paths, wpath);
+    PyMem_RawFree(wpath);
+    return !PyStatus_Exception(status);
+}
+
+/* Cut off from the environment and the site packages, so that one run is like another */
+static bool s_init_interpreter(const char *progname, const char *script_dir)
+{
+    PyPreConfig preconfig;
+    PyPreConfig_InitIsolatedConfig(&preconfig);
+    preconfig.utf8_mode = 1;
+
+    PyStatus status = Py_PreInitialize(&preconfig);
+    if(PyStatus_Exception(status)) {
+        fprintf(stderr, "[python] %s\n", status.err_msg);
+        return false;
+    }
+
+    PyConfig config;
+    PyConfig_InitIsolatedConfig(&config);
+    config.site_import = 0;
+    config.use_hash_seed = 1;
+    config.hash_seed = 0;
+    config.install_signal_handlers = 0;
+    config.write_bytecode = 0;
+    config.module_search_paths_set = 1;
+
+    char stdlib_dir[512];
+    pf_snprintf(stdlib_dir, sizeof(stdlib_dir), "%s/%s", script_dir, "stdlib");
+
+    bool ret = false;
+    status = PyConfig_SetBytesString(&config, &config.program_name, progname);
+    if(PyStatus_Exception(status))
+        goto out;
+    status = PyConfig_SetBytesString(&config, &config.home, script_dir);
+    if(PyStatus_Exception(status))
+        goto out;
+    if(!s_config_append_path(&config, script_dir)
+    || !s_config_append_path(&config, stdlib_dir))
+        goto out;
+
+    status = Py_InitializeFromConfig(&config);
+    ret = !PyStatus_Exception(status);
+out:
+    if(!ret && status.err_msg)
+        fprintf(stderr, "[python] %s\n", status.err_msg);
+    PyConfig_Clear(&config);
+    return ret;
+}
+
+static bool s_snapshot_interpreter(void)
+{
+    PyObject *sys = PyImport_ImportModule("sys");
+    PyObject *builtins = PyImport_ImportModule("builtins");
+    if(sys && builtins) {
+        s_fresh_modules = PyDict_Copy(PyImport_GetModuleDict());
+        s_fresh_sys = PyDict_Copy(PyModule_GetDict(sys));
+        s_fresh_builtins = PyDict_Copy(PyModule_GetDict(builtins));
+    }
+    Py_XDECREF(sys);
+    Py_XDECREF(builtins);
+    return (s_fresh_modules && s_fresh_sys && s_fresh_builtins);
+}
+
+static void s_drop_snapshot(void)
+{
+    Py_CLEAR(s_fresh_modules);
+    Py_CLEAR(s_fresh_sys);
+    Py_CLEAR(s_fresh_builtins);
+}
+
+static bool s_name_listed(PyObject *name, const char *const *list)
+{
+    if(!PyUnicode_Check(name))
+        return false;
+    for(; *list; list++) {
+        if(0 == PyUnicode_CompareWithASCIIString(name, *list))
+            return true;
+    }
+    return false;
+}
+
+/* The entries of 'dict' that are not as they were in 'fresh', and those named in
+ * 'always', but for those named in 'never'.
+ */
+static PyObject *s_changed_entries(PyObject *dict, PyObject *fresh,
+                                   const char *const *always, const char *const *never)
+{
+    PyObject *ret = PyDict_New();
+    if(!ret)
+        return NULL;
+
+    PyObject *key, *value;
+    Py_ssize_t pos = 0;
+    while(PyDict_Next(dict, &pos, &key, &value)) {
+        if(s_name_listed(key, never))
+            continue;
+        if(PyDict_GetItem(fresh, key) == value && !s_name_listed(key, always))
+            continue;
+        if(PyDict_SetItem(ret, key, value) < 0) {
+            Py_DECREF(ret);
+            return NULL;
+        }
+    }
+    return ret;
 }
 
 struct fwd_S_Init{
@@ -8659,19 +8807,17 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
         S_Thread_Call(fwd_S_Init_thunk, &call);
         return call.ret;
     }
-    Py_NoSiteFlag = 1;
-    /* PYTHONHASHSEED and the like would make runs differ by environment */
-    Py_IgnoreEnvironmentFlag = 1;
-    Py_SetProgramName((char*)progname);
     s_progname = progname;
 
     static char script_dir[512];
     pf_snprintf(script_dir, sizeof(script_dir), "%s/%s", g_basepath, "scripts"); 
 
-    Py_SetPythonHome(script_dir); /* caches passed in pointer */
-    Py_InitializeEx(0);
+    if(!s_init_interpreter(progname, script_dir))
+        return false;
     gc_collect_rarely();
     PyGC_SetDeferred(1);
+    if(!S_File_Init())
+        return false;
 
     if(!S_UI_Init(ctx))
         return false;
@@ -8682,14 +8828,8 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
     if(!S_Region_Init())
         return false;
 
-    if(0 != PyList_Append(PySys_GetObject("path"), Py_BuildValue("s", script_dir)))
+    if(!s_init_pf())
         return false;
-
-    pf_snprintf(script_dir, sizeof(script_dir), "%s/%s", g_basepath, "scripts/stdlib");
-    if(0 != PyList_Append(PySys_GetObject("path"), Py_BuildValue("s", script_dir)))
-        return false;
-
-    initpf();
 
     if(!S_Camera_Init())
         return false;
@@ -8713,7 +8853,7 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
     s_start_dispatch_task();
     PyProf_Init(module);
 
-    return true;
+    return s_snapshot_interpreter();
 }
 
 struct fwd_S_Shutdown{
@@ -8743,6 +8883,7 @@ void S_Shutdown(void)
     S_Task_Clear();
     S_View_Shutdown();
     S_Entity_Clear();
+    s_drop_snapshot();
 
     Py_Finalize();
 
@@ -8755,6 +8896,22 @@ void S_Shutdown(void)
     S_Task_Shutdown();
     S_Entity_Shutdown();
     S_UI_Shutdown();
+}
+
+static bool s_set_argv(int argc, char **argv)
+{
+    PyObject *list = PyList_New(0);
+    if(!list)
+        return false;
+    for(int i = 0; i < argc; i++) {
+        if(!s_list_append_path(list, argv[i])) {
+            Py_DECREF(list);
+            return false;
+        }
+    }
+    bool ret = (0 == PySys_SetObject("argv", list));
+    Py_DECREF(list);
+    return ret;
 }
 
 struct fwd_S_RunFile{
@@ -8800,7 +8957,7 @@ bool S_RunFile(const char *path, int argc, char **argv)
     PyObject *global_dict = PyModule_GetDict(main_module); /* borrowed */
 
     if(PyDict_GetItemString(global_dict, "__file__") == NULL) {
-        PyObject *f = PyString_FromString(path);
+        PyObject *f = PyUnicode_FromString(path);
         if(f == NULL)
             goto done;
         if(PyDict_SetItemString(global_dict, "__file__", f) < 0) {
@@ -8812,7 +8969,8 @@ bool S_RunFile(const char *path, int argc, char **argv)
 
     Sched_TryYield();
 
-    PySys_SetArgvEx(argc + 1, cargv, 0);
+    if(!s_set_argv(argc + 1, cargv))
+        goto done;
     PyObject *result = PyRun_File(script, path, Py_file_input, global_dict, global_dict);
     ret = (result != NULL);
     Py_XDECREF(result);
@@ -8886,10 +9044,10 @@ bool S_GetFilePath(char *out, size_t maxout)
         return false;
 
     PyObject *file = PyDict_GetItemString(global_dict, "__file__"); /* borrowed */
-    if(!PyString_Check(file))
+    if(!S_IsStr(file))
         return false;
 
-    pf_strlcpy(out, PyString_AS_STRING(file), maxout);
+    pf_strlcpy(out, PyUnicode_AsUTF8(file), maxout);
     return true;
 }
 
@@ -8905,17 +9063,15 @@ static void log_slow_handler(PyObject *callable, uint64_t ticks)
     struct sval setting;
     if(Settings_Get("pf.debug.log_perf_csv", &setting) != SS_OKAY || !setting.as_bool)
         return;
-    PyObject *err_type, *err_val, *err_tb;
-    PyErr_Fetch(&err_type, &err_val, &err_tb);
+    PyObject *exc = PyErr_GetRaisedException();
     PyObject *module = PyObject_GetAttrString(callable, "__module__");
     PyObject *name = PyObject_GetAttrString(callable, "__name__");
     PyErr_Clear();
     fprintf(stdout, "[slow-handler] %lu,%.0f,%s.%s\n", g_frame_idx, us,
-        (module && PyString_Check(module)) ? PyString_AS_STRING(module) : "?",
-        (name && PyString_Check(name)) ? PyString_AS_STRING(name) : "?");
+        S_StrOr(module, "?"), S_StrOr(name, "?"));
     Py_XDECREF(module);
     Py_XDECREF(name);
-    PyErr_Restore(err_type, err_val, err_tb);
+    PyErr_SetRaisedException(exc);
 }
 
 struct fwd_S_RunEventHandler{
@@ -9207,7 +9363,7 @@ script_opaque_t S_WrapEngineEventArg(int eventnum, const struct script_event_arg
     case EVENT_SESSION_FAIL_LOAD:
     case EVENT_ENTERED_REGION:
     case EVENT_EXITED_REGION:
-        return PyString_FromString(arg->str ? arg->str : "");
+        return S_FromCStr(arg->str ? arg->str : "");
 
     case EVENT_BUILD_TARGET_ACQUIRED: 
     case EVENT_HARVEST_TARGET_ACQUIRED:
@@ -9239,14 +9395,14 @@ script_opaque_t S_WrapEngineEventArg(int eventnum, const struct script_event_arg
         return s_wrap_argv(&desc);
     }
     case EVENT_STORAGE_SITE_AMOUNT_CHANGED:
-        return Py_BuildValue("si", arg->str, (int)arg->i[0]);
+        return Py_BuildValue("Ni", S_FromCStr(arg->str), (int)arg->i[0]);
 
     case EVENT_RESOURCES_SPILLED:
-        return Py_BuildValue("(ff)isi", arg->f[0], arg->f[1], (int)arg->i[0], 
-            arg->str, (int)arg->i[1]);
+        return Py_BuildValue("(ff)iNi", arg->f[0], arg->f[1], (int)arg->i[0], 
+            S_FromCStr(arg->str), (int)arg->i[1]);
 
     case EVENT_CLUSTER_CHANGED:
-        return PyInt_FromLong((long)arg->i[0]);
+        return PyLong_FromLong((long)arg->i[0]);
 
     case EVENT_CAMERA_PAN_FINISHED:
         return Py_BuildValue("(lN)", (long)arg->i[0], PyBool_FromLong((long)arg->i[1]));
@@ -9288,8 +9444,9 @@ script_opaque_t S_UnwrapIfWeakref(script_opaque_t arg)
     }
     assert(arg);
     if(PyWeakref_Check(arg)) {
-        PyObject *ret = PyWeakref_GetObject(arg);
-        Py_INCREF(ret);
+        PyObject *ret;
+        if(PyWeakref_GetRef(arg, &ret) <= 0)
+            Py_RETURN_NONE;
         return ret;
     }
     Py_INCREF(arg);
@@ -9314,7 +9471,7 @@ bool S_WeakrefDied(script_opaque_t arg)
         S_Thread_Query(fwd_S_WeakrefDied_thunk, &call);
         return call.ret;
     }
-    return (PyWeakref_Check(arg) && (PyWeakref_GetObject(arg) == Py_None));
+    return (PyWeakref_Check(arg) && PyWeakref_IsDead(arg));
 }
 
 struct fwd_S_ObjectsEqual{
@@ -9373,7 +9530,7 @@ uint64_t S_DetHash(const char *dump)
             h = h64_mix(h64_mix(H64_SEED, (uint32_t)sh->event), sh->id);
         }
         PyObject *fn = (PyObject*)sh->handler;
-        const char *name = PyFunction_Check(fn) ? PyString_AS_STRING(((PyFunctionObject*)fn)->func_name)
+        const char *name = PyFunction_Check(fn) ? S_StrOr(((PyFunctionObject*)fn)->func_name, "?")
                                                 : Py_TYPE(fn)->tp_name;
         h = h64_mix_str(h64_mix(h, (uint32_t)sh->simmask), name);
         h = h64_mix_str(h, Py_TYPE((PyObject*)sh->arg)->tp_name);
@@ -9432,6 +9589,43 @@ void S_ClearState(void)
     PyGC_ResetSchedule();
 }
 
+/* Always saved: what a script changes in place */
+static const char *const s_saved_modules[] = {"pf", "__main__", NULL};
+static const char *const s_saved_sys[] = {"path", "argv", NULL};
+/* Never saved: the fresh interpreter's importer and the errors printed last */
+static const char *const s_unsaved_sys[] = {
+    "meta_path", "path_hooks", "path_importer_cache",
+    "last_exc", "last_type", "last_value", "last_traceback", NULL
+};
+static const char *const s_none[] = {NULL};
+
+/* Ahead of the objects, whose code only the version that made it can run */
+static void format_header(char *out, size_t maxout)
+{
+    pf_snprintf(out, maxout, "python %08lx\n", PyImport_GetMagicNumber());
+}
+
+static bool read_header(SDL_RWops *stream)
+{
+    char expected[32], found[32];
+    format_header(expected, sizeof(expected));
+
+    size_t len = 0;
+    while(len < sizeof(found) - 1) {
+        if(!SDL_RWread(stream, found + len, 1, 1))
+            break;
+        if(found[len++] == '\n')
+            break;
+    }
+    /* A carriage return may stand before the newline */
+    if(len >= 2 && found[len - 2] == '\r') {
+        found[len - 2] = '\n';
+        len--;
+    }
+    found[len] = '\0';
+    return (0 == strcmp(found, expected));
+}
+
 struct fwd_S_SaveState{
     SDL_RWops * stream;
     bool ret;
@@ -9451,8 +9645,6 @@ bool S_SaveState(SDL_RWops *stream)
         return call.ret;
     }
 
-    PyObject *modules_dict = PySys_GetObject("modules"); /* borrowed */
-    assert(modules_dict);
     bool ret = false;
 
     const size_t max_handlers = E_NumScriptHandlers();
@@ -9476,8 +9668,21 @@ bool S_SaveState(SDL_RWops *stream)
         PyTuple_SET_ITEM(saved_handlers, i, val);
     }
 
-    PyInterpreterState *interp = PyThreadState_Get()->interp;
-    assert(interp);
+    PyObject *modules = NULL, *sys_entries = NULL, *builtin_entries = NULL;
+    PyObject *sys = PyImport_ImportModule("sys");
+    PyObject *builtins = PyImport_ImportModule("builtins");
+    if(sys && builtins) {
+        modules = s_changed_entries(PyImport_GetModuleDict(), s_fresh_modules,
+            s_saved_modules, s_none);
+        sys_entries = s_changed_entries(PyModule_GetDict(sys), s_fresh_sys,
+            s_saved_sys, s_unsaved_sys);
+        builtin_entries = s_changed_entries(PyModule_GetDict(builtins), s_fresh_builtins,
+            s_none, s_none);
+    }
+    Py_XDECREF(sys);
+    Py_XDECREF(builtins);
+    if(!modules || !sys_entries || !builtin_entries)
+        goto fail_entries;
 
     PyObject *tasks = S_Task_GetAll();
     if(!tasks)
@@ -9486,14 +9691,10 @@ bool S_SaveState(SDL_RWops *stream)
     uint64_t block_seq, create_seq;
     S_Task_GetSeqs(&block_seq, &create_seq);
     struct sched_window_state window = Sched_GetWindowState();
-    PyObject *state = Py_BuildValue("OOOOOOOOO(KKKIK)", 
-        interp->modules, 
-        interp->sysdict, 
-        interp->builtins,
-        interp->modules_reloading,
-        interp->codec_search_path,
-        interp->codec_search_cache,
-        interp->codec_error_registry,
+    PyObject *state = Py_BuildValue("OOOOO(KKKIK)", 
+        modules, 
+        sys_entries, 
+        builtin_entries,
         saved_handlers,
         tasks,
         (unsigned long long)block_seq,
@@ -9505,13 +9706,23 @@ bool S_SaveState(SDL_RWops *stream)
     if(!state)
         goto fail_state;
 
+    char header[32];
+    format_header(header, sizeof(header));
+    if(!SDL_RWwrite(stream, header, strlen(header), 1))
+        goto fail_write;
+
     ret = S_PickleObjgraph(state, stream);
-    Py_DECREF(state);
     SDL_RWwrite(stream, "\n", 1, 1);
 
+fail_write:
+    Py_DECREF(state);
 fail_state:
     Py_DECREF(tasks);
 fail_tasks:
+fail_entries:
+    Py_XDECREF(modules);
+    Py_XDECREF(sys_entries);
+    Py_XDECREF(builtin_entries);
 fail_handlers:
     Py_DECREF(saved_handlers);
 fail_tuple:
@@ -9541,9 +9752,15 @@ bool S_LoadState(SDL_RWops *stream)
         S_Thread_Call(fwd_S_LoadState_thunk, &call);
         return call.ret;
     }
-    PyInterpreterState *interp = PyThreadState_Get()->interp;
-    assert(interp);
     bool ret = false;
+
+    if(!read_header(stream)) {
+        S_Task_DropLoaded();
+        PyErr_SetString(PyExc_RuntimeError, 
+            "The session was saved with another version of Python and can't be loaded.");
+        S_ShowLastError();
+        return false;
+    }
 
     PyObject *state = S_UnpickleObjgraph(stream);
     if(!state) {
@@ -9552,66 +9769,55 @@ bool S_LoadState(SDL_RWops *stream)
         return false;
     }
 
-    if(!PyTuple_Check(state) || (PyTuple_GET_SIZE(state) != 9 && PyTuple_GET_SIZE(state) != 10))
+    if(!PyTuple_Check(state) || PyTuple_GET_SIZE(state) != 6
+    || !PyDict_Check(PyTuple_GET_ITEM(state, 0))
+    || !PyDict_Check(PyTuple_GET_ITEM(state, 1))
+    || !PyDict_Check(PyTuple_GET_ITEM(state, 2)))
         goto fail;
-    /* Saves made before the tasks' sequences were kept go on from the highest a task holds */
-    if(PyTuple_GET_SIZE(state) == 10) {
-        unsigned long long block_seq, create_seq, backlog = 0, chain = 0;
-        unsigned births = 0;
-        PyObject *seqs = PyTuple_GET_ITEM(state, 9);
-        if(!PyArg_ParseTuple(seqs, "KK|KIK", &block_seq, &create_seq, &backlog, &births, &chain))
-            goto fail;
-        S_Task_SetSeqs(block_seq, create_seq);
-        if(PyTuple_GET_SIZE(seqs) == 5)
-            Sched_SetWindowState((struct sched_window_state){backlog, births, chain});
-    }
+
+    unsigned long long block_seq, create_seq, backlog = 0, chain = 0;
+    unsigned births = 0;
+    PyObject *seqs = PyTuple_GET_ITEM(state, 5);
+    if(!PyTuple_Check(seqs) || !PyArg_ParseTuple(seqs, "KK|KIK", 
+        &block_seq, &create_seq, &backlog, &births, &chain))
+        goto fail;
+    S_Task_SetSeqs(block_seq, create_seq);
+    if(PyTuple_GET_SIZE(seqs) == 5)
+        Sched_SetWindowState((struct sched_window_state){backlog, births, chain});
 
     /* The fresh module's bindings are the ones indexed for pickling */
-    PyObject *fresh_pf = PyDict_GetItemString(interp->modules, "pf");
+    PyObject *modules = PyImport_GetModuleDict();
+    PyObject *fresh_pf = PyDict_GetItemString(modules, "pf");
     Py_XINCREF(fresh_pf);
 
-    /* The importer types are not ones that pickling knows: they come back as
-     * empty classes of the same name, on which the first import from a folder
-     * not seen before the save would fail
-     */
-    PyObject *path_hooks = PySys_GetObject("path_hooks");
-    Py_XINCREF(path_hooks);
-
-    PyInterpreterState_Clear(interp);
-
-    interp->modules = PyTuple_GET_ITEM(state, 0);
-    interp->sysdict = PyTuple_GET_ITEM(state, 1);
-    interp->builtins = PyTuple_GET_ITEM(state, 2);
-    interp->modules_reloading = PyTuple_GET_ITEM(state, 3);
-    interp->codec_search_path = PyTuple_GET_ITEM(state, 4);
-    interp->codec_search_cache = PyTuple_GET_ITEM(state, 5);
-    interp->codec_error_registry = PyTuple_GET_ITEM(state, 6);
-
-    Py_INCREF(interp->modules);
-    Py_INCREF(interp->sysdict);
-    Py_INCREF(interp->builtins);
-    Py_INCREF(interp->modules_reloading);
-    Py_INCREF(interp->codec_search_path);
-    Py_INCREF(interp->codec_search_cache);
-    Py_INCREF(interp->codec_error_registry);
-
-    if(path_hooks)
-        PyDict_SetItemString(interp->sysdict, "path_hooks", path_hooks);
-    Py_XDECREF(path_hooks);
+    /* The interpreter's own dictionaries are filled in place */
+    PyObject *sys = PyImport_ImportModule("sys");
+    PyObject *builtins = PyImport_ImportModule("builtins");
+    bool filled = sys && builtins
+        && 0 == PyDict_Update(modules, PyTuple_GET_ITEM(state, 0))
+        && 0 == PyDict_Update(PyModule_GetDict(sys), PyTuple_GET_ITEM(state, 1))
+        && 0 == PyDict_Update(PyModule_GetDict(builtins), PyTuple_GET_ITEM(state, 2));
+    Py_XDECREF(sys);
+    Py_XDECREF(builtins);
+    if(!filled) {
+        Py_XDECREF(fresh_pf);
+        S_ShowLastError();
+        goto fail;
+    }
 
     /* The module comes back as it was saved: the bindings the engine has
      * gained since are taken from the fresh module and its constants set
      * afresh, so that newer scripts and probes find them in an older save.
      * New function objects would be missing from the pickling index.
      */
-    PyObject *pfmod = PyDict_GetItemString(interp->modules, "pf");
-    if(pfmod && fresh_pf && pfmod != fresh_pf) {
+    PyObject *pfmod = PyDict_GetItemString(modules, "pf");
+    if(pfmod && fresh_pf && pfmod != fresh_pf && PyModule_Check(pfmod)) {
         PyDict_Merge(PyModule_GetDict(pfmod), PyModule_GetDict(fresh_pf), 0);
         S_Constants_Expose(pfmod);
     }
     Py_XDECREF(fresh_pf);
 
-    PyObject *handlers = PyTuple_GET_ITEM(state, 7);
+    PyObject *handlers = PyTuple_GET_ITEM(state, 3);
     if(!PyTuple_Check(handlers))
         goto fail;
 
@@ -9627,15 +9833,15 @@ bool S_LoadState(SDL_RWops *stream)
         PyObject *handler = PyTuple_GET_ITEM(entry, 3);
         PyObject *arg = PyTuple_GET_ITEM(entry, 4);
 
-        if(!PyInt_Check(event)
-        || !PyInt_Check(uid)
-        || !PyInt_Check(simmask)
+        if(!S_IsInt(event)
+        || !S_IsInt(uid)
+        || !S_IsInt(simmask)
         || !PyCallable_Check(handler))
             goto fail;
 
-        int ievent = PyInt_AS_LONG(event);
-        uint32_t iuid = PyInt_AS_LONG(uid);
-        int isimmask = PyInt_AS_LONG(simmask);
+        int ievent = PyLong_AsLong(event);
+        uint32_t iuid = PyLong_AsLong(uid);
+        int isimmask = PyLong_AsLong(simmask);
 
         Py_INCREF(handler);
         Py_INCREF(arg);
@@ -9694,9 +9900,13 @@ void S_ShowLastError(void)
     Py_CLEAR(s_err_ctx.value);
     Py_CLEAR(s_err_ctx.traceback);
 
-    s_err_ctx.occurred = PyErr_Occurred();
-    PyErr_Fetch(&s_err_ctx.type, &s_err_ctx.value, &s_err_ctx.traceback);
-    PyErr_NormalizeException(&s_err_ctx.type, &s_err_ctx.value, &s_err_ctx.traceback);
+    PyObject *exc = PyErr_GetRaisedException();
+    s_err_ctx.occurred = (exc != NULL);
+    if(exc) {
+        s_err_ctx.type = Py_NewRef((PyObject*)Py_TYPE(exc));
+        s_err_ctx.value = exc;
+        s_err_ctx.traceback = PyException_GetTraceback(exc);
+    }
 
     if(s_err_ctx.occurred) {
         if(!showing) {

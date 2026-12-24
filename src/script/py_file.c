@@ -578,3 +578,14 @@ bool S_File_Init(void)
     Py_DECREF(builtins);
     return ret;
 }
+
+bool S_File_Check(PyObject *obj)
+{
+    return Py_IS_TYPE(obj, &PyFileObj_type);
+}
+
+FILE *S_File_FP(PyObject *obj)
+{
+    assert(S_File_Check(obj));
+    return ((PyFileObj*)obj)->fp;
+}

@@ -38,6 +38,7 @@
 
 #include <Python.h> /* must be first */
 #include <stdbool.h>
+#include <string.h>
 
 /* An int that a C long holds, which bool is */
 static inline bool S_IsInt(PyObject *obj)
@@ -67,6 +68,14 @@ static inline bool S_IsStr(PyObject *obj)
 static inline const char *S_StrOr(PyObject *obj, const char *other)
 {
     return (obj && S_IsStr(obj)) ? PyUnicode_AsUTF8(obj) : other;
+}
+
+/* For strings that the engine holds in fixed buffers, which can have cut a
+ * character in two.
+ */
+static inline PyObject *S_FromCStr(const char *str)
+{
+    return PyUnicode_DecodeUTF8(str, strlen(str), "replace");
 }
 
 /* Unlike PyLong_AsLong, takes floats too, cutting off the fraction */
