@@ -87,6 +87,7 @@
     <ClCompile Include="..\src\move\formation.c" />
     <ClCompile Include="..\src\move\movement.c" />
     <ClCompile Include="..\src\nav\a_star.c" />
+    <ClCompile Include="..\src\nav\crowd.c" />
     <ClCompile Include="..\src\nav\field.c" />
     <ClCompile Include="..\src\nav\fieldcache.c" />
     <ClCompile Include="..\src\nav\nav.c" />
@@ -246,6 +247,7 @@
     <ClInclude Include="..\src\move\move_private.h" />
     <ClInclude Include="..\src\move\public\movement.h" />
     <ClInclude Include="..\src\nav\a_star.h" />
+    <ClInclude Include="..\src\nav\crowd.h" />
     <ClInclude Include="..\src\nav\field.h" />
     <ClInclude Include="..\src\nav\fieldcache.h" />
     <ClInclude Include="..\src\nav\nav_data.h" />

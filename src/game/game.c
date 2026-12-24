@@ -1017,6 +1017,11 @@ static void look_ahead_commit(const struct sval *new_val)
     N_SetLookAhead(new_val->as_bool);
 }
 
+static void crowd_spread_commit(const struct sval *new_val)
+{
+    N_SetCrowdSpread(new_val->as_bool);
+}
+
 static bool combat_hz_validate(const struct sval *new_val)
 {
     if(new_val->type != ST_TYPE_FLOAT)
@@ -1487,6 +1492,18 @@ static void g_create_settings(void)
         .prio = 0,
         .validate = bool_val_validate,
         .commit = look_ahead_commit,
+    });
+    assert(status == SS_OKAY);
+
+    status = Settings_Create((struct setting){
+        .name = "pf.game.crowd_spread",
+        .val = (struct sval) {
+            .type = ST_TYPE_BOOL,
+            .as_bool = true
+        },
+        .prio = 0,
+        .validate = bool_val_validate,
+        .commit = crowd_spread_commit,
     });
     assert(status == SS_OKAY);
 

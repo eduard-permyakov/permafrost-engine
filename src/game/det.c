@@ -50,6 +50,7 @@
 #include "../settings.h"
 #include "../event/public/event.h"
 #include "../move/public/movement.h"
+#include "../nav/public/nav.h"
 #include "../phys/public/phys.h"
 #include "../anim/public/anim.h"
 #include "../sched/public/sched.h"
@@ -312,6 +313,7 @@ bool G_Det_Init(void)
     ret &= G_Det_RegisterModule("rot", Entity_DetHash);
     ret &= G_Det_RegisterModule("move", Move_DetHash);
     ret &= G_Det_RegisterModule("form", Move_Formation_DetHash);
+    ret &= G_Det_RegisterModule("crowd", N_CrowdDetHash);
     ret &= G_Det_RegisterModule("proj", P_Projectile_DetHash);
     ret &= G_Det_RegisterModule("anim", A_DetHash);
     ret &= G_Det_RegisterModule("combat", G_Combat_DetHash);

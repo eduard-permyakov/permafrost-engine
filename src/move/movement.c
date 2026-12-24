@@ -8302,6 +8302,7 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
     Move_Formation_SetGatherActive(false);
     s_submit_gather_active = false;
 
+    const bool crowd_due = N_CrowdSampleDue();
     for(size_t i = 0; i < nunits; i++) {
 
         struct submit_gather *sg = &gather[i];
@@ -8337,8 +8338,11 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
 
         if(!sg->still)
             sg->work_idx = s_move_work.nwork++;
+        if(crowd_due && !sg->still && !(curr_flags & (ENTITY_FLAG_AIR | ENTITY_FLAG_WATER))) {
+            M_NavCrowdAdd(s_map, G_Pos_GetXZFrom(s_move_work.gamestate.positions, curr));
+        }
     }
-    N_ApplySettings();
+    M_NavCrowdTick(s_map);
 
     struct submit_ctx sctx = (struct submit_ctx){ .gather = gather, .debug_uid = debug_uid };
     Sched_ParallelFor(submit_fill_range, &sctx, nunits, 64);

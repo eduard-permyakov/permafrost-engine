@@ -38,6 +38,7 @@
 
 #include "public/nav.h"
 #include "nav_data.h"
+#include "crowd.h"
 #include "../lib/public/pf_math.h"
 #include "../map/public/tile.h"
 #include <stdbool.h>
@@ -179,6 +180,8 @@ void    N_FlowFieldInit(struct coord       chunk_coord,
  * Populate the flow field with directions leading units in the field towards
  * the target. If faction_id is not FACTION_ID_NONE, then tiles blocked by
  * enemy factions will not be considered obstacles.
+ * A field to a portal or a tile keeps off the crowded ground of 'crowd', which
+ * may be NULL, where there is a way round it.
  * ------------------------------------------------------------------------
  */
 void    N_FlowFieldUpdate(struct coord               chunk_coord, 
@@ -186,6 +189,7 @@ void    N_FlowFieldUpdate(struct coord               chunk_coord,
                           int                        faction_id,
                           enum nav_layer             layer, 
                           struct field_target        target, 
+                          const struct crowd_chunk  *crowd,
                           struct nav_unit_query_ctx *ctx,
                           struct flow_field         *inout_flow);
 

@@ -61,6 +61,11 @@ bool                   N_FC_InitSingleton(void);
 void                   N_FC_ShutdownSingleton(void);
 struct fieldcache_ctx *N_FC_GetSingleton(void);
 
+/* Has the chunk's fields to portals and tiles built anew over the next ticks,
+ * each once it is asked for; the ones there are serve meanwhile
+ */
+void N_FC_RefreshAtChunk(struct fieldcache_ctx *ctx, struct coord chunk);
+
 /* Invalidate all LOS and Flow fields for a particular chunk 
  */
 void N_FC_InvalidateAllAtChunk(struct fieldcache_ctx *ctx, 

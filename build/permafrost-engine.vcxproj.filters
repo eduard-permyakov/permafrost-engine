@@ -339,6 +339,9 @@
     <ClCompile Include="..\src\nav\a_star.c">
       <Filter>Source Files\nav</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\nav\crowd.c">
+      <Filter>Source Files\nav</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\nav\field.c">
       <Filter>Source Files\nav</Filter>
     </ClCompile>
@@ -813,6 +816,9 @@
       <Filter>Header Files\map\public</Filter>
     </ClInclude>
     <ClInclude Include="..\src\nav\a_star.h">
+      <Filter>Header Files\nav</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\nav\crowd.h">
       <Filter>Header Files\nav</Filter>
     </ClInclude>
     <ClInclude Include="..\src\nav\field.h">

@@ -568,6 +568,7 @@ static void field_build_integration(
     bool                       roads,
     int                        faction_id, 
     uint16_t                   soft_mask,
+    const struct crowd_chunk  *crowd,
     struct nav_unit_query_ctx *ctx,
     float                      inout[FIELD_RES_R][FIELD_RES_C])
 {
@@ -584,7 +585,8 @@ static void field_build_integration(
 
         for(int i = 0; i < num_neighbours; i++) {
 
-            float total_cost = inout[curr.r][curr.c] + neighbour_costs[i];
+            float total_cost = inout[curr.r][curr.c]
+                + neighbour_costs[i] * n_crowd_factor(crowd, neighbours[i].r, neighbours[i].c);
             if(total_cost < inout[neighbours[i].r][neighbours[i].c]) {
 
                 inout[neighbours[i].r][neighbours[i].c] = total_cost;
@@ -2644,6 +2646,7 @@ void N_FlowFieldUpdate(
     int                        faction_id,
     enum nav_layer             layer, 
     struct field_target        target, 
+    const struct crowd_chunk  *crowd,
     struct nav_unit_query_ctx *ctx,
     struct flow_field         *inout_flow)
 {
@@ -2693,7 +2696,8 @@ void N_FlowFieldUpdate(
         soft_mask = 0;
     }
 
-    const bool looks_ahead = (target.type == TARGET_PORTAL && target.pd.ahead != PORTAL_AHEAD_NONE);
+    /* A crowd does better over the whole width of the border than all at its best spot */
+    const bool looks_ahead = (target.type == TARGET_PORTAL && target.pd.ahead != PORTAL_AHEAD_NONE && !crowd);
     float costs[FIELD_RES_R + FIELD_RES_C];
     float seeds[FIELD_RES_R][FIELD_RES_C];
     if(looks_ahead) {
@@ -2713,7 +2717,7 @@ void N_FlowFieldUpdate(
     }
 
     inout_flow->target = target;
-    field_build_integration(&frontier, chunk, target.roads, faction_id, soft_mask, ctx,
+    field_build_integration(&frontier, chunk, target.roads, faction_id, soft_mask, crowd, ctx,
         integration_field);
     if(looks_ahead) {
         field_build_flow_over(integration_field, seeds, field_portal_dir(priv, layer, target.pd.port), inout_flow);
@@ -2899,7 +2903,7 @@ void N_FlowFieldUpdateIslandToNearest(
         integration_field[curr.r][curr.c] = 0.0f;
     }
 
-    field_build_integration(&frontier, chunk, inout_flow->target.roads, faction_id, soft_mask, ctx,
+    field_build_integration(&frontier, chunk, inout_flow->target.roads, faction_id, soft_mask, NULL, ctx,
         integration_field);
     field_build_flow(integration_field, inout_flow);
     field_fixup(priv, layer, inout_flow->target, integration_field, inout_flow, chunk);

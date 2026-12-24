@@ -189,13 +189,23 @@ void      N_ClearState(void);
 
 /* ------------------------------------------------------------------------
  * Whether paths cross from chunk to chunk where the way beyond the border is 
- * the shortest, rather than at the nearest point of it. On by default. A
- * change takes effect with N_ApplySettings, from the main thread between two
- * movement ticks.
+ * the shortest, rather than at the nearest point of it. On by default.
  * ------------------------------------------------------------------------
  */
 void      N_SetLookAhead(bool on);
-void      N_ApplySettings(void);
+
+/* ------------------------------------------------------------------------
+ * Whether paths keep off the ground crowded with others on the move, where
+ * there is free ground beside it. On by default. Each movement tick, those on
+ * the move on the ground are added when a sample is due, and the tick called.
+ * From the main thread.
+ * ------------------------------------------------------------------------
+ */
+void      N_SetCrowdSpread(bool on);
+bool      N_CrowdSampleDue(void);
+void      N_CrowdAdd(void *nav_private, vec3_t map_pos, vec2_t xz_pos);
+void      N_CrowdTick(void *nav_private);
+uint64_t  N_CrowdDetHash(const char *dump);
 
 /* ------------------------------------------------------------------------
  * Drops what the navigation keeps that changes paths and is not saved: the

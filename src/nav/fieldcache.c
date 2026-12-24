@@ -153,6 +153,8 @@ static uint32_t             (*s_nav_task_tid_provider)(void);
 #define ENEMY_SEEK_REBUILD_PERIOD_TICKS (5)
 #define POINT_SEEK_REBUILD_PERIOD_TICKS (10)
 #define SURROGATE_REBUILD_PERIOD_TICKS  (20)
+/* The fields of a chunk built anew for its crowd are, over so many ticks */
+#define REFRESH_SPREAD_TICKS            (16)
 /* A melee's blocker churn mass-invalidates the (dest, chunk) LOS fields every
  * tick; a straight-line visibility answer a few ticks stale is indistinguishable
  * in play, and the budgeted rebuild keeps it bounded. */
@@ -700,6 +702,23 @@ void N_FC_InvalidateAllAtChunk(struct fieldcache_ctx *ctx, struct coord chunk, e
     uint64_t key = key_for_chunk(chunk);
     clear_chunk_los_map(ctx, key, layer);
     clear_chunk_flow_map(ctx, key, layer, -1);
+}
+
+void N_FC_RefreshAtChunk(struct fieldcache_ctx *ctx, struct coord chunk)
+{
+    FC_ASSERT_NAV_TASK();
+    khiter_t k = kh_get(idvec, ctx->chunk_ffield_map, key_for_chunk(chunk));
+    if(k == kh_end(ctx->chunk_ffield_map))
+        return;
+
+    const vec_id_t *ids = &kh_val(ctx->chunk_ffield_map, k);
+    for(int i = 0; i < vec_size(ids); i++) {
+        ff_id_t id = vec_AT((vec_id_t*)ids, i);
+        int type = N_FlowFieldTargetType(id);
+        if(type != TARGET_PORTAL && type != TARGET_TILE)
+            continue;
+        flow_mark_stale(ctx, id, 1 + ((id * 0x9e3779b97f4a7c15ull) >> 32) % REFRESH_SPREAD_TICKS);
+    }
 }
 
 void N_FC_InvalidateZoneFieldsAtChunk(struct fieldcache_ctx *ctx, struct coord chunk,

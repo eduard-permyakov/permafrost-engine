@@ -1059,6 +1059,16 @@ bool M_NavLocationsReachable(const struct map *map, enum nav_layer layer,
     return N_LocationsReachable(map->nav_private, layer, map->pos, a, b);
 }
 
+void M_NavCrowdAdd(const struct map *map, vec2_t xz_pos)
+{
+    N_CrowdAdd(map->nav_private, map->pos, xz_pos);
+}
+
+void M_NavCrowdTick(const struct map *map)
+{
+    N_CrowdTick(map->nav_private);
+}
+
 void M_NavBlockersIncref(vec2_t xz_pos, float range, int faction_id, 
                          uint32_t flags, const struct map *map)
 {

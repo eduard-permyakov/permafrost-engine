@@ -41,6 +41,7 @@
 #include "a_star.h"
 #include "field.h"
 #include "fieldcache.h"
+#include "crowd.h"
 #include "../map/public/tile.h"
 #include "../game/public/game.h"
 #include "../move/public/movement.h"
@@ -178,6 +179,10 @@ struct field_work_in{
     bool                merge;
     /* A merge into a merge still in flight: that one's slot plus one, else 0 */
     size_t              base_slot;
+    /* The crowd on the chunk as it was asked for: the build may go on while
+     * the next tick is made ready */
+    bool                crowded;
+    struct crowd_chunk  crowd;
 };
 
 struct field_work_out{
@@ -197,6 +202,8 @@ struct fc_inval_cmd{
     int            height;
     bool           through;
     bool           opened;
+    /* Only the crowd on the chunk is another */
+    bool           crowd;
     /* Every field, as they are built otherwise from now on */
     bool           all;
 };
@@ -210,6 +217,9 @@ static bool        s_full_layer[NAV_LAYER_MAX];
 /* Whether a field to a portal weighs where to cross by the way beyond it */
 static bool        s_look_ahead = true;
 static bool        s_look_ahead_set = true;
+/* Whether fields keep off crowded ground */
+static bool        s_crowd_spread = true;
+static bool        s_crowd_spread_set = true;
 /* Layers whose portal components are recomputed this update */
 static bool        s_components_dirty[NAV_LAYER_MAX];
 /* Road cells on the live map's 1x1 ground layer */
@@ -3508,7 +3518,8 @@ static void n_build_dest_fields(struct nav_private *priv, vec3_t map_pos, enum n
 
             N_FlowFieldInit(chunk, &ff);
             uint64_t iff_t0 = SDL_GetPerformanceCounter();
-            N_FlowFieldUpdate(chunk, priv, faction_id, layer, target, priv->unit_query_ctx, &ff);
+            N_FlowFieldUpdate(chunk, priv, faction_id, layer, target, N_Crowd_At(priv->width, chunk),
+                priv->unit_query_ctx, &ff);
             s_tick_diag.ninline_flood++;
             s_tick_diag.inline_flood_us += (SDL_GetPerformanceCounter() - iff_t0) * 1000000
                                          / SDL_GetPerformanceFrequency();
@@ -3546,6 +3557,9 @@ static uint8_t n_portal_ahead(const struct nav_private *priv, enum nav_layer lay
 
     vec_portal_t *hops = (vec_portal_t*)path;
     const struct portal *in = n_portal(priv, layer, vec_AT(hops, hop).portal->connected);
+    /* Into a crowd over the whole width of the border, not all at its best spot */
+    if(N_Crowd_At(priv->width, in->chunk))
+        return PORTAL_AHEAD_NONE;
     int last = hop;
     while(last + 1 < vec_size(path) && vec_AT(hops, last + 1).portal->chunk.r == in->chunk.r
     && vec_AT(hops, last + 1).portal->chunk.c == in->chunk.c) {
@@ -3988,7 +4002,8 @@ walk:;
             ff.patched = 0;
 
             uint64_t iff_t0 = SDL_GetPerformanceCounter();
-            N_FlowFieldUpdate(chunk_coord, priv, faction_id, layer, target, priv->unit_query_ctx, &ff);
+            N_FlowFieldUpdate(chunk_coord, priv, faction_id, layer, target, N_Crowd_At(priv->width, chunk_coord),
+                priv->unit_query_ctx, &ff);
             s_tick_diag.ninline_flood++;
             s_tick_diag.inline_flood_us += (SDL_GetPerformanceCounter() - iff_t0) * 1000000
                                          / SDL_GetPerformanceFrequency();
@@ -4011,7 +4026,8 @@ walk:;
 
             N_FlowFieldInit(chunk_coord, &ff);
             uint64_t iff_t0 = SDL_GetPerformanceCounter();
-            N_FlowFieldUpdate(chunk_coord, priv, faction_id, layer, target, priv->unit_query_ctx, &ff);
+            N_FlowFieldUpdate(chunk_coord, priv, faction_id, layer, target, N_Crowd_At(priv->width, chunk_coord),
+                priv->unit_query_ctx, &ff);
             s_tick_diag.ninline_flood++;
             s_tick_diag.inline_flood_us += (SDL_GetPerformanceCounter() - iff_t0) * 1000000
                                          / SDL_GetPerformanceFrequency();
@@ -4098,7 +4114,7 @@ static struct result field_task(void *arg)
         N_FlowFieldInit(in->chunk, &out->field);
     }
     N_FlowFieldUpdate(in->chunk, in->priv, in->faction_id, in->layer, in->target,
-        in->priv->unit_query_ctx, &out->field);
+        in->crowded ? &in->crowd : NULL, in->priv->unit_query_ctx, &out->field);
 
     if(in->target.type != TARGET_ZONE) {
         field_patch_blocked(in->priv, in->layer, &out->field);
@@ -4128,6 +4144,11 @@ static void field_submit_slot(struct field_work_in entry, const struct flow_fiel
     while(idx < MAX_FIELD_TASKS && s_field_work.occupied[idx])
         idx++;
     assert(idx < MAX_FIELD_TASKS);
+    const struct crowd_chunk *crowd = N_Crowd_At(entry.priv->width, entry.chunk);
+    entry.crowded = (crowd != NULL);
+    if(crowd) {
+        entry.crowd = *crowd;
+    }
     vec_AT(&s_field_work.in, idx) = entry;
     s_field_work.occupied[idx] = true;
     s_field_work.carried[idx] = false;
@@ -4647,6 +4668,10 @@ void N_ApplyDeferredInvalidations(void)
             N_FC_ClearAll(fc);
             continue;
         }
+        if(cmd->crowd) {
+            N_FC_RefreshAtChunk(fc, cmd->chunk);
+            continue;
+        }
         N_FC_InvalidateAllAtChunk(fc, cmd->chunk, cmd->layer);
         s_tick_diag.inval_enemy += N_FC_InvalidateNeighbourEnemySeekFields(fc,
             cmd->width, cmd->height, cmd->chunk, cmd->layer);
@@ -4681,6 +4706,7 @@ void N_Shutdown(void)
         vec_crange_destroy(&s_component_ranges[i]);
     vec_crange_destroy(&s_pub_ranges);
     vec_crange_destroy(&s_pub_spans);
+    N_Crowd_Shutdown();
     kh_destroy(ffpend, s_field_work.pending);
     vec_in_destroy(&s_field_work.in);
     vec_out_destroy(&s_field_work.out);
@@ -4689,18 +4715,57 @@ void N_Shutdown(void)
     PF_FREE(s_los_work.entries);
 }
 
-/* The tick's task may be reading it: it takes effect between two ticks */
+/* The tick's task may be reading either: both take effect between two ticks */
 void N_SetLookAhead(bool on)
 {
     s_look_ahead_set = on;
 }
 
-void N_ApplySettings(void)
+void N_SetCrowdSpread(bool on)
 {
-    if(s_look_ahead != s_look_ahead_set) {
+    s_crowd_spread_set = on;
+}
+
+static void n_crowd_changed(struct coord chunk, void *arg)
+{
+    (void)arg;
+    vec_inval_push(&s_pending_inval, (struct fc_inval_cmd){ .chunk = chunk, .crowd = true });
+}
+
+bool N_CrowdSampleDue(void)
+{
+    return s_crowd_spread && N_Crowd_SampleDue();
+}
+
+void N_CrowdAdd(void *nav_private, vec3_t map_pos, vec2_t xz_pos)
+{
+    struct nav_private *priv = nav_private;
+    struct map_resolution res;
+    N_GetResolution(priv, &res);
+    struct tile_desc td;
+    if(M_Tile_DescForPoint2D(res, map_pos, xz_pos, &td)) {
+        N_Crowd_Add(priv->width, priv->height, td);
+    }
+}
+
+void N_CrowdTick(void *nav_private)
+{
+    struct nav_private *priv = nav_private;
+    if(s_crowd_spread != s_crowd_spread_set || s_look_ahead != s_look_ahead_set) {
+        s_crowd_spread = s_crowd_spread_set;
         s_look_ahead = s_look_ahead_set;
+        N_Crowd_Clear();
         vec_inval_push(&s_pending_inval, (struct fc_inval_cmd){ .all = true });
     }
+    if(s_crowd_spread) {
+        N_Crowd_Tick(priv->width, priv->height, n_crowd_changed, NULL);
+    }
+}
+
+uint64_t N_CrowdDetHash(const char *dump)
+{
+    (void)dump;
+    return N_Crowd_DetHash();
 }
 
 void N_ClearState(void)
@@ -4714,6 +4779,7 @@ void N_SaveBarrier(void)
     astar_memo_clear();
     vec_inval_reset(&s_pending_inval);
     N_FC_ClearAll(N_FC_GetSingleton());
+    N_Crowd_Clear();
 }
 
 void N_DestroyCtx(void *nav_private)
@@ -6439,7 +6505,7 @@ void N_ServicePathRequest(void *nav_private, vec3_t map_pos, struct target targe
         if(!N_FC_ContainsFlowField(priv->fieldcache, ffid)) {
             struct flow_field built;
             N_FlowFieldInit(chunk, &built);
-            N_FlowFieldUpdate(chunk, priv, faction_id, layer, ft, priv->unit_query_ctx, &built);
+            N_FlowFieldUpdate(chunk, priv, faction_id, layer, ft, NULL, priv->unit_query_ctx, &built);
             field_patch_blocked(priv, layer, &built);
             N_FC_PutFlowField(priv->fieldcache, ffid, &built);
             s_tick_diag.svc_sync++;

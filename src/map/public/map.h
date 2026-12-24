@@ -624,6 +624,14 @@ bool M_NavLocationsReachable(const struct map *map, enum nav_layer layer,
                              vec2_t a, vec2_t b);
 
 /* ------------------------------------------------------------------------
+ * The men on the move on the ground, whom paths spread to the free ground
+ * beside of: see N_SetCrowdSpread.
+ * ------------------------------------------------------------------------
+ */
+void M_NavCrowdAdd(const struct map *map, vec2_t xz_pos);
+void M_NavCrowdTick(const struct map *map);
+
+/* ------------------------------------------------------------------------
  * Change the blocker reference count for the navigation tile under the
  * specified position. Flow fields will steer around tiles with a blocker 
  * count of greater than 0.
