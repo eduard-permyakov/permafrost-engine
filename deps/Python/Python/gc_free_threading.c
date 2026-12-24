@@ -48,6 +48,14 @@ typedef struct _gc_runtime_state GCState;
 // Automatically choose the generation that needs collecting.
 #define GENERATION_AUTO (-1)
 
+// Permafrost Engine: when set, allocations do not collect; the embedder calls
+// PyGC_CollectDue at points of its choosing instead
+static int deferred = 0;
+
+// Permafrost Engine: the embedder's, see Include/cpython/objimpl.h
+static PyGC_FrameRoots frame_roots = NULL;
+static PyGC_FinalizeKey finalize_key = NULL;
+
 // A linked list of objects using the `ob_tid` field as the next pointer.
 // The linked list pointers are distinct from any real thread ids, because the
 // thread ids returned by _Py_ThreadId() are also pointers to distinct objects.
@@ -377,7 +385,7 @@ gc_visit_heaps_lock_held(PyInterpreterState *interp, mi_block_visit_fun *visitor
     }
 
     // Objects with Py_TPFLAGS_PREHEADER have two extra fields
-    Py_ssize_t offset_pre = offset_base + 2 * sizeof(PyObject*);
+    Py_ssize_t offset_pre = offset_base + _Py_PREHEADER_WORDS * sizeof(PyObject*);
 
     // visit each thread's heaps for GC objects
     _Py_FOR_EACH_TSTATE_UNLOCKED(interp, p) {
@@ -444,40 +452,50 @@ gc_visit_stackref(_PyStackRef stackref)
     }
 }
 
+// Permafrost Engine: taken out of the function below, for the embedder's stacks.
+static void
+gc_visit_stack(struct _PyInterpreterFrame *f, struct _PyCStackRef *c_ref, void *arg)
+{
+    struct collection_state *state = arg;
+    while (c_ref != NULL) {
+        gc_visit_stackref(c_ref->ref);
+        c_ref = c_ref->next;
+    }
+
+    for (; f != NULL; f = f->previous) {
+        if (f->owner >= FRAME_OWNED_BY_INTERPRETER) {
+            continue;
+        }
+
+        _PyStackRef *top = f->stackpointer;
+        if (top == NULL) {
+            // GH-129236: The stackpointer may be NULL in cases where
+            // the GC is run during a PyStackRef_CLOSE() call. Skip this
+            // frame and don't collect objects with deferred references.
+            state->skip_deferred_objects = 1;
+            continue;
+        }
+
+        gc_visit_stackref(f->f_funcobj);
+        gc_visit_stackref(f->f_executable);
+        while (top != f->localsplus) {
+            --top;
+            gc_visit_stackref(*top);
+        }
+    }
+}
+
 // Add 1 to the gc_refs for every deferred reference on each thread's stack.
 static void
 gc_visit_thread_stacks(PyInterpreterState *interp, struct collection_state *state)
 {
     _Py_FOR_EACH_TSTATE_BEGIN(interp, p) {
-        _PyCStackRef *c_ref = ((_PyThreadStateImpl *)p)->c_stack_refs;
-        while (c_ref != NULL) {
-            gc_visit_stackref(c_ref->ref);
-            c_ref = c_ref->next;
-        }
-
-        for (_PyInterpreterFrame *f = p->current_frame; f != NULL; f = f->previous) {
-            if (f->owner >= FRAME_OWNED_BY_INTERPRETER) {
-                continue;
-            }
-
-            _PyStackRef *top = f->stackpointer;
-            if (top == NULL) {
-                // GH-129236: The stackpointer may be NULL in cases where
-                // the GC is run during a PyStackRef_CLOSE() call. Skip this
-                // frame and don't collect objects with deferred references.
-                state->skip_deferred_objects = 1;
-                continue;
-            }
-
-            gc_visit_stackref(f->f_funcobj);
-            gc_visit_stackref(f->f_executable);
-            while (top != f->localsplus) {
-                --top;
-                gc_visit_stackref(*top);
-            }
-        }
+        gc_visit_stack(p->current_frame, ((_PyThreadStateImpl *)p)->c_stack_refs, state);
     }
     _Py_FOR_EACH_TSTATE_END(interp);
+    if (frame_roots != NULL) {
+        frame_roots(gc_visit_stack, state);
+    }
 }
 
 // Untrack objects that can never create reference cycles.
@@ -848,44 +866,52 @@ gc_visit_stackref_mark_alive(gc_mark_args_t *args, _PyStackRef stackref)
     return 0;
 }
 
+// Permafrost Engine: taken out of the function below, for the embedder's stacks.
+struct mark_stack_args {
+    gc_mark_args_t *mark;
+    int err;
+};
+
+static void
+gc_mark_stack_alive(struct _PyInterpreterFrame *f, struct _PyCStackRef *c_ref, void *arg)
+{
+    struct mark_stack_args *args = arg;
+    for (; f != NULL && args->err == 0; f = f->previous) {
+        if (f->owner >= FRAME_OWNED_BY_INTERPRETER) {
+            continue;
+        }
+
+        if (f->stackpointer == NULL) {
+            // GH-129236: The stackpointer may be NULL in cases where
+            // the GC is run during a PyStackRef_CLOSE() call. Skip this
+            // frame for now.
+            continue;
+        }
+
+        _PyStackRef *top = f->stackpointer;
+        if (gc_visit_stackref_mark_alive(args->mark, f->f_funcobj) < 0 ||
+            gc_visit_stackref_mark_alive(args->mark, f->f_executable) < 0) {
+            args->err = -1;
+        }
+        while (top != f->localsplus && args->err == 0) {
+            --top;
+            args->err = gc_visit_stackref_mark_alive(args->mark, *top);
+        }
+    }
+}
+
 static int
 gc_visit_thread_stacks_mark_alive(PyInterpreterState *interp, gc_mark_args_t *args)
 {
-    int err = 0;
+    struct mark_stack_args stack_args = { args, 0 };
     _Py_FOR_EACH_TSTATE_BEGIN(interp, p) {
-        for (_PyInterpreterFrame *f = p->current_frame; f != NULL; f = f->previous) {
-            if (f->owner >= FRAME_OWNED_BY_INTERPRETER) {
-                continue;
-            }
-
-            if (f->stackpointer == NULL) {
-                // GH-129236: The stackpointer may be NULL in cases where
-                // the GC is run during a PyStackRef_CLOSE() call. Skip this
-                // frame for now.
-                continue;
-            }
-
-            _PyStackRef *top = f->stackpointer;
-            if (gc_visit_stackref_mark_alive(args, f->f_funcobj) < 0) {
-                err = -1;
-                goto exit;
-            }
-            if (gc_visit_stackref_mark_alive(args, f->f_executable) < 0) {
-                err = -1;
-                goto exit;
-            }
-            while (top != f->localsplus) {
-                --top;
-                if (gc_visit_stackref_mark_alive(args, *top) < 0) {
-                    err = -1;
-                    goto exit;
-                }
-            }
-        }
+        gc_mark_stack_alive(p->current_frame, NULL, &stack_args);
     }
-exit:
     _Py_FOR_EACH_TSTATE_END(interp);
-    return err;
+    if (frame_roots != NULL) {
+        frame_roots(gc_mark_stack_alive, &stack_args);
+    }
+    return stack_args.err;
 }
 #endif // GC_MARK_ALIVE_STACKS
 #endif // GC_ENABLE_MARK_ALIVE
@@ -2038,7 +2064,7 @@ record_allocation(PyThreadState *tstate)
         _Py_atomic_add_int(&gcstate->young.count, (int)gc->alloc_count);
         gc->alloc_count = 0;
 
-        if (gc_should_collect(gcstate) &&
+        if (!deferred && gc_should_collect(gcstate) &&
             !_Py_atomic_load_int_relaxed(&gcstate->collecting))
         {
             _Py_ScheduleGC(tstate);
@@ -2069,6 +2095,100 @@ record_deallocation(PyThreadState *tstate)
                                                   new_count));
         gc->alloc_count = 0;
     }
+}
+
+/*** Permafrost Engine: finalisers in an order that no address moves ***/
+
+uint64_t
+_PyGC_NextBirth(void)
+{
+    // By thread, as their timing would else be in it
+    PyThreadState *tstate = _PyThreadState_GET();
+    return (tstate->id << 44) | ++((_PyThreadStateImpl *)tstate)->gc.births;
+}
+
+struct order_key {
+    int rank;       // 0 for the embedder's, 1 for a birth, 2 for none
+    uint64_t key;
+};
+
+static struct order_key
+order_key_of_object(PyObject *op)
+{
+    struct order_key ret = { 2, 0 };
+    if (finalize_key != NULL && finalize_key(op, &ret.key)) {
+        ret.rank = 0;
+    }
+    else if (_PyType_HasFeature(Py_TYPE(op), Py_TPFLAGS_PREHEADER)) {
+        ret.rank = 1;
+        ret.key = *(uint64_t *)((char *)op - _PyType_PreHeaderSize(Py_TYPE(op)));
+    }
+    else if (PyGen_CheckExact(op) || PyCoro_CheckExact(op) || PyAsyncGen_CheckExact(op)) {
+        ret.rank = 1;
+        ret.key = ((PyGenObject *)op)->gi_birth;
+    }
+    return ret;
+}
+
+static struct order_key
+order_key_of_weakref(PyObject *op)
+{
+    return (struct order_key){ 1, ((PyWeakReference *)op)->wr_birth };
+}
+
+static uintptr_t
+worklist_merge(uintptr_t a, uintptr_t b, struct order_key (*key)(PyObject *))
+{
+    uintptr_t head = 0;
+    uintptr_t *tail = &head;
+    while (a != 0 && b != 0) {
+        struct order_key ka = key((PyObject *)a), kb = key((PyObject *)b);
+        uintptr_t *from = (kb.rank < ka.rank || (kb.rank == ka.rank && kb.key < ka.key))
+            ? &b : &a;
+        PyObject *op = (PyObject *)*from;
+        *from = op->ob_tid;
+        *tail = (uintptr_t)op;
+        tail = &op->ob_tid;
+    }
+    *tail = a != 0 ? a : b;
+    return head;
+}
+
+// Sorts by key, objects alike staying as they were. The runs hold 1, 2, 4...
+// objects, the older ones in the higher places. Takes no memory.
+static void
+worklist_sort(struct worklist *list, struct order_key (*key)(PyObject *))
+{
+    uintptr_t runs[8 * sizeof(size_t)] = { 0 };
+    // Those without a key are most of them, and go last as they are
+    uintptr_t rest = 0;
+    uintptr_t *rest_tail = &rest;
+    int used = 0;
+
+    for (uintptr_t next = list->head; next != 0;) {
+        PyObject *op = (PyObject *)next;
+        next = op->ob_tid;
+        if (key(op).rank == 2) {
+            *rest_tail = (uintptr_t)op;
+            rest_tail = &op->ob_tid;
+            continue;
+        }
+        op->ob_tid = 0;
+        uintptr_t run = (uintptr_t)op;
+        int i = 0;
+        for (; runs[i] != 0; i++) {
+            run = worklist_merge(runs[i], run, key);
+            runs[i] = 0;
+        }
+        runs[i] = run;
+        used = Py_MAX(used, i + 1);
+    }
+    *rest_tail = 0;
+    uintptr_t all = 0;
+    for (int i = 0; i < used; i++) {
+        all = worklist_merge(runs[i], all, key);
+    }
+    list->head = worklist_merge(all, rest, key);
 }
 
 static void
@@ -2146,8 +2266,11 @@ gc_collect_internal(PyInterpreterState *interp, struct collection_state *state, 
     // Python code, so it is printed below after the world is started.
     bool debug_print = (interp->gc.debug & _PyGC_DEBUG_COLLECTABLE) != 0;
 
+    worklist_sort(&state->unreachable, order_key_of_object);
+
     // Find weakref callbacks we will honor (but do not call them).
     find_weakref_callbacks(state);
+    worklist_sort(&state->wrcb_to_call, order_key_of_weakref);
     _PyEval_StartTheWorld(interp);
 
     // Print debugging information.
@@ -2589,6 +2712,49 @@ PyGC_Collect(void)
     return n;
 }
 
+/*** Permafrost Engine: collections where the embedder asks for them ***/
+
+void
+PyGC_SetDeferred(int on)
+{
+    deferred = on;
+}
+
+void
+PyGC_SetParallelFor(PyGC_ParallelFor func)
+{
+}
+
+void
+PyGC_SetFrameRoots(PyGC_FrameRoots func)
+{
+    frame_roots = func;
+}
+
+void
+PyGC_SetFinalizeKey(PyGC_FinalizeKey func)
+{
+    finalize_key = func;
+}
+
+void
+PyGC_ResetSchedule(void)
+{
+}
+
+Py_ssize_t
+PyGC_CollectDue(void)
+{
+    return gc_should_collect(get_gc_state()) ? PyGC_Collect() : 0;
+}
+
+/* Every one covers the whole heap, so there is no schedule to keep */
+Py_ssize_t
+PyGC_CollectScheduled(void)
+{
+    return PyGC_Collect();
+}
+
 Py_ssize_t
 _PyGC_Collect(PyThreadState *tstate, int generation, _PyGC_Reason reason)
 {
@@ -2737,7 +2903,7 @@ _PyObject_GC_Link(PyObject *op)
 void
 _Py_RunGC(PyThreadState *tstate)
 {
-    if (!PyGC_IsEnabled()) {
+    if (!PyGC_IsEnabled() || deferred) {
         return;
     }
     gc_collect_main(tstate, 0, _Py_GC_REASON_HEAP);
@@ -2756,8 +2922,7 @@ gc_alloc(PyTypeObject *tp, size_t basicsize, size_t presize)
         return _PyErr_NoMemory(tstate);
     }
     if (presize) {
-        ((PyObject **)mem)[0] = NULL;
-        ((PyObject **)mem)[1] = NULL;
+        _PyObject_InitPreHeader(mem);
     }
     PyObject *op = (PyObject *)(mem + presize);
     record_allocation(tstate);

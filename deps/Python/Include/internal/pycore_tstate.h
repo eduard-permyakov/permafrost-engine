@@ -20,6 +20,8 @@ extern "C" {
 struct _gc_thread_state {
     /* Thread-local allocation count. */
     Py_ssize_t alloc_count;
+    /* Permafrost Engine: births given by this thread, see _PyGC_NextBirth */
+    uint64_t births;
 };
 #endif
 

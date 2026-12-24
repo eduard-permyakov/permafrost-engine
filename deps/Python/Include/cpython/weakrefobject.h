@@ -37,6 +37,8 @@ struct _PyWeakReference {
      * to lock after wr_object has been set to Py_None.
      */
     PyMutex *weakrefs_lock;
+    /* Permafrost Engine: the callbacks of a collection are called by it */
+    uint64_t wr_birth;
 #endif
 };
 

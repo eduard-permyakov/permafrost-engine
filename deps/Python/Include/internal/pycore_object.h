@@ -851,6 +851,14 @@ _PyObject_HashFast(PyObject *op)
     return PyObject_Hash(op);
 }
 
+/* Permafrost Engine: the free-threaded build has two words more, the first of
+ * them the object's birth, by which the collector orders the finalisers */
+#ifdef Py_GIL_DISABLED
+#  define _Py_PREHEADER_WORDS 4
+#else
+#  define _Py_PREHEADER_WORDS 2
+#endif
+
 static inline size_t
 _PyType_PreHeaderSize(PyTypeObject *tp)
 {
@@ -858,9 +866,25 @@ _PyType_PreHeaderSize(PyTypeObject *tp)
 #ifndef Py_GIL_DISABLED
         (size_t)_PyType_IS_GC(tp) * sizeof(PyGC_Head) +
 #endif
-        (size_t)_PyType_HasFeature(tp, Py_TPFLAGS_PREHEADER) * 2 * sizeof(PyObject *)
+        (size_t)_PyType_HasFeature(tp, Py_TPFLAGS_PREHEADER)
+            * _Py_PREHEADER_WORDS * sizeof(PyObject *)
     );
 }
+
+#ifdef Py_GIL_DISABLED
+/* Permafrost Engine: a number for an object that may run Python code as it
+ * dies, rising with each one the thread makes and the same in every run */
+PyAPI_FUNC(uint64_t) _PyGC_NextBirth(void);
+
+static inline void
+_PyObject_InitPreHeader(char *mem)
+{
+    ((uint64_t *)mem)[0] = _PyGC_NextBirth();
+    ((PyObject **)mem)[1] = NULL;
+    ((PyObject **)mem)[2] = NULL;
+    ((PyObject **)mem)[3] = NULL;
+}
+#endif
 
 void _PyObject_GC_Link(PyObject *op);
 

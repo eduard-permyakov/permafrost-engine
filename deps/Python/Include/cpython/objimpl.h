@@ -119,3 +119,30 @@ PyAPI_FUNC(void) PyGC_ResetSchedule(void);
 typedef void (*PyGC_ParallelFor)(void (*func)(int begin, int end, void *arg),
                                  void *arg, size_t nitems, size_t chunk);
 PyAPI_FUNC(void) PyGC_SetParallelFor(PyGC_ParallelFor func);
+/* For the free-threaded collector, which finds some references only in the
+ * frames linked from thread states: func calls visit once for each other stack
+ * the embedder keeps, with its innermost frame and its list of C-stack
+ * references, either of which may be NULL. It is called with all threads
+ * stopped and may neither allocate nor touch a reference count. The build with
+ * the GIL counts every reference and never calls it */
+struct _PyInterpreterFrame;
+struct _PyCStackRef;
+typedef void (*PyGC_FrameVisitor)(struct _PyInterpreterFrame *top,
+                                  struct _PyCStackRef *c_refs, void *arg);
+typedef void (*PyGC_FrameRoots)(PyGC_FrameVisitor visit, void *arg);
+PyAPI_FUNC(void) PyGC_SetFrameRoots(PyGC_FrameRoots func);
+/* The free-threaded collector finalises what it found unreachable in this
+ * order: the objects func gives a key, by that key; then instances of classes
+ * and generators, by when they were made; then the rest, which have no
+ * finaliser in Python, as they lie in the heap. func returns whether it set the
+ * key, under the same limits as above. The build with the GIL goes by its list
+ * of objects, which no address moves, and never calls it */
+typedef int (*PyGC_FinalizeKey)(PyObject *op, uint64_t *key);
+PyAPI_FUNC(void) PyGC_SetFinalizeKey(PyGC_FinalizeKey func);
+
+/* Permafrost Engine: the live Python heap, for memory accounting: the bytes and
+ * number of the arenas, then of the blocks outside them. The free-threaded
+ * build gives the pages of the calling thread's heaps for the arenas, and those
+ * of its raw allocations for the rest. Any pointer may be NULL */
+PyAPI_FUNC(void) _PyObject_MemStats(Py_ssize_t *arena_bytes, Py_ssize_t *arena_count,
+                                    Py_ssize_t *raw_bytes, Py_ssize_t *raw_count);

@@ -53,6 +53,13 @@ struct _PyInterpreterFrame {
 };
 
 
+/* Permafrost Engine: see _PyGC_NextBirth */
+#ifdef Py_GIL_DISABLED
+#  define _PyGenObject_BIRTH(prefix) uint64_t prefix##_birth;
+#else
+#  define _PyGenObject_BIRTH(prefix)
+#endif
+
 /* _PyGenObject_HEAD defines the initial segment of generator
    and coroutine objects. */
 #define _PyGenObject_HEAD(prefix)                                           \
@@ -70,6 +77,7 @@ struct _PyInterpreterFrame {
     char prefix##_running_async;                                            \
     /* The frame */                                                         \
     int8_t prefix##_frame_state;                                            \
+    _PyGenObject_BIRTH(prefix)                                              \
     _PyInterpreterFrame prefix##_iframe;                                    \
 
 struct _PyGenObject {
@@ -86,6 +94,7 @@ struct _PyAsyncGenObject {
 };
 
 #undef _PyGenObject_HEAD
+#undef _PyGenObject_BIRTH
 
 
 #ifdef __cplusplus

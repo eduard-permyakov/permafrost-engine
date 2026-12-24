@@ -3464,7 +3464,7 @@ tstate_mimalloc_bind(PyThreadState *tstate)
     size_t debug_offsets[_Py_MIMALLOC_HEAP_COUNT] = {
         [_Py_MIMALLOC_HEAP_OBJECT] = base_offset,
         [_Py_MIMALLOC_HEAP_GC] = base_offset,
-        [_Py_MIMALLOC_HEAP_GC_PRE] = base_offset + 2 * sizeof(PyObject *),
+        [_Py_MIMALLOC_HEAP_GC_PRE] = base_offset + _Py_PREHEADER_WORDS * sizeof(PyObject *),
     };
 
     // Initialize each heap

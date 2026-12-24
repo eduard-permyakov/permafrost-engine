@@ -2240,6 +2240,16 @@ PyGC_SetParallelFor(PyGC_ParallelFor func)
 }
 
 void
+PyGC_SetFrameRoots(PyGC_FrameRoots func)
+{
+}
+
+void
+PyGC_SetFinalizeKey(PyGC_FinalizeKey func)
+{
+}
+
+void
 PyGC_ResetSchedule(void)
 {
     scheduled_full_interval = SCHEDULED_FULL_LEAST;

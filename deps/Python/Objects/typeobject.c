@@ -2631,8 +2631,12 @@ _PyType_AllocNoTrack(PyTypeObject *type, Py_ssize_t nitems)
     }
     obj = (PyObject *)(alloc + presize);
     if (presize) {
+#ifdef Py_GIL_DISABLED
+        _PyObject_InitPreHeader(alloc);
+#else
         ((PyObject **)alloc)[0] = NULL;
         ((PyObject **)alloc)[1] = NULL;
+#endif
     }
     if (PyType_IS_GC(type)) {
         _PyObject_GC_Link(obj);

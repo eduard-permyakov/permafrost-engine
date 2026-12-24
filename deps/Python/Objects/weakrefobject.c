@@ -69,6 +69,7 @@ init_weakref(PyWeakReference *self, PyObject *ob, PyObject *callback)
     self->vectorcall = weakref_vectorcall;
 #ifdef Py_GIL_DISABLED
     self->weakrefs_lock = &WEAKREF_LIST_LOCK(ob);
+    self->wr_birth = _PyGC_NextBirth();
     _PyObject_SetMaybeWeakref(ob);
     _PyObject_SetMaybeWeakref((PyObject *)self);
 #endif
