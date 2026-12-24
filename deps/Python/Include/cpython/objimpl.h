@@ -102,3 +102,20 @@ PyAPI_FUNC(PyObject *) PyUnstable_Object_GC_NewWithExtraData(PyTypeObject *,
  */
 typedef int (*gcvisitobjects_t)(PyObject*, void*);
 PyAPI_FUNC(void) PyUnstable_GC_VisitObjects(gcvisitobjects_t callback, void* arg);
+
+/* Permafrost Engine: collections only where the embedder asks for them. While
+ * deferred, no allocation makes one, nor asks the eval loop for one */
+PyAPI_FUNC(void) PyGC_SetDeferred(int on);
+/* The collection an allocation would have made by now, if any is due */
+PyAPI_FUNC(Py_ssize_t) PyGC_CollectDue(void);
+/* One in any case. How much of the heap it covers goes by the count of the
+ * collections before it, never by that of the allocations */
+PyAPI_FUNC(Py_ssize_t) PyGC_CollectScheduled(void);
+PyAPI_FUNC(void) PyGC_ResetSchedule(void);
+/* Runs func over every index in [0, nitems), in ranges of chunk with both ends
+ * included, maybe on several threads, and returns when all are done. Set while
+ * a full collection may use it; func only reads the objects. The free-threaded
+ * collector makes no use of it yet */
+typedef void (*PyGC_ParallelFor)(void (*func)(int begin, int end, void *arg),
+                                 void *arg, size_t nitems, size_t chunk);
+PyAPI_FUNC(void) PyGC_SetParallelFor(PyGC_ParallelFor func);

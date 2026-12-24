@@ -55,6 +55,10 @@ typedef struct _gc_runtime_state GCState;
 // Automatically choose the generation that needs collecting.
 #define GENERATION_AUTO (-1)
 
+// Permafrost Engine: when set, allocations do not collect; the embedder calls
+// PyGC_CollectDue at points of its choosing instead
+static int deferred = 0;
+
 static inline int
 gc_is_collecting(PyGC_Head *g)
 {
@@ -455,6 +459,8 @@ visit_decref(PyObject *op, void *parent)
     return 0;
 }
 
+static int par_visit_decref(PyObject *op, void *data);
+
 int
 _PyGC_VisitStackRef(_PyStackRef *ref, visitproc visit, void *arg)
 {
@@ -462,7 +468,8 @@ _PyGC_VisitStackRef(_PyStackRef *ref, visitproc visit, void *arg)
     // refcounts when computing the incoming references, but otherwise treat
     // them like normal.
     assert(!PyStackRef_IsTaggedInt(*ref));
-    if (!PyStackRef_RefcountOnObject(*ref) && (visit == visit_decref)) {
+    if (!PyStackRef_RefcountOnObject(*ref)
+        && (visit == visit_decref || visit == par_visit_decref)) {
         return 0;
     }
     Py_VISIT(PyStackRef_AsPyObjectBorrow(*ref));
@@ -647,6 +654,361 @@ move_unreachable(PyGC_Head *young, PyGC_Head *unreachable)
     young->_gc_prev = (uintptr_t)prev;
     // don't let the pollution of the list head's next pointer leak
     unreachable->_gc_next &= ~NEXT_MASK_UNREACHABLE;
+}
+
+/*** Permafrost Engine: a full collection's passes made in parallel ***/
+
+/* The embedder's loop over ranges, set for the collections it may help with */
+static PyGC_ParallelFor parallel_for = NULL;
+
+/* Below this many objects the plain passes are as quick */
+#define PARALLEL_LEAST      20000
+/* Objects to a range */
+#define PARALLEL_CHUNK      1024
+/* A range's stack of objects reached but not looked into, half of which is
+ * handed to the next round when it is full
+ */
+#define MARK_STACK          1024
+#define MARK_BLOCK          (MARK_STACK / 2)
+/* The references given to immortal objects, which no count of theirs reaches */
+#define IMMORTAL_REFS       ((Py_ssize_t)1 << 40)
+
+#define PREV_LOAD(g)        __atomic_load_n(&(g)->_gc_prev, __ATOMIC_RELAXED)
+
+struct par_block {
+    struct par_block *next;
+    int n;
+    PyGC_Head *objs[MARK_BLOCK];
+};
+
+struct par_collect {
+    PyGC_Head *list;
+    PyGC_Head **objs;
+    Py_ssize_t nobjs;
+    /* Per object, whether it was not reached or may be untracked */
+    char *look;
+    struct par_block *blocks;       /* handed over by the round under way */
+    struct par_block **round;       /* those the round takes up */
+    int failed;
+};
+
+struct par_marker {
+    struct par_collect *pc;
+    int n;
+    PyGC_Head *stack[MARK_STACK];
+};
+
+/* The list walked from both its ends at once, by two that take each object by
+ * setting its count, until they meet
+ */
+struct par_gather {
+    PyGC_Head *list;
+    PyGC_Head **objs;       /* room for cap from the front, then cap from the back */
+    Py_ssize_t cap;
+    Py_ssize_t n[2];
+    int full[2];
+};
+
+static void
+par_gather_from(int begin, int end, void *arg)
+{
+    struct par_gather *pg = arg;
+    for (int side = begin; side <= end; side++) {
+        PyGC_Head **out = pg->objs + side * pg->cap;
+        PyGC_Head *gc = side ? GC_PREV(pg->list) : GC_NEXT(pg->list);
+        Py_ssize_t n = 0;
+        while (gc != pg->list) {
+            if (n == pg->cap) {
+                pg->full[side] = 1;
+                break;
+            }
+            uintptr_t prev = PREV_LOAD(gc);
+            if (prev & PREV_MASK_COLLECTING) {
+                break;
+            }
+            PyObject *op = FROM_GC(gc);
+            Py_ssize_t refs = _Py_IsImmortal(op) ? IMMORTAL_REFS : Py_REFCNT(op);
+            uintptr_t counted = (prev & _PyGC_PREV_MASK_FINALIZED)
+                | PREV_MASK_COLLECTING
+                | ((uintptr_t)refs << _PyGC_PREV_SHIFT);
+            if (!__atomic_compare_exchange_n(&gc->_gc_prev, &prev, counted, 0,
+                                             __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                break;
+            }
+            out[n++] = gc;
+            gc = side ? (PyGC_Head *)(prev & _PyGC_PREV_MASK) : GC_NEXT(gc);
+        }
+        pg->n[side] = n;
+    }
+}
+
+/* Puts the list's _gc_prev pointers back, as the forward ones have it */
+static void
+par_relink(PyGC_Head *list)
+{
+    PyGC_Head *prev = list;
+    for (PyGC_Head *gc = GC_NEXT(list); gc != list; gc = GC_NEXT(gc)) {
+        _PyGCHead_SET_PREV(gc, prev);
+        gc_clear_collecting(gc);
+        prev = gc;
+    }
+}
+
+/* Sets the list's gc_refs as update_refs does and fills objs with its objects
+ * in order. Returns how many there are, or -1, with the list as it was, when
+ * there may be more than cap. objs has room for twice as many.
+ */
+static Py_ssize_t
+par_gather(PyGC_Head *list, PyGC_Head **objs, Py_ssize_t cap)
+{
+    struct par_gather pg = { list, objs, cap, {0, 0}, {0, 0} };
+    parallel_for(par_gather_from, &pg, 2, 1);
+    if (pg.full[0] || pg.full[1] || pg.n[0] + pg.n[1] > cap) {
+        par_relink(list);
+        return -1;
+    }
+    for (Py_ssize_t i = 0; i < pg.n[1]; i++) {
+        objs[pg.n[0] + i] = objs[cap + pg.n[1] - 1 - i];
+    }
+    return pg.n[0] + pg.n[1];
+}
+
+static int
+par_visit_decref(PyObject *op, void *data)
+{
+    if (_PyObject_IS_GC(op)) {
+        PyGC_Head *gc = AS_GC(op);
+        if (PREV_LOAD(gc) & PREV_MASK_COLLECTING) {
+            __atomic_fetch_sub(&gc->_gc_prev, (uintptr_t)1 << _PyGC_PREV_SHIFT,
+                               __ATOMIC_RELAXED);
+        }
+    }
+    return 0;
+}
+
+static void
+par_subtract_refs(int begin, int end, void *arg)
+{
+    struct par_collect *pc = arg;
+    for (int i = begin; i <= end; i++) {
+        PyObject *op = FROM_GC(pc->objs[i]);
+        (void) Py_TYPE(op)->tp_traverse(op, par_visit_decref, op);
+    }
+}
+
+static void
+par_hand_over(struct par_marker *m)
+{
+    struct par_block *b = malloc(sizeof(struct par_block));
+    if (b == NULL) {
+        __atomic_store_n(&m->pc->failed, 1, __ATOMIC_RELAXED);
+        m->n -= MARK_BLOCK;
+        return;
+    }
+    b->n = MARK_BLOCK;
+    memcpy(b->objs, m->stack, sizeof(b->objs));
+    memmove(m->stack, m->stack + MARK_BLOCK,
+            (m->n - MARK_BLOCK) * sizeof(m->stack[0]));
+    m->n -= MARK_BLOCK;
+    b->next = __atomic_load_n(&m->pc->blocks, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&m->pc->blocks, &b->next, b, 1,
+                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        ;
+}
+
+/* Whether the caller is the one to look into the object, now known reachable */
+static inline int
+par_take(PyGC_Head *gc)
+{
+    return (PREV_LOAD(gc) & PREV_MASK_COLLECTING)
+        && (__atomic_fetch_and(&gc->_gc_prev, ~PREV_MASK_COLLECTING,
+                               __ATOMIC_RELAXED) & PREV_MASK_COLLECTING);
+}
+
+static int
+par_visit_reachable(PyObject *op, void *data)
+{
+    struct par_marker *m = data;
+    if (_PyObject_IS_GC(op)) {
+        PyGC_Head *gc = AS_GC(op);
+        if (par_take(gc)) {
+            if (m->n == MARK_STACK) {
+                par_hand_over(m);
+            }
+            m->stack[m->n++] = gc;
+        }
+    }
+    return 0;
+}
+
+static void
+par_mark_from(struct par_marker *m)
+{
+    while (m->n > 0) {
+        PyObject *op = FROM_GC(m->stack[--m->n]);
+        (void) Py_TYPE(op)->tp_traverse(op, par_visit_reachable, m);
+    }
+}
+
+static void
+par_mark_roots(int begin, int end, void *arg)
+{
+    struct par_marker m;
+    m.pc = arg;
+    m.n = 0;
+    for (int i = begin; i <= end; i++) {
+        PyGC_Head *gc = m.pc->objs[i];
+        if ((PREV_LOAD(gc) >> _PyGC_PREV_SHIFT) != 0 && par_take(gc)) {
+            m.stack[m.n++] = gc;
+            par_mark_from(&m);
+        }
+    }
+}
+
+static void
+par_mark_blocks(int begin, int end, void *arg)
+{
+    struct par_marker m;
+    m.pc = arg;
+    for (int i = begin; i <= end; i++) {
+        struct par_block *b = m.pc->round[i];
+        m.n = b->n;
+        memcpy(m.stack, b->objs, b->n * sizeof(b->objs[0]));
+        free(b);
+        par_mark_from(&m);
+    }
+}
+
+/* Whether the serial pass has something to do with the object. The untracking
+ * call looks for itself: one missed or taken in vain does no harm.
+ */
+static int
+par_wants_look(PyGC_Head *gc)
+{
+    PyObject *op = FROM_GC(gc);
+    if (gc_is_collecting(gc) || _Py_IsImmortal(op)) {
+        return 1;
+    }
+    if (!PyTuple_CheckExact(op)) {
+        return 0;
+    }
+    for (Py_ssize_t i = 0; i < Py_SIZE(op); i++) {
+        PyObject *elt = PyTuple_GET_ITEM(op, i);
+        if (elt == NULL || _PyObject_GC_MAY_BE_TRACKED(elt)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Puts the _gc_prev pointers back and finds what is left to do */
+static void
+par_find_looks(int begin, int end, void *arg)
+{
+    struct par_collect *pc = arg;
+    for (int i = begin; i <= end; i++) {
+        PyGC_Head *gc = pc->objs[i];
+        pc->look[i] = par_wants_look(gc);
+        _PyGCHead_SET_PREV(gc, i ? pc->objs[i - 1] : pc->list);
+    }
+}
+
+/* Does for the oldest generation what deduce_unreachable and untrack_tuples
+ * do, with the same objects found unreachable: those are moved in the order of
+ * the list, so that nothing depends on how the work was shared. Returns how
+ * many are left in base, or -1, with base as it was, when it did nothing.
+ */
+static Py_ssize_t
+parallel_deduce_unreachable(GCState *gcstate, PyGC_Head *base,
+                            PyGC_Head *unreachable, Py_ssize_t *candidates)
+{
+    struct par_collect pc = { .list = base };
+    Py_ssize_t cap = gcstate->par_cap;
+
+    if (parallel_for == NULL || gcstate->long_lived_total < PARALLEL_LEAST) {
+        return -1;
+    }
+    /* The last full collection's count and all since, with room to spare */
+    while ((pc.nobjs = cap ? par_gather(base, gcstate->par_objs, cap) : -1) < 0) {
+        Py_ssize_t want = cap ? cap * 2 : gcstate->long_lived_total * 2;
+        PyGC_Head **grown = want < INT_MAX / 2
+            ? realloc(gcstate->par_objs, want * 2 * sizeof(*grown)) : NULL;
+        if (grown == NULL) {
+            return -1;
+        }
+        gcstate->par_objs = grown;
+        gcstate->par_cap = cap = want;
+    }
+    pc.objs = gcstate->par_objs;
+    pc.look = malloc(pc.nobjs + 1);
+    if (pc.look == NULL) {
+        par_relink(base);
+        return -1;
+    }
+
+    parallel_for(par_subtract_refs, &pc, pc.nobjs, PARALLEL_CHUNK);
+    parallel_for(par_mark_roots, &pc, pc.nobjs, PARALLEL_CHUNK);
+    while (pc.blocks != NULL && !pc.failed) {
+        int n = 0;
+        for (struct par_block *b = pc.blocks; b != NULL; b = b->next) {
+            n++;
+        }
+        pc.round = malloc(n * sizeof(*pc.round));
+        if (pc.round == NULL) {
+            break;
+        }
+        n = 0;
+        for (struct par_block *b = pc.blocks; b != NULL; b = b->next) {
+            pc.round[n++] = b;
+        }
+        pc.blocks = NULL;
+        parallel_for(par_mark_blocks, &pc, n, 1);
+        free(pc.round);
+    }
+    if (pc.failed || pc.blocks != NULL) {
+        /* Out of memory: the plain passes make it from the start */
+        while (pc.blocks != NULL) {
+            struct par_block *b = pc.blocks;
+            pc.blocks = b->next;
+            free(b);
+        }
+        par_relink(base);
+        free(pc.look);
+        return -1;
+    }
+    parallel_for(par_find_looks, &pc, pc.nobjs, PARALLEL_CHUNK);
+
+    *candidates = pc.nobjs;
+    gc_list_init(unreachable);
+    Py_ssize_t left = pc.nobjs;
+    for (Py_ssize_t i = 0; i < pc.nobjs; i++) {
+        if (!pc.look[i]) {
+            continue;
+        }
+        PyGC_Head *gc = pc.objs[i];
+        PyObject *op = FROM_GC(gc);
+        if (gc_is_collecting(gc)) {
+            gc_list_move(gc, unreachable);
+            left--;
+            continue;
+        }
+        if (_Py_IsImmortal(op)) {
+            _PyObject_GC_UNTRACK(op);
+        }
+        else {
+            _PyTuple_MaybeUntrack(op);
+        }
+        if (!_PyObject_GC_IS_TRACKED(op)) {
+            left--;
+        }
+    }
+    free(pc.look);
+    /* Flagged as move_unreachable leaves them */
+    for (PyGC_Head *gc = GC_NEXT(unreachable), *next; gc != unreachable; gc = next) {
+        next = GC_NEXT(gc);
+        gc->_gc_next |= NEXT_MASK_UNREACHABLE;
+    }
+    return left;
 }
 
 /* In theory, all tuples should be younger than the
@@ -1555,9 +1917,16 @@ gc_collect_main(PyThreadState *tstate, int generation, _PyGC_Reason reason)
     }
     validate_list(old, collecting_clear_unreachable_clear);
 
-    stats.candidates = deduce_unreachable(young, &unreachable);
-
-    untrack_tuples(young);
+    // Permafrost Engine: what the parallel passes left in young, or -1
+    Py_ssize_t left = -1;
+    if (generation == NUM_GENERATIONS - 1) {
+        left = parallel_deduce_unreachable(gcstate, young, &unreachable,
+                                           &stats.candidates);
+    }
+    if (left < 0) {
+        stats.candidates = deduce_unreachable(young, &unreachable);
+        untrack_tuples(young);
+    }
     /* Move reachable objects to next generation. */
     if (young != old) {
         if (generation == NUM_GENERATIONS - 2) {
@@ -1574,7 +1943,7 @@ gc_collect_main(PyThreadState *tstate, int generation, _PyGC_Reason reason)
         // site; the cost is slightly more work for full collections on dicts
         // with only atomic values.
         gcstate->long_lived_pending = 0;
-        gcstate->long_lived_total = gc_list_size(young);
+        gcstate->long_lived_total = left < 0 ? gc_list_size(young) : left;
     }
 
     /* All objects in unreachable are trash, but objects reachable from
@@ -1848,6 +2217,78 @@ PyGC_Collect(void)
     return n;
 }
 
+/*** Permafrost Engine: collections where the embedder asks for them ***/
+
+/* The collections of the middle generation between two scheduled full ones:
+ * doubled after each full one up to the most, so that full collections grow
+ * rare as the heap grows, by a count that no allocation moves
+ */
+#define SCHEDULED_FULL_LEAST 10
+#define SCHEDULED_FULL_MOST 640
+static int scheduled_full_interval = SCHEDULED_FULL_LEAST;
+
+void
+PyGC_SetDeferred(int on)
+{
+    deferred = on;
+}
+
+void
+PyGC_SetParallelFor(PyGC_ParallelFor func)
+{
+    parallel_for = func;
+}
+
+void
+PyGC_ResetSchedule(void)
+{
+    scheduled_full_interval = SCHEDULED_FULL_LEAST;
+}
+
+static Py_ssize_t
+collect_for_embedder(PyThreadState *tstate, int generation)
+{
+    PyObject *exc = _PyErr_GetRaisedException(tstate);
+    Py_ssize_t n = gc_collect_main(tstate, generation, _Py_GC_REASON_MANUAL);
+    _PyErr_SetRaisedException(tstate, exc);
+    return n;
+}
+
+Py_ssize_t
+PyGC_CollectDue(void)
+{
+    PyThreadState *tstate = _PyThreadState_GET();
+    GCState *gcstate = &tstate->interp->gc;
+    struct gc_generation *young = &gcstate->generations[0];
+
+    if (!gcstate->enabled || !young->threshold || young->count <= young->threshold) {
+        return 0;
+    }
+    return collect_for_embedder(tstate, GENERATION_AUTO);
+}
+
+Py_ssize_t
+PyGC_CollectScheduled(void)
+{
+    PyThreadState *tstate = _PyThreadState_GET();
+    GCState *gcstate = &tstate->interp->gc;
+    int generation = 0;
+
+    if (gcstate->generations[NUM_GENERATIONS-1].count > scheduled_full_interval) {
+        generation = NUM_GENERATIONS - 1;
+        if (scheduled_full_interval < SCHEDULED_FULL_MOST) {
+            scheduled_full_interval *= 2;
+        }
+    }
+    else if (gcstate->generations[1].count > gcstate->generations[1].threshold) {
+        generation = 1;
+    }
+    if (!gcstate->enabled) {
+        return 0;
+    }
+    return collect_for_embedder(tstate, generation);
+}
+
 Py_ssize_t
 _PyGC_Collect(PyThreadState *tstate, int generation, _PyGC_Reason reason)
 {
@@ -1924,6 +2365,9 @@ _PyGC_Fini(PyInterpreterState *interp)
     Py_CLEAR(gcstate->callbacks);
     PyMem_RawFree(gcstate->generation_stats);
     gcstate->generation_stats = NULL;
+    free(gcstate->par_objs);
+    gcstate->par_objs = NULL;
+    gcstate->par_cap = 0;
 
     /* Prevent a subtle bug that affects sub-interpreters that use basic
      * single-phase init extensions (m_size == -1).  Those extensions cause objects
@@ -2030,6 +2474,7 @@ _PyObject_GC_Link(PyObject *op)
     gcstate->generations[0].count++; /* number of allocated GC objects */
     if (gcstate->generations[0].count > gcstate->generations[0].threshold &&
         gcstate->enabled &&
+        !deferred &&
         gcstate->generations[0].threshold &&
         !_Py_atomic_load_int_relaxed(&gcstate->collecting) &&
         !_PyErr_Occurred(tstate))
@@ -2042,7 +2487,7 @@ void
 _Py_RunGC(PyThreadState *tstate)
 {
     GCState *gcstate = get_gc_state();
-    if (!gcstate->enabled) {
+    if (!gcstate->enabled || deferred) {
         return;
     }
     gc_collect_main(tstate, GENERATION_AUTO, _Py_GC_REASON_HEAP);

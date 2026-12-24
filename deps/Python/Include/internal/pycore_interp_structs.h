@@ -266,6 +266,9 @@ struct _gc_runtime_state {
     int freeze_active;
 #else
     PyGC_Head *generation0;
+    /* Permafrost Engine: the list of a parallel collection, kept for the next */
+    PyGC_Head **par_objs;
+    Py_ssize_t par_cap;
 #endif
 };
 
