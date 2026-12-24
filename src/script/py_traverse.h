@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2019-2023 Eduard Permyakov 
+ *  Copyright (C) 2019-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -38,22 +38,18 @@
 
 #include <Python.h> /* Must be included first */
 #include <stdbool.h>
-#include "../lib/public/khash.h"
 
-__KHASH_TYPE      (str, khint64_t, const char*)
-__KHASH_PROTOTYPES(str, khint64_t, const char*)
-
-__KHASH_TYPE      (pobj, kh_cstr_t, PyObject*)
-__KHASH_PROTOTYPES(pobj, kh_cstr_t, PyObject*)
-
+/* Walk what the garbage collector sees of the objects reachable from 'root', each once,
+ * depth or breadth first. No attribute is asked for, so that no script code runs. The
+ * walk ends early when 'visit' returns something else than 0. False if there is no memory.
+ */
 bool S_Traverse_DF(PyObject *root, visitproc visit, void *user);
-bool S_Traverse_PrintDF(PyObject *root);
-
 bool S_Traverse_BF(PyObject *root, visitproc visit, void *user);
+
+/* Print a line for each object, indented by its distance from the root */
+bool S_Traverse_PrintDF(PyObject *root);
 bool S_Traverse_PrintBF(PyObject *root);
 
-bool S_Traverse_IndexQualnames(khash_t(str) *inout);
 bool S_Traverse_ReferencesObj(PyObject *root, PyObject *obj, bool *out);
 
 #endif
-

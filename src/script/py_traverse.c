@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2019-2023 Eduard Permyakov 
+ *  Copyright (C) 2019-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -37,296 +37,115 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_TRAVERSE
 
 #include "py_traverse.h"
-#include "../lib/public/pf_string.h"
-#include "../lib/public/queue.h"
-
+#include "../lib/public/khash.h"
+#include "../lib/public/vec.h"
 #include "../perf/public/mem.h"
 
-#undef PF_MALLOC
-#undef PF_CALLOC
-#undef PF_REALLOC
-#define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_SCRIPT, MEM_SUB_SCRIPT_TRAVERSE)
-#define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_SCRIPT, MEM_SUB_SCRIPT_TRAVERSE)
-#define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_SCRIPT, MEM_SUB_SCRIPT_TRAVERSE)
+#include <stdio.h>
 
+KHASH_SET_INIT_INT64(seen)
 
-KHASH_SET_INIT_INT64(id)
-
-struct visit_ctx{
-    khash_t(id) *visited;
-    int          depth;
-    PyObject    *parent;
-    const char  *attrname;
-    void        *user;
+struct entry{
+    PyObject *obj;
+    int       depth;
 };
 
-struct visit_meta{
-    int          depth;
-    PyObject    *parent;
-    const char  *attrname;
+VEC_TYPE(entry, struct entry)
+VEC_IMPL(static inline, entry, struct entry)
+
+struct walk{
+    khash_t(seen) *seen;
+    vec_entry_t    todo;
+    int            depth;
+    bool           failed;
 };
 
 struct contains_ctx{
-    const PyObject *const test;
-    bool                  contains;
+    const PyObject *test;
+    bool            contains;
 };
-
-QUEUE_TYPE(vm, struct visit_meta)
-QUEUE_IMPL(static, vm, struct visit_meta)
-
-QUEUE_TYPE(pobj, PyObject*)
-QUEUE_IMPL(static, pobj, PyObject*)
-
-__KHASH_IMPL(str,  extern, khint64_t, const char*, 1, kh_int_hash_func, kh_int_hash_equal)
-__KHASH_IMPL(pobj, extern, kh_cstr_t, PyObject*,   1, kh_str_hash_func, kh_str_hash_equal)
-
-typedef void (*traversefunc)(PyObject*, visitproc, struct visit_ctx*);
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
 
-static void s_traverse_df(PyObject *root, visitproc visit, struct visit_ctx *ctx)
+static int add_child(PyObject *obj, void *arg)
 {
-    struct visit_ctx saved;
-
-    khiter_t k = kh_get(id, ctx->visited, (uintptr_t)root);
-    if(k != kh_end(ctx->visited))
-        return;
-
-    visit(root, ctx);
-
-    int ret;
-    k = kh_put(id, ctx->visited, (uintptr_t)root, &ret);
-    assert(ret != -1 && ret != 0);
-
-    PyObject *attrs = PyObject_Dir(root);
-    assert(attrs);
-
-    for(int i = 0; i < PyList_Size(attrs); i++) {
-
-        PyObject *attr = PyList_GET_ITEM(attrs, i);
-        assert(PyString_Check(attr));
-        if(!PyObject_HasAttr(root, attr))
-            continue;
-
-        PyObject *child = PyObject_GetAttr(root, attr);
-        assert(child);
-
-        /* When we are the sole owner of something returned by PyObject_GetAttr, it
-         * means that it was a brand new object derived to satisfy this very attribute
-         * lookup. An example of this is a long object's 'denominator' method
-         * which returns a brand new heap-allocated PyObject to satisfy the 
-         * PyObject_GetAttr call. Since in that case the type of the returned 
-         * attribute is the same as that of the parent object (long), we will get
-         * trapped in a cycle of infinite recursion if we traverse down it. So, don't 
-         * recurse down 'derived' attributes, which are fulfilled with a unique 
-         * object on each lookup.
-         */
-        if(child->ob_refcnt == 1) {
-        
-            Py_DECREF(child);
-            continue;
-        }
-
-        /* Push state */
-        saved = *ctx;
-
-        ctx->depth = ctx->depth + 1;
-        ctx->parent = root;
-        ctx->attrname = PyString_AS_STRING(attr);
-
-        s_traverse_df(child, visit, ctx);
-
-        /* Pop state */
-        *ctx = saved;
-
-        assert(child->ob_refcnt > 1);
-        Py_DECREF(child);
-    }
-
-    Py_DECREF(attrs);
+    struct walk *walk = arg;
+    if(kh_get(seen, walk->seen, (uintptr_t)obj) != kh_end(walk->seen))
+        return 0;
+    walk->failed = !vec_entry_push(&walk->todo, (struct entry){obj, walk->depth});
+    return walk->failed;
 }
 
-static void s_traverse_bf(PyObject *root, visitproc visit, struct visit_ctx *ctx)
+static bool traverse(PyObject *root, int (*visit)(PyObject*, int, void*), void *user, bool depth_first)
 {
-    khiter_t k = kh_get(id, ctx->visited, (uintptr_t)root);
-    if(k != kh_end(ctx->visited))
-        return;
+    struct walk walk = {.seen = kh_init(seen)};
+    if(!walk.seen)
+        return false;
+    vec_entry_init(&walk.todo);
+    /* A collection would free objects that are only noted here */
+    int gc = PyGC_Disable();
+    add_child(root, &walk);
 
-    queue_pobj_t frontier;
-    queue_vm_t meta;
+    size_t next = 0;
+    while(!walk.failed && (depth_first ? vec_size(&walk.todo) > 0 : next < vec_size(&walk.todo))) {
 
-    queue_pobj_init(&frontier, 0);
-    queue_vm_init(&meta, 0);
-
-    queue_pobj_push(&frontier, &root);
-
-    struct visit_meta root_meta = {0, NULL, NULL};
-    queue_vm_push(&meta, &root_meta);
-
-    while(queue_size(frontier) > 0) {
-    
-        PyObject *curr = NULL;
-        struct visit_meta curr_meta = {0};
-
-        queue_pobj_pop(&frontier, &curr);
-        queue_vm_pop(&meta, &curr_meta);
-
-        if((k = kh_get(id, ctx->visited, (uintptr_t)curr)) != kh_end(ctx->visited))
-            continue;
-
-        ctx->depth = curr_meta.depth;
-        ctx->parent = curr_meta.parent;
-        ctx->attrname = curr_meta.attrname;
-
-        visit(curr, ctx);
-
+        struct entry curr = depth_first ? vec_entry_pop(&walk.todo) : vec_AT(&walk.todo, next++);
         int ret;
-        k = kh_put(id, ctx->visited, (uintptr_t)curr, &ret);
-        assert(ret != -1 && ret != 0);
-
-        PyObject *attrs = PyObject_Dir(curr);
-        assert(attrs);
-
-        for(int i = 0; i < PyList_Size(attrs); i++) {
-
-            PyObject *attr = PyList_GET_ITEM(attrs, i);
-            assert(PyString_Check(attr));
-            if(!PyObject_HasAttr(curr, attr))
-                continue;
-
-            PyObject *child = PyObject_GetAttr(curr, attr);
-            assert(child);
-
-            if(child->ob_refcnt == 1) {
-            
-                Py_DECREF(child);
-                continue;
-            }
-
-            k = kh_get(id, ctx->visited, (uintptr_t)child);
-            if(k != kh_end(ctx->visited)) {
-            
-                Py_DECREF(child);
-                continue;
-            }
-
-            struct visit_meta child_meta = {
-                curr_meta.depth + 1,     
-                curr,
-                PyString_AS_STRING(attr),
-            };
-
-            queue_pobj_push(&frontier, &child);
-            queue_vm_push(&meta, &child_meta);
-
-            Py_DECREF(child);
+        kh_put(seen, walk.seen, (uintptr_t)curr.obj, &ret);
+        if(ret == 0)
+            continue;
+        if(ret == -1) {
+            walk.failed = true;
+            break;
         }
+        if(visit(curr.obj, curr.depth, user))
+            break;
 
-        Py_DECREF(attrs);
+        size_t first = vec_size(&walk.todo);
+        walk.depth = curr.depth + 1;
+        if(PyObject_IS_GC(curr.obj) && Py_TYPE(curr.obj)->tp_traverse)
+            Py_TYPE(curr.obj)->tp_traverse(curr.obj, add_child, &walk);
+
+        /* The last to be pushed is the first to be popped */
+        for(size_t i = first, j = vec_size(&walk.todo); depth_first && i + 1 < j; i++) {
+            j--;
+            struct entry tmp = vec_AT(&walk.todo, i);
+            vec_AT(&walk.todo, i) = vec_AT(&walk.todo, j);
+            vec_AT(&walk.todo, j) = tmp;
+        }
     }
 
-    queue_pobj_destroy(&frontier);
-    queue_vm_destroy(&meta);
+    if(gc)
+        PyGC_Enable();
+    vec_entry_destroy(&walk.todo);
+    kh_destroy(seen, walk.seen);
+    return !walk.failed;
 }
 
-static int visit_print(PyObject *obj, void *ctx)
+struct plain_visit{
+    visitproc visit;
+    void     *user;
+};
+
+static int visit_plain(PyObject *obj, int depth, void *arg)
 {
-    struct visit_ctx *vctx = ctx; 
-    for(int i = 0; i < vctx->depth; i++)
-        printf("  ");
+    struct plain_visit *plain = arg;
+    return plain->visit(obj, plain->user);
+}
 
-    PyObject *str = PyObject_Repr(obj);
-    assert(str && PyString_Check(str));
-    printf("%s\n", PyString_AS_STRING(str));
-    Py_DECREF(str);
-
+static int visit_print(PyObject *obj, int depth, void *user)
+{
+    printf("%*s<%s at %p>\n", depth * 2, "", Py_TYPE(obj)->tp_name, (void*)obj);
     return 0;
 }
 
-static int visit_index_qualname(PyObject *obj, void *ctx)
+static int visit_contains(PyObject *obj, int depth, void *user)
 {
-    struct visit_ctx *vctx = ctx;
-    khash_t(str) *id_qualname_map = vctx->user;
-
-    char *qname = NULL;
-    uintptr_t id = (uintptr_t)obj;
-    khiter_t k;
-
-    if(!vctx->parent) {
-
-        assert(PyModule_Check(obj)); 
-        qname = pf_strdup(PyModule_GetName(obj));
-
-    }else{
-
-        assert(vctx->attrname);
-        uintptr_t pid = (uintptr_t)vctx->parent;
-
-        k = kh_get(str, id_qualname_map, pid);
-        assert(k != kh_end(id_qualname_map));
-
-        qname = pf_strdup(kh_value(id_qualname_map, k));
-        qname = pf_strapp(qname, ".");
-        qname = pf_strapp(qname, vctx->attrname);
-    }
-
-    k = kh_get(id, vctx->visited, id);
-    assert(k == kh_end(vctx->visited));
-
-    int ret;
-    k = kh_put(str, id_qualname_map, id, &ret);
-    assert(ret != -1);
-    kh_value(id_qualname_map, k) = qname;
-
-    return 0;
-}
-
-static int visit_contains(PyObject *obj, void *ctx)
-{
-    struct visit_ctx *vctx = ctx;
-    struct contains_ctx *cctx = vctx->user;
-
-    if(obj == cctx->test)
-        cctx->contains = true;
-    return 0;
-}
-
-bool s_traverse_bf_with_visited(PyObject *root, visitproc visit, void *user,
-                                khash_t(id) *inout_visited)
-{
-    struct visit_ctx ctx;
-
-    ctx.depth = 0;
-    ctx.user = user;
-    ctx.parent = NULL;
-    ctx.attrname = NULL;
-    ctx.visited = inout_visited;
-
-    s_traverse_bf(root, visit, &ctx);
-    return true;
-}
-
-static bool s_traverse(PyObject *root, visitproc visit, void *user, traversefunc t)
-{
-    int ret = false;
-    struct visit_ctx ctx;
-
-    ctx.visited = kh_init(id);
-    if(!ctx.visited)
-        goto fail_alloc;
-
-    ctx.depth = 0;
-    ctx.user = user;
-    ctx.parent = NULL;
-    ctx.attrname = NULL;
-    t(root, visit, &ctx);
-    ret = true;
-
-    kh_destroy(id, ctx.visited);
-fail_alloc:
-    return ret;
+    struct contains_ctx *ctx = user;
+    ctx->contains = (obj == ctx->test);
+    return ctx->contains;
 }
 
 /*****************************************************************************/
@@ -335,61 +154,29 @@ fail_alloc:
 
 bool S_Traverse_DF(PyObject *root, visitproc visit, void *user)
 {
-    return s_traverse(root, visit, user, s_traverse_df);
+    return traverse(root, visit_plain, &(struct plain_visit){visit, user}, true);
 }
 
 bool S_Traverse_BF(PyObject *root, visitproc visit, void *user)
 {
-    return s_traverse(root, visit, user, s_traverse_bf);
+    return traverse(root, visit_plain, &(struct plain_visit){visit, user}, false);
 }
 
 bool S_Traverse_PrintDF(PyObject *root)
 {
-    return S_Traverse_DF(root, visit_print, NULL);
+    return traverse(root, visit_print, NULL, true);
 }
 
 bool S_Traverse_PrintBF(PyObject *root)
 {
-    return S_Traverse_BF(root, visit_print, NULL);
-}
-
-bool S_Traverse_IndexQualnames(khash_t(str) *inout)
-{
-    PyObject *modules_dict = PySys_GetObject("modules"); /* borrowed */
-    assert(modules_dict);
-    bool ret = false;
-
-    khash_t(id) *visited = kh_init(id);
-    if(!visited)
-        goto fail_alloc;
-
-    PyObject *key, *value;
-    Py_ssize_t pos = 0;
-
-    while (PyDict_Next(modules_dict, &pos, &key, &value)) {
-
-        if(!PyModule_Check(value))
-            continue;
-        bool ret = s_traverse_bf_with_visited(value, visit_index_qualname, 
-                                              inout, visited);
-        if(!ret)
-            goto fail_traverse;
-    }
-
-    ret = true;
-fail_traverse:
-    kh_destroy(id, visited);
-fail_alloc:
-    return ret;
+    return traverse(root, visit_print, NULL, false);
 }
 
 bool S_Traverse_ReferencesObj(PyObject *root, PyObject *obj, bool *out)
 {
-    struct contains_ctx cctx = {obj, false};
-    bool ret = S_Traverse_DF(root, visit_contains, &cctx);
-    if(!ret)
+    struct contains_ctx ctx = {obj, false};
+    if(!traverse(root, visit_contains, &ctx, true))
         return false;
-    *out = cctx.contains;
+    *out = ctx.contains;
     return true;
 }
-

@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2019-2023 Eduard Permyakov 
+ *  Copyright (C) 2019-2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -36,94 +36,46 @@
 #ifndef PRIVATE_TYPES_H
 #define PRIVATE_TYPES_H
 
+/* The interpreter's structs as the pickler needs them. Those which CPython has in its
+ * internal headers come from there. Those which a single .c file of its keeps to itself
+ * are copied here from 3.15.3; the table of kinds in py_pickle.c gives the size of each,
+ * and S_Pickle_Init refuses to go on when a type's tp_basicsize is another.
+ */
+
 #include <Python.h>
-#include <../Objects/stringlib/stringdefs.h>
+#include <frameobject.h>
 
-/* from Objects/descrobject.c */
+#if PY_VERSION_HEX < 0x030F0000 || PY_VERSION_HEX >= 0x03100000
+#error "The copies in this file are of CPython 3.15"
+#endif
+
+#ifndef Py_BUILD_CORE
+#define Py_BUILD_CORE
+#endif
+
+#include <internal/pycore_code.h>
+#include <internal/pycore_context.h>
+#include <internal/pycore_descrobject.h>
+#include <internal/pycore_dict.h>
+#include <internal/pycore_function.h>
+#include <internal/pycore_interp.h>
+#include <internal/pycore_list.h>
+#include <internal/pycore_moduleobject.h>
+#include <internal/pycore_object.h>
+#include <internal/pycore_range.h>
+#include <internal/pycore_setobject.h>
+#include <internal/pycore_tuple.h>
+#include <internal/pycore_typeobject.h>
+#include <internal/pycore_unicodeobject.h>
+#include <internal/pycore_weakref.h>
+
+/* from Objects/iterobject.c */
 typedef struct {
     PyObject_HEAD
-    PyObject *dict;
-} proxyobject;
-
-/* from Objects/descrobject.c */
-typedef struct {
-    PyObject_HEAD
-    PyWrapperDescrObject *descr;
-    PyObject *self;
-} wrapperobject;
-
-/* from Objects/typeobject.c */
-typedef struct {
-    PyObject_HEAD
-    PyTypeObject *type;
-    PyObject *obj;
-    PyTypeObject *obj_type;
-} superobject;
-
-/* from Objects/rangeobject.c */
-typedef struct {
-    PyObject_HEAD
-    long        start;
-    long        step;
-    long        len;
-} rangeobject;
-
-/* from Objects/funcobject.c */
-typedef struct {
-    PyObject_HEAD
-    PyObject *sm_callable;
-} staticmethod;
-
-/* from Objects/bufferobject.c */
-typedef struct {
-    PyObject_HEAD
-    PyObject *b_base;
-    void *b_ptr;
-    Py_ssize_t b_size;
-    Py_ssize_t b_offset;
-    int b_readonly;
-    long b_hash;
-} PyBufferObject;
-
-/* from Objects/descrobject.c */
-typedef struct {
-    PyObject_HEAD
-    PyObject *prop_get;
-    PyObject *prop_set;
-    PyObject *prop_del;
-    PyObject *prop_doc;
-    int getter_doc;
-} propertyobject;
-
-/* from Objects/enumobject.c */
-typedef struct {
-    PyObject_HEAD
-    Py_ssize_t en_index;           /* current index of enumeration */
-    PyObject* en_sit;          /* secondary iterator of enumeration */
-    PyObject* en_result;           /* result tuple  */
-    PyObject* en_longindex;        /* index for sequences >= PY_SSIZE_T_MAX */
-} enumobject;
-
-/* from Objects/enumobject.c */
-typedef struct {
-    PyObject_HEAD
-    Py_ssize_t      index;
-    PyObject* seq;
-} reversedobject;
-
-/* from Modules/zipimport.c */
-struct _zipimporter {
-    PyObject_HEAD
-    PyObject *archive;  /* pathname of the Zip archive */
-    PyObject *prefix;   /* file prefix: "a/sub/directory/" */
-    PyObject *files;    /* dict with file info {path: toc_entry} */
-};
-
-/* from Objects/dictobject.c */
-typedef struct {
-    PyObject_HEAD
-    PyDictObject *dv_dict;
-} dictviewobject;
+    Py_ssize_t it_index;  /* -1 when iterator is exhausted */
+    PyObject *it_seq; /* Set to NULL when iterator is exhausted
+                         (in the default build) */
+} seqiterobject;
 
 /* from Objects/iterobject.c */
 typedef struct {
@@ -135,9 +87,59 @@ typedef struct {
 /* from Objects/iterobject.c */
 typedef struct {
     PyObject_HEAD
-    long      it_index;
-    PyObject *it_seq; /* Set to NULL when iterator is exhausted */
-} seqiterobject;
+    PyObject *wrapped;
+    PyObject *default_value;
+} anextawaitableobject;
+
+/* from Objects/listobject.c */
+typedef struct {
+    PyObject_HEAD
+    Py_ssize_t it_index;
+    PyListObject *it_seq; /* Set to NULL when iterator is exhausted */
+} listreviterobject;
+
+/* from Objects/rangeobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *start;
+    PyObject *step;
+    PyObject *len;
+} longrangeiterobject;
+
+/* from Objects/rangeobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *start;
+    PyObject *stop;
+    PyObject *step;
+    PyObject *length;
+} rangeobject;
+
+/* from Objects/enumobject.c */
+typedef struct {
+    PyObject_HEAD
+    Py_ssize_t en_index;           /* current index of enumeration */
+    PyObject* en_sit;              /* secondary iterator of enumeration */
+    PyObject* en_result;           /* result tuple  */
+    PyObject* en_longindex;        /* index for sequences >= PY_SSIZE_T_MAX */
+    PyObject* one;                 /* borrowed reference */
+} enumobject;
+
+/* from Objects/enumobject.c */
+typedef struct {
+    PyObject_HEAD
+    Py_ssize_t      index;
+    PyObject* seq;
+} reversedobject;
+
+/* from Objects/setobject.c */
+typedef struct {
+    PyObject_HEAD
+    PySetObject *si_set; /* Set to NULL when iterator is exhausted */
+    Py_ssize_t si_used;
+    Py_ssize_t si_pos;
+    Py_ssize_t len;
+} setiterobject;
 
 /* from Objects/dictobject.c */
 typedef struct {
@@ -149,79 +151,646 @@ typedef struct {
     Py_ssize_t len;
 } dictiterobject;
 
-/* from Objects/setobject.c */
+/* from Objects/bytesobject.c */
 typedef struct {
     PyObject_HEAD
-    PySetObject *si_set; /* Set to NULL when iterator is exhausted */
-    Py_ssize_t si_used;
-    Py_ssize_t si_pos;
-    Py_ssize_t len;
-} setiterobject;
+    Py_ssize_t it_index;
+    PyBytesObject *it_seq; /* Set to NULL when iterator is exhausted */
+} striterobject;
 
-/* from Objects/stringlib/string_format.h */
-
-typedef struct {
-    STRINGLIB_CHAR *ptr;
-    STRINGLIB_CHAR *end;
-} SubString;
-
-typedef struct {
-    /* the entire string we're parsing.  we assume that someone else
-       is managing its lifetime, and that it will exist for the
-       lifetime of the iterator.  can be empty */
-    SubString str;
-
-    /* pointer to where we are inside field_name */
-    STRINGLIB_CHAR *ptr;
-} FieldNameIterator;
-
+/* from Objects/bytearrayobject.c */
 typedef struct {
     PyObject_HEAD
+    Py_ssize_t it_index;
+    PyByteArrayObject *it_seq; /* Set to NULL when iterator is exhausted */
+} bytesiterobject;
 
-    STRINGLIB_OBJECT *str;
-
-    FieldNameIterator it_field;
-} fieldnameiterobject;
-
-typedef struct {
-    SubString str;
-} MarkupIterator;
-
+/* from Objects/unicodeobject.c */
 typedef struct {
     PyObject_HEAD
+    Py_ssize_t it_index;
+    PyObject *it_seq;    /* Set to NULL when iterator is exhausted */
+} unicodeiterobject;
 
-    STRINGLIB_OBJECT *str;
+/* from Objects/genericaliasobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *origin;
+    PyObject *args;
+    PyObject *parameters;
+    PyObject *weakreflist;
+    // Whether we're a starred type, e.g. *tuple[int].
+    bool starred;
+    vectorcallfunc vectorcall;
+} gaobject;
 
-    MarkupIterator it_markup;
-} formatteriterobject;
+/* from Objects/genericaliasobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *obj;  /* Set to NULL when iterator is exhausted */
+} gaiterobject;
 
-/* from Modules/operator.c */
+/* from Objects/unionobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *args;  // all args (tuple)
+    PyObject *hashable_args;  // frozenset or NULL
+    PyObject *unhashable_args;  // tuple or NULL
+    PyObject *parameters;
+    PyObject *weakreflist;
+} unionobject;
 
+/* from Objects/typevarobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *name;
+    PyObject *bound;
+    PyObject *evaluate_bound;
+    PyObject *constraints;
+    PyObject *evaluate_constraints;
+    PyObject *default_value;
+    PyObject *evaluate_default;
+    bool covariant;
+    bool contravariant;
+    bool infer_variance;
+} typevarobject;
+
+/* from Objects/typevarobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *name;
+    PyObject *bound;
+    PyObject *default_value;
+    PyObject *evaluate_default;
+    bool covariant;
+    bool contravariant;
+    bool infer_variance;
+} typevartupleobject;
+
+/* from Objects/typevarobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *name;
+    PyObject *bound;
+    PyObject *default_value;
+    PyObject *evaluate_default;
+    bool covariant;
+    bool contravariant;
+    bool infer_variance;
+} paramspecobject;
+
+/* from Objects/typevarobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *name;
+    PyObject *qualname;
+    PyObject *type_params;
+    PyObject *compute_value;
+    PyObject *value;
+    PyObject *module;
+} typealiasobject;
+
+/* from Objects/typevarobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *value;
+} constevaluatorobject;
+
+/* from Objects/typevarobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *__origin__;
+} paramspecattrobject;
+
+/* from Objects/descrobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *mapping;
+} mappingproxyobject;
+
+/* from Objects/descrobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyWrapperDescrObject *descr;
+    PyObject *self;
+} wrapperobject;
+
+/* from Objects/funcobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *cm_callable;
+    PyObject *cm_dict;
+} classmethod;
+
+/* from Objects/funcobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *sm_callable;
+    PyObject *sm_dict;
+} staticmethod;
+
+/* from Objects/typeobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyTypeObject *type;
+    PyObject *obj;
+    PyTypeObject *obj_type;
+} superobject;
+
+/* from Objects/memoryobject.c */
+typedef struct {
+    PyObject_HEAD
+    Py_ssize_t it_index;
+    PyMemoryViewObject *it_seq; // Set to NULL when iterator is exhausted
+    Py_ssize_t it_length;
+    const char *it_fmt;
+} memoryiterobject;
+
+/* from Objects/sentinelobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *name;
+    PyObject *module;
+    PyObject *repr;
+} sentinelobject;
+
+/* from Objects/lazyimportobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *lz_builtins;  // Roots own the mapping; projections retain the root.
+    // A root stores its absolute name (PyUnicode) in lz_from, and original
+    // fromlist in lz_attr.
+    // A projection stores its source placeholder (a PyLazyImportObject)
+    // in lz_from, and the attribute to import from (PyUnicode) it in lz_attr.
+    PyObject *lz_from;
+    PyObject *lz_attr;
+    // Declaration location.
+    PyCodeObject *lz_code;
+    int lz_instr_offset;
+    // The root was accessed, so its declared path requires import semantics.
+    int lz_active;
+} PyLazyImportObject;
+
+/* from Objects/templateobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *stringsiter;
+    PyObject *interpolationsiter;
+    int from_strings;
+} templateiterobject;
+
+/* from Objects/templateobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *strings;
+    PyObject *interpolations;
+} templateobject;
+
+/* from Objects/interpolationobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *value;
+    PyObject *expression;
+    PyObject *conversion;
+    PyObject *format_spec;
+} interpolationobject;
+
+/* from Objects/namespaceobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *ns_dict;
+} _PyNamespaceObject;
+
+/* from Objects/odictobject.c */
+typedef struct _odictnode _ODictNode;
+struct _odictnode {
+    PyObject *key;
+    Py_hash_t hash;
+    _ODictNode *next;
+    _ODictNode *prev;
+};
+struct _odictobject {
+    PyDictObject od_dict;
+    _ODictNode *od_first;
+    _ODictNode *od_last;
+    _ODictNode **od_fast_nodes;
+    Py_ssize_t od_fast_nodes_size;
+    void *od_resize_sentinel;
+    size_t od_state;
+    PyObject *od_inst_dict;
+    PyObject *od_weakreflist;
+};
+
+/* from Objects/odictobject.c */
+typedef struct {
+    PyObject_HEAD
+    int kind;
+    PyODictObject *di_odict;
+    Py_ssize_t di_size;
+    size_t di_state;
+    PyObject *di_current;
+    PyObject *di_result; /* reusable result tuple for iteritems */
+} odictiterobject;
+
+/* from Python/bltinmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *func;
+    PyObject *it;
+} filterobject;
+
+/* from Python/bltinmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *iters;
+    PyObject *func;
+    int strict;
+} mapobject;
+
+/* from Python/bltinmodule.c */
+typedef struct {
+    PyObject_HEAD
+    Py_ssize_t tuplesize;
+    PyObject *ittuple;     /* tuple of iterators */
+    PyObject *result;
+    int strict;
+} zipobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *it;
+    Py_ssize_t batch_size;
+    bool strict;
+} batchedobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *it;
+    PyObject *old;
+    PyObject *result;
+} pairwiseobject;
+
+typedef struct itertools_state itertools_state;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *it;
+    PyObject *keyfunc;
+    PyObject *tgtkey;
+    PyObject *currkey;
+    PyObject *currvalue;
+    const void *currgrouper;  /* borrowed reference */
+    itertools_state *state;
+} groupbyobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *parent;
+    PyObject *tgtkey;
+} _grouperobject;
+
+/* from Objects/typeobject.c */
+static inline PyMemberDef *_PyHeapType_GET_MEMBERS(PyHeapTypeObject *type)
+{
+    return PyObject_GetItemData((PyObject*)type);
+}
+
+#define LINKCELLS 57
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *it;
+    int numread;                /* 0 <= numread <= LINKCELLS */
+    int running;
+    PyObject *nextlink;
+    PyObject *(values[LINKCELLS]);
+} teedataobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    teedataobject *dataobj;
+    int index;                  /* 0 <= index <= LINKCELLS */
+    PyObject *weakreflist;
+    itertools_state *state;
+} teeobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *it;
+    PyObject *saved;
+    Py_ssize_t index;
+} cycleobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *func;
+    PyObject *it;
+    long start;
+} dropwhileobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *func;
+    PyObject *it;
+    long stop;
+} takewhileobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *it;
+    Py_ssize_t next;
+    Py_ssize_t stop;
+    Py_ssize_t step;
+    Py_ssize_t cnt;
+} isliceobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *func;
+    PyObject *it;
+} starmapobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *source;                   /* Iterator over input iterables */
+    PyObject *active;                   /* Currently running input iterator */
+} chainobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *pools;        /* tuple of pool tuples */
+    Py_ssize_t *indices;    /* one index per pool */
+    PyObject *result;       /* most recently returned result tuple */
+    int stopped;            /* set to 1 when the iterator is exhausted */
+} productobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *pool;         /* input converted to a tuple */
+    Py_ssize_t *indices;    /* one index per result element */
+    PyObject *result;       /* most recently returned result tuple */
+    Py_ssize_t r;           /* size of result tuple */
+    int stopped;            /* set to 1 when the iterator is exhausted */
+} combinationsobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *pool;         /* input converted to a tuple */
+    Py_ssize_t *indices;    /* one index per result element */
+    PyObject *result;       /* most recently returned result tuple */
+    Py_ssize_t r;           /* size of result tuple */
+    int stopped;            /* set to 1 when the cwr iterator is exhausted */
+} cwrobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *pool;         /* input converted to a tuple */
+    Py_ssize_t *indices;    /* one index per element in the pool */
+    Py_ssize_t *cycles;     /* one rollover counter per element in the result */
+    PyObject *result;       /* most recently returned result tuple */
+    Py_ssize_t r;           /* size of result tuple */
+    int stopped;            /* set to 1 when the iterator is exhausted */
+} permutationsobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *total;
+    PyObject *it;
+    PyObject *binop;
+    PyObject *initial;
+    itertools_state *state;
+} accumulateobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *data;
+    PyObject *selectors;
+} compressobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *func;
+    PyObject *it;
+} filterfalseobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    Py_ssize_t cnt;
+    PyObject *long_cnt;
+    PyObject *long_step;
+} countobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *element;
+    Py_ssize_t cnt;
+} repeatobject;
+
+/* from Modules/itertoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    Py_ssize_t tuplesize;
+    Py_ssize_t numactive;
+    PyObject *ittuple;                  /* tuple of iterators */
+    PyObject *result;
+    PyObject *fillvalue;
+} ziplongestobject;
+
+/* from Modules/_collectionsmodule.c */
+#define BLOCKLEN 64
+#define CENTER ((BLOCKLEN - 1) / 2)
+#define MAXFREEBLOCKS 16
+typedef struct BLOCK {
+    struct BLOCK *leftlink;
+    PyObject *data[BLOCKLEN];
+    struct BLOCK *rightlink;
+} block;
+typedef struct {
+    PyObject_VAR_HEAD
+    block *leftblock;
+    block *rightblock;
+    Py_ssize_t leftindex;       /* 0 <= leftindex < BLOCKLEN */
+    Py_ssize_t rightindex;      /* 0 <= rightindex < BLOCKLEN */
+    size_t state;               /* incremented whenever the indices move */
+    Py_ssize_t maxlen;          /* maxlen is -1 for unbounded deques */
+    Py_ssize_t numfreeblocks;
+    block *freeblocks[MAXFREEBLOCKS];
+    PyObject *weakreflist;
+} dequeobject;
+
+/* from Modules/_collectionsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    block *b;
+    Py_ssize_t index;
+    dequeobject *deque;
+    size_t state;          /* state when the iterator is created */
+    Py_ssize_t counter;    /* number of items remaining for iteration */
+} dequeiterobject;
+
+/* from Modules/_collectionsmodule.c */
+typedef struct {
+    PyDictObject dict;
+    PyObject *default_factory;
+} defdictobject;
+
+/* from Modules/_collectionsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    Py_ssize_t index;
+    PyObject* doc;
+} _tuplegetterobject;
+
+/* from Modules/_functoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *fn;
+    PyObject *args;
+    PyObject *kw;
+    PyObject *dict;        /* __dict__ */
+    PyObject *weakreflist; /* List of weak references */
+    PyObject *placeholder; /* Placeholder for positional arguments */
+    Py_ssize_t phcount;    /* Number of placeholders */
+    vectorcallfunc vectorcall;
+} partialobject;
+
+/* from Modules/_functoolsmodule.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *cmp;
+    PyObject *object;
+} keyobject;
+
+/* from Modules/_functoolsmodule.c */
+typedef struct lru_list_elem {
+    PyObject_HEAD
+    struct lru_list_elem *prev, *next;  /* borrowed links */
+    Py_hash_t hash;
+    PyObject *key, *result;
+} lru_list_elem;
+
+/* from Modules/_functoolsmodule.c */
+typedef struct lru_cache_object {
+    lru_list_elem root;         /* includes PyObject_HEAD */
+    ternaryfunc wrapper;
+    int typed;
+    PyObject *cache;
+    Py_ssize_t hits;
+    PyObject *func;
+    Py_ssize_t maxsize;
+    Py_ssize_t misses;
+    PyObject *kwd_mark;
+    PyTypeObject *lru_list_elem_type;
+    PyObject *cache_info_type;
+    PyObject *dict;
+    PyObject *weakreflist;
+} lru_cache_object;
+
+/* from Modules/_operator.c */
 typedef struct {
     PyObject_HEAD
     Py_ssize_t nitems;
     PyObject *item;
+    Py_ssize_t index; // -1 unless *item* is a single non-negative integer index
+    vectorcallfunc vectorcall;
 } itemgetterobject;
 
+/* from Modules/_operator.c */
 typedef struct {
     PyObject_HEAD
     Py_ssize_t nattrs;
     PyObject *attr;
+    vectorcallfunc vectorcall;
 } attrgetterobject;
 
+/* from Modules/_operator.c */
 typedef struct {
     PyObject_HEAD
     PyObject *name;
     PyObject *args;
     PyObject *kwds;
+    PyObject *vectorcall_args;
+    PyObject *vectorcall_kwnames;
+    vectorcallfunc vectorcall;
 } methodcallerobject;
 
-/* from Objects/moduleobject.c */
+/* from Modules/arraymodule.c */
+struct arrayobject;
+struct arraydescr {
+    char typecode[3];
+    int itemsize;
+    PyObject * (*getitem)(struct arrayobject *, Py_ssize_t);
+    int (*setitem)(struct arrayobject *, Py_ssize_t, PyObject *);
+    int (*compareitems)(const void *, const void *, Py_ssize_t);
+    int is_integer_type;
+    int is_signed;
+};
+typedef struct arrayobject {
+    PyObject_VAR_HEAD
+    char *ob_item;
+    Py_ssize_t allocated;
+    const struct arraydescr *ob_descr;
+    PyObject *weakreflist;
+    Py_ssize_t ob_exports;
+} arrayobject;
 
+/* from Modules/arraymodule.c */
 typedef struct {
     PyObject_HEAD
-    PyObject *md_dict;
-} PyModuleObject;
+    Py_ssize_t index;
+    arrayobject *ao;
+    PyObject* (*getitem)(struct arrayobject *, Py_ssize_t);
+} arrayiterobject;
+
+/* from Modules/_abc.c */
+typedef struct {
+    PyObject_HEAD
+    /* These sets of weak references are lazily created. Once created, they
+       will point to the same sets until the ABCMeta object is destroyed or
+       cleared, both of which will only happen while the object is visible to a
+       single thread. */
+    PyObject *_abc_registry;
+    PyObject *_abc_cache;
+    PyObject *_abc_negative_cache;
+    uint64_t _abc_negative_cache_version;
+} _abc_data;
+
+/* from Modules/_datetimemodule.c */
+typedef struct
+{
+    PyObject_HEAD
+    PyObject *offset;
+    PyObject *name;
+} PyDateTime_TimeZone;
+
+#define RANDOM_N 624
+
+/* from Modules/_randommodule.c */
+typedef struct {
+    PyObject_HEAD
+    int index;
+    uint32_t state[RANDOM_N];
+} RandomObject;
 
 #endif
-
