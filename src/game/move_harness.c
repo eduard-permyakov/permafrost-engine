@@ -227,7 +227,9 @@ static void move_marker_add(vec3_t pos, bool attack)
     vec_entity_push(&s_move_markers, uid);
 }
 
-/* Whether the unit does damage: one that does not is only ever moved */
+/* Whether the unit does damage. Those that do not are only moved when ordered by themselves:
+ * among fighters they attack-move as well, which has them keep their distance from the enemy
+ */
 static bool has_attack(uint32_t uid)
 {
     return (G_FlagsGet(uid) & ENTITY_FLAG_COMBATABLE) && (G_Combat_GetBaseDamage(uid) > 0);
@@ -269,7 +271,7 @@ static void move_order(const vec_entity_t *sel, bool attack, vec3_t mouse_coord,
 
         if(flags & ENTITY_FLAG_COMBATABLE) {
             G_Combat_SetStance(curr, 
-                (attack && has_attack(curr)) ? COMBAT_STANCE_AGGRESSIVE : COMBAT_STANCE_NO_ENGAGEMENT);
+                attack ? COMBAT_STANCE_AGGRESSIVE : COMBAT_STANCE_NO_ENGAGEMENT);
         }
     }
 
