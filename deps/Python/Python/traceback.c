@@ -2,6 +2,7 @@
 /* Traceback implementation */
 
 #include "Python.h"
+#include "pycore_pf_embed.h"      // _PyPF_SourceLine()
 #include "pycore_call.h"          // _PyObject_CallMethodFormat()
 #include "pycore_fileutils.h"     // _Py_BEGIN_SUPPRESS_IPH
 #include "pycore_frame.h"         // PyFrameObject
@@ -373,96 +374,6 @@ error:
     _PyErr_ChainExceptions1(exc);
 }
 
-static PyObject *
-_Py_FindSourceFile(PyObject *filename, char* namebuf, size_t namelen, PyObject *io)
-{
-    Py_ssize_t i;
-    PyObject *binary;
-    PyObject *v;
-    Py_ssize_t npath;
-    size_t taillen;
-    PyObject *syspath;
-    PyObject *path;
-    const char* tail;
-    PyObject *filebytes;
-    const char* filepath;
-    Py_ssize_t len;
-    PyObject* result;
-    PyObject *open = NULL;
-
-    filebytes = PyUnicode_EncodeFSDefault(filename);
-    if (filebytes == NULL) {
-        PyErr_Clear();
-        return NULL;
-    }
-    filepath = PyBytes_AS_STRING(filebytes);
-
-    /* Search tail of filename in sys.path before giving up */
-    tail = strrchr(filepath, SEP);
-    if (tail == NULL)
-        tail = filepath;
-    else
-        tail++;
-    taillen = strlen(tail);
-
-    PyThreadState *tstate = _PyThreadState_GET();
-    if (PySys_GetOptionalAttr(&_Py_ID(path), &syspath) < 0) {
-        PyErr_Clear();
-        goto error;
-    }
-    if (syspath == NULL || !PyList_Check(syspath)) {
-        goto error;
-    }
-    npath = PyList_Size(syspath);
-
-    open = PyObject_GetAttr(io, &_Py_ID(open));
-    if (open == NULL) {
-        goto error;
-    }
-    for (i = 0; i < npath; i++) {
-        v = PyList_GetItem(syspath, i);
-        if (v == NULL) {
-            PyErr_Clear();
-            break;
-        }
-        if (!PyUnicode_Check(v))
-            continue;
-        path = PyUnicode_EncodeFSDefault(v);
-        if (path == NULL) {
-            PyErr_Clear();
-            continue;
-        }
-        len = PyBytes_GET_SIZE(path);
-        if (len + 1 + (Py_ssize_t)taillen >= (Py_ssize_t)namelen - 1) {
-            Py_DECREF(path);
-            continue; /* Too long */
-        }
-        strcpy(namebuf, PyBytes_AS_STRING(path));
-        Py_DECREF(path);
-        if (strlen(namebuf) != (size_t)len)
-            continue; /* v contains '\0' */
-        if (len > 0 && namebuf[len-1] != SEP)
-            namebuf[len++] = SEP;
-        strcpy(namebuf+len, tail);
-
-        binary = _PyObject_CallMethodFormat(tstate, open, "ss", namebuf, "rb");
-        if (binary != NULL) {
-            result = binary;
-            goto finally;
-        }
-        PyErr_Clear();
-    }
-    goto error;
-
-error:
-    result = NULL;
-finally:
-    Py_XDECREF(open);
-    Py_XDECREF(syspath);
-    Py_DECREF(filebytes);
-    return result;
-}
-
 /* Writes indent spaces. Returns 0 on success and non-zero on failure.
  */
 int
@@ -486,104 +397,17 @@ static int
 display_source_line(PyObject *f, PyObject *filename, int lineno, int indent,
                     int *truncation, PyObject **line)
 {
-    int fd;
     int i;
-    char *found_encoding;
-    const char *encoding;
-    PyObject *io;
-    PyObject *binary;
-    PyObject *fob = NULL;
-    PyObject *lineobj = NULL;
-    PyObject *res;
-    char buf[MAXPATHLEN+1];
     int kind;
     const void *data;
 
-    /* open the file */
     if (filename == NULL)
         return 0;
 
-    /* Do not attempt to open things like <string> or <stdin> */
-    assert(PyUnicode_Check(filename));
-    if (PyUnicode_READ_CHAR(filename, 0) == '<') {
-        Py_ssize_t len = PyUnicode_GET_LENGTH(filename);
-        if (len > 0 && PyUnicode_READ_CHAR(filename, len - 1) == '>') {
-            return 0;
-        }
-    }
-
-    io = PyImport_ImportModule("io");
-    if (io == NULL) {
-        return -1;
-    }
-
-    binary = _PyObject_CallMethod(io, &_Py_ID(open), "Os", filename, "rb");
-    if (binary == NULL) {
-        PyErr_Clear();
-
-        binary = _Py_FindSourceFile(filename, buf, sizeof(buf), io);
-        if (binary == NULL) {
-            Py_DECREF(io);
-            return -1;
-        }
-    }
-
-    /* use the right encoding to decode the file as unicode */
-    fd = PyObject_AsFileDescriptor(binary);
-    if (fd < 0) {
-        Py_DECREF(io);
-        Py_DECREF(binary);
+    /* Permafrost Engine: the embedder reads the file, if scripts may */
+    PyObject *lineobj = _PyPF_SourceLine(filename, lineno);
+    if (lineobj == NULL) {
         return 0;
-    }
-    found_encoding = _PyTokenizer_FindEncodingFilename(fd, filename);
-    if (found_encoding == NULL)
-        PyErr_Clear();
-    encoding = (found_encoding != NULL) ? found_encoding : "utf-8";
-    /* Reset position */
-    if (lseek(fd, 0, SEEK_SET) == (off_t)-1) {
-        Py_DECREF(io);
-        Py_DECREF(binary);
-        PyMem_Free(found_encoding);
-        return 0;
-    }
-    fob = _PyObject_CallMethod(io, &_Py_ID(TextIOWrapper),
-                               "Os", binary, encoding);
-    Py_DECREF(io);
-    PyMem_Free(found_encoding);
-
-    if (fob == NULL) {
-        PyErr_Clear();
-
-        res = PyObject_CallMethodNoArgs(binary, &_Py_ID(close));
-        Py_DECREF(binary);
-        if (res)
-            Py_DECREF(res);
-        else
-            PyErr_Clear();
-        return 0;
-    }
-    Py_DECREF(binary);
-
-    /* get the line number lineno */
-    for (i = 0; i < lineno; i++) {
-        Py_XDECREF(lineobj);
-        lineobj = PyFile_GetLine(fob, -1);
-        if (!lineobj) {
-            PyErr_Clear();
-            break;
-        }
-    }
-    res = PyObject_CallMethodNoArgs(fob, &_Py_ID(close));
-    if (res) {
-        Py_DECREF(res);
-    }
-    else {
-        PyErr_Clear();
-    }
-    Py_DECREF(fob);
-    if (!lineobj || !PyUnicode_Check(lineobj)) {
-        Py_XDECREF(lineobj);
-        return -1;
     }
 
     if (line) {

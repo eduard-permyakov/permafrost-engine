@@ -1884,7 +1884,8 @@ gc_collect_main(PyThreadState *tstate, int generation, _PyGC_Reason reason)
 
     stats.heap_size = gcstate->heap_size;
     // ignore error: don't interrupt the GC if reading the clock fails
-    (void)PyTime_PerfCounterRaw(&stats.ts_start);
+    /* Permafrost Engine: scripts can see the statistics, so no clock is read */
+    stats.ts_start = 0;
     if (gcstate->debug & _PyGC_DEBUG_STATS) {
         PySys_WriteStderr("gc: collecting generation %d...\n", generation);
         show_stats_each_generations(gcstate);
@@ -2004,7 +2005,7 @@ gc_collect_main(PyThreadState *tstate, int generation, _PyGC_Reason reason)
     else {
         stats.uncollectable = gc_list_size(&finalizers);
     }
-    (void)PyTime_PerfCounterRaw(&stats.ts_stop);
+    stats.ts_stop = 0;
     stats.duration = PyTime_AsSecondsDouble(stats.ts_stop - stats.ts_start);
     if (gcstate->debug & _PyGC_DEBUG_STATS) {
         PySys_WriteStderr(

@@ -2,6 +2,7 @@
 /* Error handling */
 
 #include "Python.h"
+#include "pycore_pf_embed.h"      // _PyPF_SourceLine()
 #include "pycore_audit.h"         // _PySys_Audit()
 #include "pycore_call.h"          // _PyObject_CallNoArgs()
 #include "pycore_ceval.h"         // _Py_ReachedRecursionLimitWithMargin()
@@ -2002,47 +2003,6 @@ _PyErr_EmitSyntaxWarning(PyObject *msg, PyObject *filename, int lineno, int col_
    XXX The functionality of this function is quite similar to the
    functionality in tb_displayline() in traceback.c. */
 
-static PyObject *
-err_programtext(FILE *fp, int lineno, const char* encoding)
-{
-    char linebuf[1000];
-    size_t line_size = 0;
-
-    for (int i = 0; i < lineno; ) {
-        line_size = 0;
-        if (_Py_UniversalNewlineFgetsWithSize(linebuf, sizeof(linebuf),
-                                              fp, NULL, &line_size) == NULL)
-        {
-            /* Error or EOF. */
-            return NULL;
-        }
-        /* fgets read *something*; if it didn't fill the
-           whole buffer, it must have found a newline
-           or hit the end of the file; if the last character is \n,
-           it obviously found a newline; else we haven't
-           yet seen a newline, so must continue */
-        if (i + 1 < lineno
-            && line_size == sizeof(linebuf) - 1
-            && linebuf[sizeof(linebuf) - 2] != '\n')
-        {
-            continue;
-        }
-        i++;
-    }
-
-    const char *line = linebuf;
-    /* Skip BOM. */
-    if (lineno == 1 && line_size >= 3 && memcmp(line, "\xef\xbb\xbf", 3) == 0) {
-        line += 3;
-        line_size -= 3;
-    }
-    PyObject *res = PyUnicode_Decode(line, line_size, encoding, "replace");
-    if (res == NULL) {
-        PyErr_Clear();
-    }
-    return res;
-}
-
 PyObject *
 PyErr_ProgramText(const char *filename, int lineno)
 {
@@ -2060,41 +2020,14 @@ PyErr_ProgramText(const char *filename, int lineno)
     return res;
 }
 
-/* Function from Parser/tokenizer/file_tokenizer.c */
-extern char* _PyTokenizer_FindEncodingFilename(int, PyObject *);
-
 PyObject *
 _PyErr_ProgramDecodedTextObject(PyObject *filename, int lineno, const char* encoding)
 {
-    char *found_encoding = NULL;
     if (filename == NULL || lineno <= 0) {
         return NULL;
     }
-
-    FILE *fp = Py_fopen(filename, "r" PY_STDIOTEXTMODE);
-    if (fp == NULL) {
-        PyErr_Clear();
-        return NULL;
-    }
-    if (encoding == NULL) {
-        int fd = fileno(fp);
-        found_encoding = _PyTokenizer_FindEncodingFilename(fd, filename);
-        encoding = found_encoding;
-        if (encoding == NULL) {
-            PyErr_Clear();
-            encoding = "utf-8";
-        }
-        /* Reset position */
-        if (lseek(fd, 0, SEEK_SET) == (off_t)-1) {
-            fclose(fp);
-            PyMem_Free(found_encoding);
-            return NULL;
-        }
-    }
-    PyObject *res = err_programtext(fp, lineno, encoding);
-    fclose(fp);
-    PyMem_Free(found_encoding);
-    return res;
+    /* Permafrost Engine: the embedder reads the file, if scripts may */
+    return _PyPF_SourceLine(filename, lineno);
 }
 
 PyObject *

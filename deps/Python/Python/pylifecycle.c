@@ -1,6 +1,7 @@
 /* Python interpreter top-level routines, including init/exit */
 
 #include "Python.h"
+#include "pycore_pf_embed.h"      // _PyPF_InitImporter()
 #include "pycore_audit.h"         // _PySys_ClearAuditHooks()
 #include "pycore_call.h"          // _PyObject_CallMethod()
 #include "pycore_ceval.h"         // _PyEval_FiniGIL()
@@ -96,8 +97,6 @@
 /* Forward declarations */
 static PyStatus add_main_module(PyInterpreterState *interp);
 static PyStatus init_import_site(void);
-static PyStatus init_set_builtins_open(void);
-static PyStatus init_sys_streams(PyThreadState *tstate);
 #ifdef __ANDROID__
 static PyStatus init_android_streams(PyThreadState *tstate);
 #endif
@@ -1379,7 +1378,8 @@ init_interp_main(PyThreadState *tstate)
         return _PyStatus_ERR("failed to update the Python config");
     }
 
-    status = _PyImport_InitExternal(tstate);
+    // Permafrost Engine: the importer that reads through the embedder
+    status = _PyPF_InitImporter(tstate);
     if (_PyStatus_EXCEPTION(status)) {
         return status;
     }
@@ -1425,12 +1425,8 @@ init_interp_main(PyThreadState *tstate)
 #endif
     }
 
-    status = init_sys_streams(tstate);
-    if (_PyStatus_EXCEPTION(status)) {
-        return status;
-    }
-
-    status = init_set_builtins_open();
+    // Permafrost Engine: the streams of the embedder, and no open()
+    status = _PyPF_InitStreams(tstate);
     if (_PyStatus_EXCEPTION(status)) {
         return status;
     }
@@ -2969,290 +2965,6 @@ init_import_site(void)
     Py_DECREF(m);
     return _PyStatus_OK();
 }
-
-/* returns Py_None if the fd is not valid */
-static PyObject*
-create_stdio(const PyConfig *config, PyObject* io,
-    int fd, int write_mode, const char* name,
-    const wchar_t* encoding, const wchar_t* errors)
-{
-    PyObject *buf = NULL, *stream = NULL, *text = NULL, *raw = NULL, *res;
-    const char* mode;
-    const char* newline;
-    PyObject *line_buffering, *write_through;
-    int buffering, isatty;
-    const int buffered_stdio = config->buffered_stdio;
-
-    if (!_Py_IsValidFD(fd)) {
-        Py_RETURN_NONE;
-    }
-
-    /* stdin is always opened in buffered mode, first because it shouldn't
-       make a difference in common use cases, second because TextIOWrapper
-       depends on the presence of a read1() method which only exists on
-       buffered streams.
-    */
-    if (!buffered_stdio && write_mode)
-        buffering = 0;
-    else
-        buffering = -1;
-    if (write_mode)
-        mode = "wb";
-    else
-        mode = "rb";
-    buf = _PyObject_CallMethod(io, &_Py_ID(open), "isiOOOO",
-                               fd, mode, buffering,
-                               Py_None, Py_None, /* encoding, errors */
-                               Py_None, Py_False); /* newline, closefd */
-    if (buf == NULL)
-        goto error;
-
-    if (buffering) {
-        raw = PyObject_GetAttr(buf, &_Py_ID(raw));
-        if (raw == NULL)
-            goto error;
-    }
-    else {
-        raw = Py_NewRef(buf);
-    }
-
-#ifdef HAVE_WINDOWS_CONSOLE_IO
-    /* Windows console IO is always UTF-8 encoded */
-    PyTypeObject *winconsoleio_type = (PyTypeObject *)PyImport_ImportModuleAttr(
-            &_Py_ID(_io), &_Py_ID(_WindowsConsoleIO));
-    if (winconsoleio_type == NULL) {
-        goto error;
-    }
-    int is_subclass = PyObject_TypeCheck(raw, winconsoleio_type);
-    Py_DECREF(winconsoleio_type);
-    if (is_subclass) {
-        encoding = L"utf-8";
-    }
-#endif
-
-    text = PyUnicode_FromString(name);
-    if (text == NULL || PyObject_SetAttr(raw, &_Py_ID(name), text) < 0)
-        goto error;
-    res = PyObject_CallMethodNoArgs(raw, &_Py_ID(isatty));
-    if (res == NULL)
-        goto error;
-    isatty = PyObject_IsTrue(res);
-    Py_DECREF(res);
-    if (isatty == -1)
-        goto error;
-    if (!buffered_stdio)
-        write_through = Py_True;
-    else
-        write_through = Py_False;
-    if (buffered_stdio && (isatty || fd == fileno(stderr)))
-        line_buffering = Py_True;
-    else
-        line_buffering = Py_False;
-
-    Py_CLEAR(raw);
-    Py_CLEAR(text);
-
-#ifdef MS_WINDOWS
-    /* sys.stdin: enable universal newline mode, translate "\r\n" and "\r"
-       newlines to "\n".
-       sys.stdout and sys.stderr: translate "\n" to "\r\n". */
-    newline = NULL;
-#else
-    /* sys.stdin: split lines at "\n".
-       sys.stdout and sys.stderr: don't translate newlines (use "\n"). */
-    newline = "\n";
-#endif
-
-    PyObject *encoding_str = PyUnicode_FromWideChar(encoding, -1);
-    if (encoding_str == NULL) {
-        Py_CLEAR(buf);
-        goto error;
-    }
-
-    PyObject *errors_str = PyUnicode_FromWideChar(errors, -1);
-    if (errors_str == NULL) {
-        Py_CLEAR(buf);
-        Py_CLEAR(encoding_str);
-        goto error;
-    }
-
-    stream = _PyObject_CallMethod(io, &_Py_ID(TextIOWrapper), "OOOsOO",
-                                  buf, encoding_str, errors_str,
-                                  newline, line_buffering, write_through);
-    Py_CLEAR(buf);
-    Py_CLEAR(encoding_str);
-    Py_CLEAR(errors_str);
-    if (stream == NULL)
-        goto error;
-
-    if (write_mode)
-        mode = "w";
-    else
-        mode = "r";
-    text = PyUnicode_FromString(mode);
-    if (!text || PyObject_SetAttr(stream, &_Py_ID(mode), text) < 0)
-        goto error;
-    Py_CLEAR(text);
-    return stream;
-
-error:
-    Py_XDECREF(buf);
-    Py_XDECREF(stream);
-    Py_XDECREF(text);
-    Py_XDECREF(raw);
-
-    if (PyErr_ExceptionMatches(PyExc_OSError) && !_Py_IsValidFD(fd)) {
-        /* Issue #24891: the file descriptor was closed after the first
-           _Py_IsValidFD() check was called. Ignore the OSError and set the
-           stream to None. */
-        PyErr_Clear();
-        Py_RETURN_NONE;
-    }
-    return NULL;
-}
-
-/* Set builtins.open to io.open */
-static PyStatus
-init_set_builtins_open(void)
-{
-    PyObject *wrapper;
-    PyObject *bimod = NULL;
-    PyStatus res = _PyStatus_OK();
-
-    if (!(bimod = PyImport_ImportModule("builtins"))) {
-        goto error;
-    }
-
-    if (!(wrapper = PyImport_ImportModuleAttrString("_io", "open"))) {
-        goto error;
-    }
-
-    /* Set builtins.open */
-    if (PyObject_SetAttrString(bimod, "open", wrapper) == -1) {
-        Py_DECREF(wrapper);
-        goto error;
-    }
-    Py_DECREF(wrapper);
-    goto done;
-
-error:
-    res = _PyStatus_ERR("can't initialize io.open");
-
-done:
-    Py_XDECREF(bimod);
-    return res;
-}
-
-
-/* Create sys.stdin, sys.stdout and sys.stderr */
-static PyStatus
-init_sys_streams(PyThreadState *tstate)
-{
-    PyObject *iomod = NULL;
-    PyObject *std = NULL;
-    int fd;
-    PyObject * encoding_attr;
-    PyStatus res = _PyStatus_OK();
-    const PyConfig *config = _PyInterpreterState_GetConfig(tstate->interp);
-
-    /* Check that stdin is not a directory
-       Using shell redirection, you can redirect stdin to a directory,
-       crashing the Python interpreter. Catch this common mistake here
-       and output a useful error message. Note that under MS Windows,
-       the shell already prevents that. */
-#ifndef MS_WINDOWS
-    struct _Py_stat_struct sb;
-    if (_Py_fstat_noraise(fileno(stdin), &sb) == 0 &&
-        S_ISDIR(sb.st_mode)) {
-        return _PyStatus_ERR("<stdin> is a directory, cannot continue");
-    }
-#endif
-
-    if (!(iomod = PyImport_ImportModule("_io"))) {
-        goto error;
-    }
-
-    /* Set sys.stdin */
-    fd = fileno(stdin);
-    /* Under some conditions stdin, stdout and stderr may not be connected
-     * and fileno() may point to an invalid file descriptor. For example
-     * GUI apps don't have valid standard streams by default.
-     */
-    std = create_stdio(config, iomod, fd, 0, "<stdin>",
-                       config->stdio_encoding,
-                       config->stdio_errors);
-    if (std == NULL)
-        goto error;
-    if (PySys_SetObject("__stdin__", std) < 0) {
-        Py_DECREF(std);
-        goto error;
-    }
-    if (_PySys_SetAttr(&_Py_ID(stdin), std) < 0) {
-        Py_DECREF(std);
-        goto error;
-    }
-    Py_DECREF(std);
-
-    /* Set sys.stdout */
-    fd = fileno(stdout);
-    std = create_stdio(config, iomod, fd, 1, "<stdout>",
-                       config->stdio_encoding,
-                       config->stdio_errors);
-    if (std == NULL)
-        goto error;
-    if (PySys_SetObject("__stdout__", std) < 0) {
-        Py_DECREF(std);
-        goto error;
-    }
-    if (_PySys_SetAttr(&_Py_ID(stdout), std) < 0) {
-        Py_DECREF(std);
-        goto error;
-    }
-    Py_DECREF(std);
-
-#if 1 /* Disable this if you have trouble debugging bootstrap stuff */
-    /* Set sys.stderr, replaces the preliminary stderr */
-    fd = fileno(stderr);
-    std = create_stdio(config, iomod, fd, 1, "<stderr>",
-                       config->stdio_encoding,
-                       L"backslashreplace");
-    if (std == NULL)
-        goto error;
-
-    /* Same as hack above, pre-import stderr's codec to avoid recursion
-       when import.c tries to write to stderr in verbose mode. */
-    encoding_attr = PyObject_GetAttrString(std, "encoding");
-    if (encoding_attr != NULL) {
-        const char *std_encoding = PyUnicode_AsUTF8(encoding_attr);
-        if (std_encoding != NULL) {
-            PyObject *codec_info = _PyCodec_Lookup(std_encoding);
-            Py_XDECREF(codec_info);
-        }
-        Py_DECREF(encoding_attr);
-    }
-    _PyErr_Clear(tstate);  /* Not a fatal error if codec isn't available */
-
-    if (PySys_SetObject("__stderr__", std) < 0) {
-        Py_DECREF(std);
-        goto error;
-    }
-    if (_PySys_SetAttr(&_Py_ID(stderr), std) < 0) {
-        Py_DECREF(std);
-        goto error;
-    }
-    Py_DECREF(std);
-#endif
-
-    goto done;
-
-error:
-    res = _PyStatus_ERR("can't initialize sys standard streams");
-
-done:
-    Py_XDECREF(iomod);
-    return res;
-}
-
 
 #ifdef __ANDROID__
 #include <android/log.h>

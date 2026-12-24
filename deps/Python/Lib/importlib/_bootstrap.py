@@ -1531,7 +1531,8 @@ def _setup(sys_module, _imp_module):
 
     # Directly load built-in modules needed during bootstrap.
     self_module = sys.modules[__name__]
-    for builtin_name in ('_thread', '_warnings', '_weakref'):
+    # Permafrost Engine: there is no _thread, so imports take the dummy lock
+    for builtin_name in ('_warnings', '_weakref'):
         if builtin_name not in sys.modules:
             builtin_module = _builtin_from_name(builtin_name)
         else:
@@ -1547,7 +1548,6 @@ def _install(sys_module, _imp_module):
     _setup(sys_module, _imp_module)
 
     sys.meta_path.append(BuiltinImporter)
-    sys.meta_path.append(FrozenImporter)
 
 
 def _install_external_importers():

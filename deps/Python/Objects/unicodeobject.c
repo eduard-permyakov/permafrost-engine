@@ -14820,62 +14820,10 @@ encode_wstr_utf8(wchar_t *wstr, char **str, const char *name)
 }
 
 
-static int
-config_get_codec_name(wchar_t **config_encoding)
-{
-    char *encoding;
-    if (encode_wstr_utf8(*config_encoding, &encoding, "stdio_encoding") < 0) {
-        return -1;
-    }
-
-    PyObject *name_obj = NULL;
-    PyObject *codec = _PyCodec_Lookup(encoding);
-    PyMem_RawFree(encoding);
-
-    if (!codec)
-        goto error;
-
-    name_obj = PyObject_GetAttrString(codec, "name");
-    Py_CLEAR(codec);
-    if (!name_obj) {
-        goto error;
-    }
-
-    wchar_t *wname = PyUnicode_AsWideCharString(name_obj, NULL);
-    Py_DECREF(name_obj);
-    if (wname == NULL) {
-        goto error;
-    }
-
-    wchar_t *raw_wname = _PyMem_RawWcsdup(wname);
-    if (raw_wname == NULL) {
-        PyMem_Free(wname);
-        PyErr_NoMemory();
-        goto error;
-    }
-
-    PyMem_RawFree(*config_encoding);
-    *config_encoding = raw_wname;
-
-    PyMem_Free(wname);
-    return 0;
-
-error:
-    Py_XDECREF(codec);
-    Py_XDECREF(name_obj);
-    return -1;
-}
-
-
 static PyStatus
 init_stdio_encoding(PyInterpreterState *interp)
 {
-    /* Update the stdio encoding to the normalized Python codec name. */
-    PyConfig *config = (PyConfig*)_PyInterpreterState_GetConfig(interp);
-    if (config_get_codec_name(&config->stdio_encoding) < 0) {
-        return _PyStatus_ERR("failed to get the Python codec name "
-                             "of the stdio encoding");
-    }
+    // Permafrost Engine: PyPF_Initialize() gives the name in its normal form
     return _PyStatus_OK();
 }
 
@@ -14945,12 +14893,6 @@ init_fs_encoding(PyThreadState *tstate)
     /* Update the filesystem encoding to the normalized Python codec name.
        For example, replace "ANSI_X3.4-1968" (locale encoding) with "ascii"
        (Python codec name). */
-    PyConfig *config = (PyConfig*)_PyInterpreterState_GetConfig(interp);
-    if (config_get_codec_name(&config->filesystem_encoding) < 0) {
-        _Py_DumpPathConfig(tstate);
-        return _PyStatus_ERR("failed to get the Python codec "
-                             "of the filesystem encoding");
-    }
 
     if (init_fs_codec(interp) < 0) {
         return _PyStatus_ERR("cannot initialize filesystem codec");

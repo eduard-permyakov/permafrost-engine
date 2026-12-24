@@ -192,4 +192,4 @@
 # for performance
 *static*
 
-@MODULE__ASYNCIO_TRUE@_asyncio _asynciomodule.c
+# Permafrost Engine: _asyncio is left out

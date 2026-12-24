@@ -14,6 +14,10 @@ Data members:
 - ps1, ps2: optional primary and secondary prompts (strings)
 */
 
+/* Permafrost Engine: functions left out of the tables below stay in the source */
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-const-variable"
+
 #include "Python.h"
 #include "pycore_audit.h"         // _Py_AuditHookEntry
 #include "pycore_call.h"          // _PyObject_CallNoArgs()
@@ -2914,14 +2918,11 @@ sys_get_lazy_imports_impl(PyObject *module)
     }
 }
 
+/* Permafrost Engine: without audit hooks and debuggers of scripts, and what writes
+ * files, reaches other threads or resets caches */
 static PyMethodDef sys_methods[] = {
     /* Might as well keep this in alphabetic order */
-    SYS_ADDAUDITHOOK_METHODDEF
     SYS_AUDIT_METHODDEF
-    {"breakpointhook", _PyCFunction_CAST(sys_breakpointhook),
-     METH_FASTCALL | METH_KEYWORDS, breakpointhook_doc},
-    SYS__CLEAR_INTERNAL_CACHES_METHODDEF
-    SYS__CLEAR_TYPE_CACHE_METHODDEF
     SYS__CURRENT_FRAMES_METHODDEF
     SYS__CURRENT_EXCEPTIONS_METHODDEF
     SYS_DISPLAYHOOK_METHODDEF
@@ -2930,7 +2931,6 @@ static PyMethodDef sys_methods[] = {
     SYS_EXCEPTHOOK_METHODDEF
     SYS_EXIT_METHODDEF
     SYS_GETDEFAULTENCODING_METHODDEF
-    SYS_GETDLOPENFLAGS_METHODDEF
     SYS_GETALLOCATEDBLOCKS_METHODDEF
     SYS_GETUNICODEINTERNEDSIZE_METHODDEF
     SYS_GETFILESYSTEMENCODING_METHODDEF
@@ -2951,30 +2951,18 @@ static PyMethodDef sys_methods[] = {
     SYS_INTERN_METHODDEF
     SYS__IS_INTERNED_METHODDEF
     SYS_IS_FINALIZING_METHODDEF
-    SYS_MDEBUG_METHODDEF
-    SYS_SETSWITCHINTERVAL_METHODDEF
-    SYS_GETSWITCHINTERVAL_METHODDEF
-    SYS_SETDLOPENFLAGS_METHODDEF
     SYS_SETPROFILE_METHODDEF
-    SYS__SETPROFILEALLTHREADS_METHODDEF
     SYS_GETPROFILE_METHODDEF
     SYS_SETRECURSIONLIMIT_METHODDEF
     SYS_SETTRACE_METHODDEF
-    SYS__SETTRACEALLTHREADS_METHODDEF
     SYS_GETTRACE_METHODDEF
     SYS_CALL_TRACING_METHODDEF
-    SYS__DEBUGMALLOCSTATS_METHODDEF
     SYS_SET_COROUTINE_ORIGIN_TRACKING_DEPTH_METHODDEF
     SYS_GET_COROUTINE_ORIGIN_TRACKING_DEPTH_METHODDEF
     {"set_asyncgen_hooks", _PyCFunction_CAST(sys_set_asyncgen_hooks),
      METH_VARARGS | METH_KEYWORDS, set_asyncgen_hooks_doc},
     SYS_GET_ASYNCGEN_HOOKS_METHODDEF
     SYS_GETANDROIDAPILEVEL_METHODDEF
-    SYS_ACTIVATE_STACK_TRAMPOLINE_METHODDEF
-    SYS_DEACTIVATE_STACK_TRAMPOLINE_METHODDEF
-    SYS_IS_STACK_TRAMPOLINE_ACTIVE_METHODDEF
-    SYS_IS_REMOTE_DEBUG_ENABLED_METHODDEF
-    SYS_REMOTE_EXEC_METHODDEF
     SYS_UNRAISABLEHOOK_METHODDEF
     SYS_GET_INT_MAX_STR_DIGITS_METHODDEF
     SYS_SET_INT_MAX_STR_DIGITS_METHODDEF
@@ -2982,16 +2970,13 @@ static PyMethodDef sys_methods[] = {
     SYS_SET_LAZY_IMPORTS_METHODDEF
     SYS_GET_LAZY_IMPORTS_FILTER_METHODDEF
     SYS_SET_LAZY_IMPORTS_FILTER_METHODDEF
-    SYS__BASEREPL_METHODDEF
 #ifdef Py_STATS
     SYS__STATS_ON_METHODDEF
     SYS__STATS_OFF_METHODDEF
     SYS__STATS_CLEAR_METHODDEF
     SYS__STATS_DUMP_METHODDEF
 #endif
-    SYS__GET_CPU_COUNT_CONFIG_METHODDEF
     SYS__IS_GIL_ENABLED_METHODDEF
-    SYS__DUMP_TRACELETS_METHODDEF
     {NULL, NULL}  // sentinel
 };
 
@@ -4048,7 +4033,6 @@ _PySys_InitCore(PyThreadState *tstate, PyObject *sysdict)
 
     COPY_SYS_ATTR("__displayhook__", "displayhook");
     COPY_SYS_ATTR("__excepthook__", "excepthook");
-    COPY_SYS_ATTR("__breakpointhook__", "breakpointhook");
     COPY_SYS_ATTR("__unraisablehook__", "unraisablehook");
 
 #undef COPY_SYS_ATTR

@@ -1684,16 +1684,7 @@ _PyCodec_InitRegistry(PyInterpreterState *interp)
 
     interp->codecs.initialized = 1;
 
-    // Importing `encodings' will call back into this module to register codec
-    // search functions, so this is done after everything else is initialized.
-    PyObject *mod = PyImport_ImportModule("encodings");
-    if (mod == NULL) {
-        PyThreadState *tstate = _PyThreadState_GET();
-        _Py_DumpPathConfig(tstate);
-        return PyStatus_Error("Failed to import encodings module");
-    }
-    Py_DECREF(mod);
-
+    // Permafrost Engine: no package encodings, the codecs in C are all there are
     return PyStatus_Ok();
 }
 

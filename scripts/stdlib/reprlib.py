@@ -4,7 +4,8 @@ __all__ = ["Repr", "repr", "recursive_repr"]
 
 import builtins
 from itertools import islice
-from _thread import get_ident
+# Permafrost Engine: there is no module _thread
+from _pf_embed import get_ident
 
 def recursive_repr(fillvalue='...'):
     'Decorator to make a repr function return fillvalue for a recursive call'

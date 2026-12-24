@@ -1,5 +1,8 @@
 /* Implements the getpath API for compiling with no functionality */
 
+/* Permafrost Engine: the library is linked with this too, and PyPF_Initialize()
+ * gives every path */
+
 #include "Python.h"
 #include "pycore_initconfig.h"    // _Py_Get_Getpath_CodeObject()
 #include "pycore_pathconfig.h"    // _PyConfig_InitPathConfig()
@@ -7,7 +10,7 @@
 PyStatus
 _PyConfig_InitPathConfig(PyConfig *config, int compute_path_config)
 {
-    return PyStatus_Error("path configuration is unsupported");
+    return PyStatus_Ok();
 }
 
 /* Used by _testinternalcapi, which is linked into Programs/_freeze_module

@@ -1,0 +1,17 @@
+#ifndef Py_INTERNAL_PF_EMBED_H
+#define Py_INTERNAL_PF_EMBED_H
+
+#ifndef Py_BUILD_CORE
+#  error "this header requires Py_BUILD_CORE define"
+#endif
+
+/* The importer of scripts on sys.meta_path, then the streams of sys. Both take
+ * the place of what upstream does with files */
+extern PyStatus _PyPF_InitImporter(PyThreadState *tstate);
+extern PyStatus _PyPF_InitStreams(PyThreadState *tstate);
+
+/* A line of a source file with its newline, a new reference; NULL without an
+ * exception when the embedder has no such file or line */
+extern PyObject *_PyPF_SourceLine(PyObject *filename, int lineno);
+
+#endif

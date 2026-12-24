@@ -111,6 +111,17 @@ def _safe_tuple(t):
     return _safe_key(t[0]), _safe_key(t[1])
 
 
+# Permafrost Engine: re.findall(r'\S*\s*', line)
+def _split_after_spaces(line):
+    parts = []
+    start = 0
+    for i in range(1, len(line)):
+        if line[i - 1].isspace() and not line[i].isspace():
+            parts.append(line[start:i])
+            start = i
+    return parts + [line[start:], '']
+
+
 class PrettyPrinter:
     def __init__(self, indent=1, width=80, depth=None, stream=None, *,
                  compact=False, expand=False, sort_dicts=True,
@@ -202,22 +213,9 @@ class PrettyPrinter:
         max_width = self._width - indent - prefix_len - allowance
         if len(rep) > max_width:
             p = self._dispatch.get(type(object).__repr__, None)
-            # Lazy import to improve module import time
-            from dataclasses import is_dataclass
-
             if p is not None:
                 context[objid] = 1
                 p(self, object, stream, indent, allowance, context, level + 1)
-                del context[objid]
-                return
-            elif (is_dataclass(object) and
-                  not isinstance(object, type) and
-                  object.__dataclass_params__.repr and
-                  # Check dataclass has generated repr method.
-                  hasattr(object.__repr__, "__wrapped__") and
-                  "__create_fn__" in object.__repr__.__wrapped__.__qualname__):
-                context[objid] = 1
-                self._pprint_dataclass(object, stream, indent, allowance, context, level + 1)
                 del context[objid]
                 return
         stream.write(rep)
@@ -259,20 +257,6 @@ class PrettyPrinter:
                 write(self._indent_per_level * " ")
         elif self._indent_per_level > 1:
             write((self._indent_per_level - 1) * " ")
-
-    def _pprint_dataclass(self, object, stream, indent, allowance, context, level):
-        # Lazy import to improve module import time
-        from dataclasses import fields as dataclass_fields
-
-        cls_name = object.__class__.__name__
-        if self._expand:
-            indent += self._indent_per_level
-        else:
-            indent += len(cls_name) + 1
-        items = [(f.name, getattr(object, f.name)) for f in dataclass_fields(object) if f.repr]
-        stream.write(self._format_block_start(cls_name + '(', indent))
-        self._format_namespace_items(items, stream, indent, allowance, context, level)
-        stream.write(self._format_block_end(')', indent - self._indent_per_level))
 
     _dispatch = {}
 
@@ -444,11 +428,8 @@ class PrettyPrinter:
             if len(rep) <= max_width1:
                 chunks.append(rep)
             else:
-                # Lazy import to improve module import time
-                import re
-
                 # A list of alternating (non-space, space) strings
-                parts = re.findall(r'\S*\s*', line)
+                parts = _split_after_spaces(line)
                 assert parts
                 assert not parts[-1]
                 parts.pop()  # drop empty last part

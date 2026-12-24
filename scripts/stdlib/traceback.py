@@ -1,29 +1,11 @@
 """Extract, format and print information about Python stack traces."""
 
 import collections.abc
-import functools
 import itertools
 import linecache
-import os
-import re
 import sys
 import textwrap
 import types
-import warnings
-import codeop
-import keyword
-import tokenize
-import io
-import importlib.util
-import pathlib
-
-from contextlib import suppress
-lazy import _colorize
-
-try:
-    from _missing_stdlib_info import _MISSING_STDLIB_MODULE_MESSAGES
-except ImportError:
-    _MISSING_STDLIB_MODULE_MESSAGES = {}
 
 __all__ = ['extract_stack', 'extract_tb', 'format_exception',
            'format_exception_only', 'format_list', 'format_stack',
@@ -33,8 +15,9 @@ __all__ = ['extract_stack', 'extract_tb', 'format_exception',
            'walk_stack', 'walk_tb', 'print_list']
 
 
-class _ShutdownTheme:
-    """Empty stand-in if `_colorize` cannot be imported during late shutdown."""
+# Permafrost Engine: nothing is coloured, no file is looked at for hints, and names
+# of modules, keywords and nested attributes are not suggested
+class _NoTheme:
     def __getattr__(self, _): return self
     def __getitem__(self, _): return ""
     def __format__(self, _): return ""
@@ -43,23 +26,22 @@ class _ShutdownTheme:
     __radd__ = __add__
 
 
-_shutdown_theme = _ShutdownTheme()
+_no_theme = _NoTheme()
 
 
 def _safe_get_theme(*, force_color=False, force_no_color=False):
-    try:
-        return _colorize.get_theme(
-            force_color=force_color, force_no_color=force_no_color
-        )
-    except ImportError:
-        return _shutdown_theme
+    return _no_theme
 
 
-def _safe_can_colorize(*, file=None):
-    try:
-        return _colorize.can_colorize(file=file)
-    except ImportError:
-        return False
+class suppress:
+    def __init__(self, *exceptions):
+        self._exceptions = exceptions
+
+    def __enter__(self):
+        pass
+
+    def __exit__(self, exctype, excinst, exctb):
+        return exctype is not None and issubclass(exctype, self._exceptions)
 
 
 #
@@ -181,7 +163,7 @@ BUILTIN_EXCEPTION_LIMIT = object()
 def _print_exception_bltin(exc, file=None, /):
     if file is None:
         file = sys.stderr if sys.stderr is not None else sys.__stderr__
-    colorize = _safe_can_colorize(file=file)
+    colorize = False
     return print_exception(exc, limit=BUILTIN_EXCEPTION_LIMIT, file=file, colorize=colorize)
 
 
@@ -399,7 +381,7 @@ class FrameSummary:
                 # treat errors (empty string) and empty lines (newline) as the same
                 line = linecache.getline(self.filename, lineno).rstrip()
                 if not line and self._code is not None and self.filename.startswith("<"):
-                    line = linecache._getline_from_code(self._code, lineno).rstrip()
+                    line = ''
                 lines.append(line)
             self._lines = "\n".join(lines) + "\n"
 
@@ -531,7 +513,6 @@ class StackSummary(list):
             filename = co.co_filename
             name = co.co_name
             fnames.add(filename)
-            linecache.lazycache(filename, f.f_globals)
             # Must defer line lookups until we have called checkcache.
             if capture_locals:
                 f_locals = f.f_locals
@@ -544,8 +525,6 @@ class StackSummary(list):
                     _code=f.f_code,
                 )
             )
-        for filename in fnames:
-            linecache.checkcache(filename)
 
         # If immediate lookup was desired, trigger lookups now.
         if lookup_lines:
@@ -1005,50 +984,8 @@ def _extract_caret_anchors_from_line_segment(segment):
 
 def _zip_display_width(line, carets):
     carets = iter(carets)
-    if line.isascii() and '\x1a' not in line:
-        for char in line:
-            yield char, next(carets, "")
-        return
-
-    import unicodedata
-    for char in unicodedata.iter_graphemes(line):
-        char = str(char)
-        char_width = _display_width(char)
-        yield char, "".join(itertools.islice(carets, char_width))
-
-
-@functools.cache
-def _str_width(c: str) -> int:
-    # copied from _pyrepl.utils to fix gh-130273
-
-    if ord(c) < 128:
-        return 1
-    import unicodedata
-    # gh-139246 for zero-width joiner and combining characters
-    if unicodedata.combining(c):
-        return 0
-    category = unicodedata.category(c)
-    if category == "Cf" and c != "\u00ad":
-        return 0
-    w = unicodedata.east_asian_width(c)
-    if w in ("N", "Na", "H", "A"):
-        return 1
-    return 2
-
-
-_ANSI_ESCAPE_SEQUENCE = re.compile(r"\x1b\[[ -@]*[A-~]")
-
-
-def _wlen(s: str) -> int:
-    # copied from _pyrepl.utils to fix gh-130273
-
-    if len(s) == 1 and s != "\x1a":
-        return _str_width(s)
-    length = sum(_str_width(i) for i in s)
-    # remove lengths of any escape sequences
-    sequence = _ANSI_ESCAPE_SEQUENCE.findall(s)
-    ctrl_z_cnt = s.count("\x1a")
-    return length - sum(len(i) for i in sequence) + ctrl_z_cnt
+    for char in line:
+        yield char, next(carets, "")
 
 
 def _display_width(line, offset=None):
@@ -1057,9 +994,9 @@ def _display_width(line, offset=None):
     width output device. Supports wide unicode characters and emojis."""
 
     if offset is None:
-        return _wlen(line)
+        return len(line)
 
-    return _wlen(line[:offset])
+    return len(line[:offset])
 
 
 def _format_note(note, indent, theme):
@@ -1193,26 +1130,7 @@ class TracebackException:
                 else:
                     self._str += f". Did you mean: '{suggestion}' ({suggestion!a})?"
         elif exc_type and issubclass(exc_type, ModuleNotFoundError):
-            module_name = getattr(exc_value, "name", None)
-            if module_name in sys.stdlib_module_names:
-                message = _MISSING_STDLIB_MODULE_MESSAGES.get(
-                    module_name,
-                    f"Standard library module {module_name!r} was not found"
-                )
-                self._str = message
-            elif sys.flags.no_site:
-                self._str += (". Site initialization is disabled, did you forget to "
-                    + "add the site-packages directory to sys.path "
-                    + "or to enable your virtual environment?")
-            elif abi_tag := _find_incompatible_extension_module(module_name):
-                self._str += (
-                    ". Although a module with this name was found for a "
-                    f"different Python version ({abi_tag})."
-                )
-            else:
-                suggestion = _compute_suggestion_error(exc_value, exc_traceback, module_name)
-                if suggestion:
-                    self._str += f". Did you mean: '{suggestion}'?"
+            pass
         elif exc_type and issubclass(exc_type, AttributeError) and \
                 getattr(exc_value, "name", None) is not None:
             wrong_name = getattr(exc_value, "name", None)
@@ -1325,8 +1243,6 @@ class TracebackException:
 
     @property
     def exc_type(self):
-        warnings.warn('Deprecated in 3.13. Use exc_type_str instead.',
-                      DeprecationWarning, stacklevel=2)
         return self._exc_type
 
     @property
@@ -1413,111 +1329,6 @@ class TracebackException:
             for ex in self.exceptions:
                 yield from ex.format_exception_only(show_group=show_group, _depth=_depth+1, colorize=colorize)
 
-    def _find_keyword_typos(self):
-        assert self._is_syntax_error
-        try:
-            import _suggestions
-        except ImportError:
-            _suggestions = None
-
-        # Only try to find keyword typos if there is no custom message
-        if self.msg != "invalid syntax" and "Perhaps you forgot a comma" not in self.msg:
-            return
-
-        if not self._exc_metadata:
-            return
-
-        line, offset, source = self._exc_metadata
-        end_line = int(self.lineno) if self.lineno is not None else 0
-        lines = None
-        from_filename = False
-
-        if source is None:
-            if self.filename:
-                try:
-                    with open(self.filename) as f:
-                        lines = f.read().splitlines()
-                except Exception:
-                    line, end_line, offset = 0,1,0
-                else:
-                    from_filename = True
-            lines = lines if lines is not None else self.text.splitlines()
-        else:
-            lines = source.splitlines()
-
-        error_code = lines[line -1 if line > 0 else 0:end_line]
-        error_code = textwrap.dedent('\n'.join(error_code))
-
-        # Do not continue if the source is too large
-        if len(error_code) > 1024:
-            return
-
-        # If the original code doesn't raise SyntaxError, we can't validate
-        # that a keyword replacement actually fixes anything
-        try:
-            codeop.compile_command(error_code, symbol="exec", flags=codeop.PyCF_ONLY_AST)
-        except SyntaxError:
-            pass  # Good - the original code has a syntax error we might fix
-        else:
-            return  # Original code compiles or is incomplete - can't validate fixes
-
-        error_lines = error_code.splitlines()
-        tokens = tokenize.generate_tokens(io.StringIO(error_code).readline)
-        tokens_left_to_process = 10
-        import difflib
-        for token in tokens:
-            start, end = token.start, token.end
-            if token.type != tokenize.NAME:
-                continue
-            # Only consider NAME tokens on the same line as the error
-            the_end = end_line if line == 0 else end_line + 1
-            if from_filename and token.start[0]+line != the_end:
-                continue
-            wrong_name = token.string
-            if wrong_name in keyword.kwlist:
-                continue
-
-            # Limit the number of valid tokens to consider to not spend
-            # to much time in this function
-            tokens_left_to_process -= 1
-            if tokens_left_to_process < 0:
-                break
-            # Limit the number of possible matches to try
-            max_matches = 3
-            matches = []
-            if _suggestions is not None:
-                suggestion = _suggestions._generate_suggestions(keyword.kwlist, wrong_name)
-                if suggestion:
-                    matches.append(suggestion)
-            matches.extend(difflib.get_close_matches(wrong_name, keyword.kwlist, n=max_matches, cutoff=0.5))
-            matches = matches[:max_matches]
-            for suggestion in matches:
-                if not suggestion or suggestion == wrong_name:
-                    continue
-                # Try to replace the token with the keyword
-                the_lines = error_lines.copy()
-                the_line = the_lines[start[0] - 1][:]
-                chars = list(the_line)
-                chars[token.start[1]:token.end[1]] = suggestion
-                the_lines[start[0] - 1] = ''.join(chars)
-                code = '\n'.join(the_lines)
-
-                # Check if it works
-                try:
-                    codeop.compile_command(code, symbol="exec", flags=codeop.PyCF_ONLY_AST)
-                except SyntaxError:
-                    continue
-
-                # Keep token.line but handle offsets correctly
-                self.text = token.line
-                self.offset = token.start[1] + 1
-                self.end_offset = token.end[1] + 1
-                self.lineno = start[0]
-                self.end_lineno = end[0]
-                self.msg = f"invalid syntax. Did you mean '{suggestion}'?"
-                return
-
-
     def _format_syntax_error(self, stype, **kwargs):
         """Format SyntaxError exceptions (internal helper)."""
         # Show exactly where the problem was found.
@@ -1544,8 +1355,6 @@ class TracebackException:
             # text  = "   foo\n"
             # rtext = "   foo"
             # ltext =    "foo"
-            with suppress(Exception):
-                self._find_keyword_typos()
             text = self.text
             rtext = text.rstrip('\n')
             ltext = rtext.lstrip(' \n\f')
@@ -1811,43 +1620,6 @@ def _is_lazy_import(obj, attr_name):
     return isinstance(attr_value, types.LazyImportType)
 
 
-def _check_for_nested_attribute(obj, wrong_name, attrs):
-    """Check if any attribute of obj has the wrong_name as a nested attribute.
-
-    Returns the first nested attribute suggestion found, or None.
-    Limited to checking 20 attributes.
-    Only considers non-descriptor outer attributes to avoid executing
-    arbitrary code. Checks nested attributes statically so descriptors such
-    as properties can still be suggested without invoking them.
-    Skips lazy imports to avoid triggering module loading.
-    """
-    from inspect import getattr_static
-
-    # Check for nested attributes (only one level deep)
-    attrs_to_check = [x for x in attrs if not x.startswith('_')][:20]  # Limit number of attributes to check
-    for attr_name in attrs_to_check:
-        with suppress(Exception):
-            # Check if attr_name is a descriptor - if so, skip it
-            attr_from_class = getattr_static(type(obj), attr_name, _sentinel)
-            if attr_from_class is not _sentinel and hasattr(attr_from_class, '__get__'):
-                continue  # Skip descriptors to avoid executing arbitrary code
-
-            # Skip lazy imports to avoid triggering module loading
-            if _is_lazy_import(obj, attr_name):
-                continue
-
-            # Safe to get the attribute since it's not a descriptor
-            attr_obj = getattr(obj, attr_name)
-
-            if _is_lazy_import(attr_obj, wrong_name):
-                continue
-
-            if getattr_static(attr_obj, wrong_name, _sentinel) is not _sentinel:
-                return f"{attr_name}.{wrong_name}"
-
-    return None
-
-
 def _get_cross_language_hint(obj, wrong_name):
     """Check if wrong_name is a common method name from another language,
     a mutable method on an immutable type, or a method tried on None.
@@ -1882,13 +1654,6 @@ def _get_safe___dir__(obj):
 def _compute_suggestion_error(exc_value, tb, wrong_name):
     if wrong_name is None or not isinstance(wrong_name, str):
         return None
-    not_normalized = False
-    if not wrong_name.isascii():
-        from unicodedata import normalize
-        normalized_name = normalize('NFKC', wrong_name)
-        if normalized_name != wrong_name:
-            not_normalized = True
-            wrong_name = normalized_name
     if isinstance(exc_value, AttributeError):
         obj = exc_value.obj
         try:
@@ -1902,18 +1667,6 @@ def _compute_suggestion_error(exc_value, tb, wrong_name):
                     hide_underscored = False
             if hide_underscored:
                 d = [x for x in d if x[:1] != '_']
-        except Exception:
-            return None
-    elif isinstance(exc_value, ModuleNotFoundError):
-        try:
-            if parent_name := wrong_name.rpartition('.')[0]:
-                parent = importlib.util.find_spec(parent_name)
-            else:
-                parent = None
-            d = []
-            for finder in sys.meta_path:
-                if discover := getattr(finder, 'discover', None):
-                    d += [spec.name for spec in discover(parent)]
         except Exception:
             return None
     elif isinstance(exc_value, ImportError):
@@ -1939,9 +1692,6 @@ def _compute_suggestion_error(exc_value, tb, wrong_name):
                 + list(frame.f_builtins)
             )
             d = [x for x in d if isinstance(x, str)]
-            if not_normalized and wrong_name in d:
-                return wrong_name
-
             # Check first if we are in a method and the instance
             # has the wrong name as attribute
             if 'self' in frame.f_locals:
@@ -1954,17 +1704,6 @@ def _compute_suggestion_error(exc_value, tb, wrong_name):
                     return f"self.{wrong_name}"
         except Exception:
             return None
-
-    if not_normalized and wrong_name in d:
-        return wrong_name
-    try:
-        import _suggestions
-    except ImportError:
-        pass
-    else:
-        suggestion = _suggestions._generate_suggestions(d, wrong_name)
-        if suggestion:
-            return suggestion
 
     # Compute closest match
 
@@ -1989,13 +1728,6 @@ def _compute_suggestion_error(exc_value, tb, wrong_name):
         if not suggestion or current_distance < best_distance:
             suggestion = possible_name
             best_distance = current_distance
-
-    # If no direct attribute match found, check for nested attributes
-    if not suggestion and isinstance(exc_value, AttributeError):
-        with suppress(Exception):
-            nested_suggestion = _check_for_nested_attribute(exc_value.obj, wrong_name, d)
-            if nested_suggestion:
-                return nested_suggestion
 
     return suggestion
 
@@ -2059,32 +1791,3 @@ def _levenshtein_distance(a, b, max_cost):
             # Everything in this row is too big, so bail early.
             return max_cost + 1
     return result
-
-
-def _find_incompatible_extension_module(module_name):
-    import importlib.machinery
-    import importlib.resources.readers
-
-    if not module_name or not importlib.machinery.EXTENSION_SUFFIXES:
-        return
-
-    # We assume the last extension is untagged (eg. .so, .pyd)!
-    # tests.test_traceback.MiscTest.test_find_incompatible_extension_modules
-    # tests that assumption.
-    untagged_suffix = importlib.machinery.EXTENSION_SUFFIXES[-1]
-    # On Windows the debug tag is part of the module file stem, instead of the
-    # extension (eg. foo_d.pyd), so let's remove it and just look for .pyd.
-    if os.name == 'nt':
-        untagged_suffix = untagged_suffix.removeprefix('_d')
-
-    parent, _, child = module_name.rpartition('.')
-    if parent:
-        traversable = importlib.resources.files(parent)
-    else:
-        traversable = importlib.resources.readers.MultiplexedPath(
-            *map(pathlib.Path, filter(os.path.isdir, sys.path))
-        )
-
-    for entry in traversable.iterdir():
-        if entry.name.startswith(child + '.') and entry.name.endswith(untagged_suffix):
-            return entry.name

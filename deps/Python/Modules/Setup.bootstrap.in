@@ -5,44 +5,17 @@
 # cannot be built as shared!
 *static*
 
-# module C APIs are used in core
-atexit atexitmodule.c
-faulthandler faulthandler.c
-posix posixmodule.c
-_signal signalmodule.c
-_tracemalloc _tracemalloc.c
-_suggestions _suggestions.c
-# needs libm and on some platforms librt
-_datetime _datetimemodule.c
-
-# modules used by importlib, deepfreeze, freeze, runpy, and sysconfig
-_codecs _codecsmodule.c
+# Permafrost Engine: only modules without files, processes, sockets, threads,
+# signals, clocks, native code and the environment. pf_core.c has what the core
+# calls of those that upstream builds in here
+_pf_embed pf_core.c
 _collections _collectionsmodule.c
-errno errnomodule.c
-_io _io/_iomodule.c _io/iobase.c _io/fileio.c _io/bytesio.c _io/bufferedio.c _io/textio.c _io/stringio.c
-itertools itertoolsmodule.c
-_sre _sre/sre.c
-_sysconfig _sysconfig.c
-_thread _threadmodule.c
-time timemodule.c
-_types _typesmodule.c
-_typing _typingmodule.c
-_weakref _weakref.c
-
-# commonly used core modules
-_abc _abc.c
 _functools _functoolsmodule.c
-_locale _localemodule.c
-_opcode _opcode.c
-_operator _operator.c
-_stat _stat.c
-_symtable symtablemodule.c
-
-# for systems without $HOME env, used by site._getuserbase()
-@MODULE_PWD_TRUE@pwd pwdmodule.c
-
-# Permafrost Engine: built in, as no module is loaded from a file
-array arraymodule.c
 _heapq _heapqmodule.c
-math mathmodule.c
+_io _io/_iomodule.c _io/iobase.c _io/bytesio.c _io/bufferedio.c _io/textio.c _io/stringio.c
 _math_integer mathintegermodule.c
+_operator _operator.c
+_weakref _weakref.c
+array arraymodule.c
+itertools itertoolsmodule.c
+math mathmodule.c

@@ -23,12 +23,9 @@ The action function may be an instance method so it
 has another way to reference private data (besides global variables).
 """
 
-import time
 import heapq
 from collections import namedtuple
 from itertools import count
-import threading
-from time import monotonic as _time
 
 __all__ = ["scheduler"]
 
@@ -48,13 +45,14 @@ arguments for the action.''')
 
 _sentinel = object()
 
+# Permafrost Engine: without a lock, and both functions have to be given, as scripts
+# have no clock of the system
 class scheduler:
 
-    def __init__(self, timefunc=_time, delayfunc=time.sleep):
+    def __init__(self, timefunc, delayfunc):
         """Initialize a new instance, passing the time and delay
         functions"""
         self._queue = []
-        self._lock = threading.RLock()
         self.timefunc = timefunc
         self.delayfunc = delayfunc
         self._sequence_generator = count()
@@ -69,10 +67,9 @@ class scheduler:
         if kwargs is _sentinel:
             kwargs = {}
 
-        with self._lock:
-            event = Event(time, priority, next(self._sequence_generator),
-                          action, argument, kwargs)
-            heapq.heappush(self._queue, event)
+        event = Event(time, priority, next(self._sequence_generator),
+                      action, argument, kwargs)
+        heapq.heappush(self._queue, event)
         return event # The ID
 
     def enter(self, delay, priority, action, argument=(), kwargs=_sentinel):
@@ -91,14 +88,12 @@ class scheduler:
         If the event is not in the queue, this raises ValueError.
 
         """
-        with self._lock:
-            self._queue.remove(event)
-            heapq.heapify(self._queue)
+        self._queue.remove(event)
+        heapq.heapify(self._queue)
 
     def empty(self):
         """Check whether the queue is empty."""
-        with self._lock:
-            return not self._queue
+        return not self._queue
 
     def run(self, blocking=True):
         """Execute events until the queue is empty.
@@ -126,23 +121,21 @@ class scheduler:
         """
         # localize variable access to minimize overhead
         # and to improve thread safety
-        lock = self._lock
         q = self._queue
         delayfunc = self.delayfunc
         timefunc = self.timefunc
         pop = heapq.heappop
         while True:
-            with lock:
-                if not q:
-                    break
-                (time, priority, sequence, action,
-                 argument, kwargs) = q[0]
-                now = timefunc()
-                if time > now:
-                    delay = True
-                else:
-                    delay = False
-                    pop(q)
+            if not q:
+                break
+            (time, priority, sequence, action,
+             argument, kwargs) = q[0]
+            now = timefunc()
+            if time > now:
+                delay = True
+            else:
+                delay = False
+                pop(q)
             if delay:
                 if not blocking:
                     return time - now
@@ -162,6 +155,5 @@ class scheduler:
         # Use heapq to sort the queue rather than using 'sorted(self._queue)'.
         # With heapq, two events scheduled at the same time will show in
         # the actual order they would be retrieved.
-        with self._lock:
-            events = self._queue[:]
+        events = self._queue[:]
         return list(map(heapq.heappop, [events]*len(events)))

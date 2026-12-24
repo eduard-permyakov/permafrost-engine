@@ -2384,8 +2384,6 @@ gc_collect_main(PyThreadState *tstate, int generation, _PyGC_Reason reason)
     if (PyDTrace_GC_START_ENABLED()) {
         PyDTrace_GC_START(generation);
     }
-    PyTime_t start, stop;
-    (void)PyTime_PerfCounterRaw(&start);
 
     PyInterpreterState *interp = tstate->interp;
 
@@ -2400,8 +2398,8 @@ gc_collect_main(PyThreadState *tstate, int generation, _PyGC_Reason reason)
     m = state.collected;
     n = state.uncollectable;
 
-    (void)PyTime_PerfCounterRaw(&stop);
-    double duration = PyTime_AsSecondsDouble(stop - start);
+    /* Permafrost Engine: scripts can see the statistics, so no clock is read */
+    double duration = 0.0;
 
     if (gcstate->debug & _PyGC_DEBUG_STATS) {
         PySys_WriteStderr(
@@ -2430,8 +2428,8 @@ gc_collect_main(PyThreadState *tstate, int generation, _PyGC_Reason reason)
     _Py_atomic_store_uint32_relaxed(&generation_stats->update_seq, seq + 1);
     _Py_atomic_fence_seq_cst();
     struct gc_generation_stats *stats = get_stats(gcstate, generation);
-    stats->ts_start = start;
-    stats->ts_stop = stop;
+    stats->ts_start = 0;
+    stats->ts_stop = 0;
     stats->collections++;
     stats->collected += m;
     stats->uncollectable += n;

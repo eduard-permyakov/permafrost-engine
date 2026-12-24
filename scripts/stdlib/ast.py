@@ -20,6 +20,7 @@ that work tightly with the python syntax (template engines for example).
 :copyright: Copyright 2008 by Armin Ronacher.
 :license: Python License.
 """
+import sys
 from _ast import *
 
 
@@ -114,6 +115,12 @@ def _convert_literal(node):
     raise ValueError(msg + f': {node!r}')
 
 
+# Permafrost Engine: nothing is coloured, whatever dump() is asked
+class _NoTheme:
+    def __getattr__(self, name):
+        return ''
+
+
 def dump(
     node, annotate_fields=True, include_attributes=False,
     *,
@@ -141,9 +148,7 @@ def dump(
     If show_empty is False, then empty lists and fields that are None
     will be omitted from the output for better readability.
     """
-    from _colorize import get_theme
-
-    t = get_theme(force_color=color, force_no_color=not color).ast
+    t = _NoTheme()
 
     def _format(node, level=0):
         if indent is not None:
@@ -346,28 +351,56 @@ def get_docstring(node, clean=True):
     else:
         return None
     if clean:
-        import inspect
-        text = inspect.cleandoc(text)
+        text = _cleandoc(text)
     return text
 
 
-_line_pattern = None
+# Permafrost Engine: inspect.cleandoc()
+def _cleandoc(doc):
+    """Clean up indentation from docstrings.
+
+    Any whitespace that can be uniformly removed from the second line
+    onwards is removed."""
+    lines = doc.expandtabs().split('\n')
+
+    # Find minimum indentation of any non-blank lines after first line.
+    margin = sys.maxsize
+    for line in lines[1:]:
+        content = len(line.lstrip(' '))
+        if content:
+            indent = len(line) - content
+            margin = min(margin, indent)
+    # Remove indentation.
+    if lines:
+        lines[0] = lines[0].lstrip(' ')
+    if margin < sys.maxsize:
+        for i in range(1, len(lines)):
+            lines[i] = lines[i][margin:]
+    # Remove any trailing or leading blank lines.
+    while lines and not lines[-1]:
+        lines.pop()
+    while lines and not lines[0]:
+        lines.pop(0)
+    return '\n'.join(lines)
+
+
 def _splitlines_no_ff(source, maxlines=None):
     """Split a string into lines ignoring form feed and other chars.
 
     This mimics how the Python parser splits source code.
     """
-    global _line_pattern
-    if _line_pattern is None:
-        # lazily computed to speedup import time of `ast`
-        import re
-        _line_pattern = re.compile(r"(.*?(?:\r\n|\n|\r|$))")
-
     lines = []
-    for lineno, match in enumerate(_line_pattern.finditer(source), 1):
-        if maxlines is not None and lineno > maxlines:
+    start = 0
+    while maxlines is None or len(lines) < maxlines:
+        ends = [i for i in (source.find('\n', start), source.find('\r', start)) if i >= 0]
+        if not ends:
+            lines.append(source[start:])
             break
-        lines.append(match[0])
+        end = min(ends) + 1
+        if source[end - 1:end + 1] == '\r\n':
+            end += 1
+        lines.append(source[start:end])
+        start = end
     return lines
 
 
@@ -648,71 +681,3 @@ class AugStore(expr_context):
 
 class Param(expr_context):
     """Deprecated AST node class.  Unused in Python 3."""
-
-
-def unparse(ast_obj):
-    global _Unparser
-    try:
-        unparser = _Unparser()
-    except NameError:
-        from _ast_unparse import Unparser as _Unparser
-        unparser = _Unparser()
-    return unparser.visit(ast_obj)
-
-
-def main(args=None):
-    import argparse
-    import sys
-
-    parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument('infile', nargs='?', default='-',
-                        help='the file to parse; defaults to `stdin`')
-    parser.add_argument('-m', '--mode', default='exec',
-                        choices=('exec', 'single', 'eval', 'func_type'),
-                        help='specify what kind of code must be parsed')
-    parser.add_argument('--no-type-comments', default=True, action='store_false',
-                        help="don't add information about type comments")
-    parser.add_argument('-a', '--include-attributes', action='store_true',
-                        help='include attributes such as line numbers and '
-                             'column offsets')
-    parser.add_argument('-i', '--indent', type=int, default=3,
-                        help='indentation of nodes (number of spaces)')
-    parser.add_argument('--feature-version',
-                        type=str, default=None, metavar='VERSION',
-                        help='Python version in the format `3.x` '
-                             '(for example, `3.10`)')
-    parser.add_argument('-O', '--optimize',
-                        type=int, default=-1, metavar='LEVEL',
-                        help='optimization level for parser')
-    parser.add_argument('--show-empty', default=False, action='store_true',
-                        help='show empty lists and fields in dump output')
-    args = parser.parse_args(args)
-
-    if args.infile == '-':
-        name = '<stdin>'
-        source = sys.stdin.buffer.read()
-    else:
-        name = args.infile
-        with open(args.infile, 'rb') as infile:
-            source = infile.read()
-
-    # Process feature_version
-    feature_version = None
-    if args.feature_version:
-        try:
-            major, minor = map(int, args.feature_version.split('.', 1))
-        except ValueError:
-            parser.error('Invalid format for --feature-version; '
-                         'expected format 3.x (for example, 3.10)')
-
-        feature_version = (major, minor)
-
-    tree = parse(source, name, args.mode, type_comments=args.no_type_comments,
-                 feature_version=feature_version, optimize=args.optimize)
-    from _colorize import can_colorize
-    print(dump(tree, include_attributes=args.include_attributes,
-               color=can_colorize(file=sys.stdout),
-               indent=args.indent, show_empty=args.show_empty))
-
-if __name__ == '__main__':
-    main()

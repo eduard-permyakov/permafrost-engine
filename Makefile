@@ -276,6 +276,7 @@ endif
 		--without-ensurepip \
 		--without-static-libpython \
 		--without-remote-debug \
+		ac_cv_func_dlopen=no \
 		$(PY_FT_CONFIG) \
 		$(PY_ASAN_CONFIG) \
 	&& $(MAKE) $(PYTHON_TARGET) OPT="-Wall" CFLAGS="$(PYTHON_CFLAGS) $(PYTHON_DEFS) $(ASAN_CFLAGS) $(PGO_CFLAGS)" LDFLAGS="$(PYTHON_LDFLAGS) $(ASAN_LDFLAGS) $(PGO_LDFLAGS)" INSTSONAME=$(PYTHON_LIB)

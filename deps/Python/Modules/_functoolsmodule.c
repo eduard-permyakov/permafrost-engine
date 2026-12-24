@@ -1,3 +1,8 @@
+/* Permafrost Engine: functions left out of the tables below stay in the source */
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-const-variable"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+
 #include "Python.h"
 #include "pycore_call.h"          // _PyObject_CallNoArgs()
 #include "pycore_dict.h"          // _PyDict_Pop_KnownHash()
@@ -1918,9 +1923,10 @@ static PyType_Spec lru_cache_type_spec = {
 PyDoc_STRVAR(_functools_doc,
 "Tools that operate on functions.");
 
+/* Permafrost Engine: without cmp_to_key() and the type of lru_cache(), whose state
+ * the pickler of sessions can not reach: functools.py has its own */
 static PyMethodDef _functools_methods[] = {
     _FUNCTOOLS_REDUCE_METHODDEF
-    _FUNCTOOLS_CMP_TO_KEY_METHODDEF
     {NULL,              NULL}           /* sentinel */
 };
 
@@ -1961,16 +1967,6 @@ _functools_exec(PyObject *module)
         return -1;
     }
 
-    PyObject *lru_cache_type = PyType_FromModuleAndSpec(module,
-        &lru_cache_type_spec, NULL);
-    if (lru_cache_type == NULL) {
-        return -1;
-    }
-    if (PyModule_AddType(module, (PyTypeObject *)lru_cache_type) < 0) {
-        Py_DECREF(lru_cache_type);
-        return -1;
-    }
-    Py_DECREF(lru_cache_type);
 
     state->keyobject_type = (PyTypeObject *)PyType_FromModuleAndSpec(module,
         &keyobject_type_spec, NULL);

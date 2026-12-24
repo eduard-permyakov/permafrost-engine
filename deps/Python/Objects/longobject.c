@@ -33,7 +33,8 @@ class int "PyObject *" "&PyLong_Type"
 #define _MAX_STR_DIGITS_ERROR_FMT_TO_STR "Exceeds the limit (%d digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
 
 /* If defined, use algorithms from the _pylong.py module */
-#define WITH_PYLONG_MODULE 1
+/* Permafrost Engine: the module _pylong is not shipped */
+#define WITH_PYLONG_MODULE 0
 
 // Forward declarations
 static PyLongObject* long_neg(PyLongObject *v);
@@ -2021,7 +2022,7 @@ rem1(PyLongObject *a, digit n)
     );
 }
 
-#ifdef WITH_PYLONG_MODULE
+#if WITH_PYLONG_MODULE
 /* asymptotically faster long_to_decimal_string, using _pylong.py */
 static int
 pylong_int_to_decimal_string(PyObject *aa,
@@ -2651,7 +2652,7 @@ long_from_binary_base(const char *start, const char *end, Py_ssize_t digits, int
     return 0;
 }
 
-#ifdef WITH_PYLONG_MODULE
+#if WITH_PYLONG_MODULE
 /* asymptotically faster str-to-long conversion for base 10, using _pylong.py */
 static int
 pylong_int_from_string(const char *start, const char *end, PyLongObject **res)
@@ -4417,7 +4418,7 @@ fast_floor_div(PyLongObject *a, PyLongObject *b)
     return PyLong_FromLong(div);
 }
 
-#ifdef WITH_PYLONG_MODULE
+#if WITH_PYLONG_MODULE
 /* asymptotically faster divmod, using _pylong.py */
 static int
 pylong_int_divmod(PyLongObject *v, PyLongObject *w,

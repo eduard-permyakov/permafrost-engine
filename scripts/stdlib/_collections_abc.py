@@ -39,6 +39,7 @@ GenericAlias = type(list[int])
 EllipsisType = type(...)
 def _f(): pass
 FunctionType = type(_f)
+BuiltinFunctionType = type(len)
 del _f
 
 __all__ = ["Awaitable", "Coroutine",
@@ -485,7 +486,13 @@ class _CallableGenericAlias(GenericAlias):
     def __repr__(self):
         if len(self.__args__) == 2 and _is_param_expr(self.__args__[0]):
             return super().__repr__()
-        from annotationlib import type_repr
+        # Permafrost Engine: annotationlib.type_repr()
+        def type_repr(value):
+            if not isinstance(value, (type, FunctionType, BuiltinFunctionType)):
+                return '...' if value is ... else repr(value)
+            if value.__module__ == 'builtins':
+                return value.__qualname__
+            return f'{value.__module__}.{value.__qualname__}'
         return (f'collections.abc.Callable'
                 f'[[{", ".join([type_repr(a) for a in self.__args__[:-1]])}], '
                 f'{type_repr(self.__args__[-1])}]')
@@ -1066,27 +1073,8 @@ Sequence.register(bytes)
 Sequence.register(range)
 Sequence.register(memoryview)
 
-class _DeprecateByteStringMeta(ABCMeta):
-    def __new__(cls, name, bases, namespace, **kwargs):
-        if name != "ByteString":
-            import warnings
-
-            warnings._deprecated(
-                "collections.abc.ByteString",
-                remove=(3, 17),
-            )
-        return super().__new__(cls, name, bases, namespace, **kwargs)
-
-    def __instancecheck__(cls, instance):
-        import warnings
-
-        warnings._deprecated(
-            "collections.abc.ByteString",
-            remove=(3, 17),
-        )
-        return super().__instancecheck__(instance)
-
-class ByteString(Sequence, metaclass=_DeprecateByteStringMeta):
+# Permafrost Engine: ByteString does not warn, there is no module warnings
+class ByteString(Sequence):
     """Deprecated ABC serving as a common supertype of ``bytes`` and ``bytearray``.
 
     This ABC is scheduled for removal in Python 3.17.
@@ -1171,13 +1159,3 @@ class MutableSequence(Sequence):
 
 MutableSequence.register(list)
 MutableSequence.register(bytearray)
-
-_deprecated_ByteString = globals().pop("ByteString")
-
-def __getattr__(attr):
-    if attr == "ByteString":
-        import warnings
-        warnings._deprecated("collections.abc.ByteString", remove=(3, 17))
-        globals()["ByteString"] = _deprecated_ByteString
-        return _deprecated_ByteString
-    raise AttributeError(f"module 'collections.abc' has no attribute {attr!r}")

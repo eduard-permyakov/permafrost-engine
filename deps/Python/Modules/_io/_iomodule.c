@@ -7,6 +7,10 @@
     Mostly written by Amaury Forgeot d'Arc
 */
 
+/* Permafrost Engine: functions left out of the tables below stay in the source */
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-const-variable"
+
 #include "Python.h"
 #include "pycore_abstract.h"      // _PyNumber_Index()
 #include "pycore_interp.h"        // _PyInterpreterState_GetConfig()
@@ -625,10 +629,10 @@ iomodule_free(void *mod)
 #include "clinic/_iomodule.c.h"
 #undef clinic_state
 
+/* Permafrost Engine: no file can be opened. The types that wrap files are not made,
+ * which leaves the streams in memory and the base classes */
 static PyMethodDef module_methods[] = {
-    _IO_OPEN_METHODDEF
     _IO_TEXT_ENCODING_METHODDEF
-    _IO_OPEN_CODE_METHODDEF
     {NULL, NULL}
 };
 
@@ -691,27 +695,9 @@ iomodule_exec(PyObject *m)
 
     // PyBufferedIOBase_Type(PyIOBase_Type) subclasses
     ADD_TYPE(m, state->PyBytesIO_Type, &_Py_bytesio_spec, state->PyBufferedIOBase_Type);
-    ADD_TYPE(m, state->PyBufferedWriter_Type, &_Py_bufferedwriter_spec,
-             state->PyBufferedIOBase_Type);
-    ADD_TYPE(m, state->PyBufferedReader_Type, &_Py_bufferedreader_spec,
-             state->PyBufferedIOBase_Type);
-    ADD_TYPE(m, state->PyBufferedRWPair_Type, &_Py_bufferedrwpair_spec,
-             state->PyBufferedIOBase_Type);
-    ADD_TYPE(m, state->PyBufferedRandom_Type, &_Py_bufferedrandom_spec,
-             state->PyBufferedIOBase_Type);
-
-    // PyRawIOBase_Type(PyIOBase_Type) subclasses
-    ADD_TYPE(m, state->PyFileIO_Type, &_Py_fileio_spec, state->PyRawIOBase_Type);
-
-#ifdef HAVE_WINDOWS_CONSOLE_IO
-    ADD_TYPE(m, state->PyWindowsConsoleIO_Type, &_Py_winconsoleio_spec,
-             state->PyRawIOBase_Type);
-#endif
 
     // PyTextIOBase_Type(PyIOBase_Type) subclasses
     ADD_TYPE(m, state->PyStringIO_Type, &_Py_stringio_spec, state->PyTextIOBase_Type);
-    ADD_TYPE(m, state->PyTextIOWrapper_Type, &_Py_textiowrapper_spec,
-             state->PyTextIOBase_Type);
 
 #undef ADD_TYPE
     return 0;
