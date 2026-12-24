@@ -1642,6 +1642,9 @@ uint32_t G_Automation_PostWorker(uint32_t workshop);
  * works: the nearest with room about it; NULL_UID for one not automated 
  */
 uint32_t G_Automation_BestResource(uint32_t uid, const char *rname);
+/* How far the worker carries a load of the good to a store by itself, 0 for as
+ * far as it takes: what the realm has enough of waits for room nearby */
+float G_Automation_HaulRange(uint32_t uid, const char *rname);
 bool G_Automation_IsIdle(uint32_t uid);
 
 /* Whether the worker is the player's to manage: of no city, and not left to the automation 

@@ -64,6 +64,8 @@
 
 /* A node's way to its drop-off store holds this long before it is reckoned again */
 #define DROP_CACHE_S        (60)
+/* Room a store must have left to count: what a gatherer brings in one trip */
+#define DROP_ROOM           (5)
 #define DROP_DETOUR         (1.2f)
 #define MAX_NAME_CHANGES    (64)
 #ifndef MIN
@@ -690,7 +692,8 @@ float G_Resource_DropDistance(uint32_t uid, int faction)
         uint32_t site = vec_AT(&sites, i);
         if(G_GetFactionID(site) != faction || G_EntityIsZombie(site) || G_StorageSite_GetUseAlt(site))
             continue;
-        if(!G_StorageSite_Accepts(site, rs->name) || G_StorageSite_GetCapacity(site, rs->name) <= 0)
+        if(!G_StorageSite_Accepts(site, rs->name)
+        || G_StorageSite_GetCapacity(site, rs->name) - G_StorageSite_GetCurr(site, rs->name) < DROP_ROOM)
             continue;
         vec2_t at = G_Pos_GetXZ(site);
         vec2_t delta;

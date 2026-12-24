@@ -244,6 +244,8 @@ struct searcharg{
     enum tstrategy strat;
     /* The room a drop-off must have left */
     int room;
+    /* That room must be left once the loads on their way in are brought */
+    bool unspoken;
 };
 
 /* Whose loads on the way to a site a transporter leaves the site's want to: a
@@ -259,7 +261,8 @@ enum en_route_rule{
 enum bound_by{
     BOUND_DEST,
     BOUND_SRC,
-    BOUND_FEED
+    BOUND_FEED,
+    BOUND_DROP
 };
 
 struct valid_resource_arg{
@@ -346,6 +349,8 @@ static void walk_up(uint32_t uid, uint32_t res);
 static bool beyond_reach(uint32_t uid, uint32_t res);
 static bool regather(uint32_t uid, uint32_t resource);
 static int  amount_en_route(uint32_t target, const char *rname, uint32_t exclude, float within);
+static vec_entity_t *bound_for(khash_t(enroute) *table, uint32_t target, enum bound_by by);
+static void bound_note(khash_t(enroute) *table, uint32_t uid, uint32_t target);
 static void set_transport_src(uint32_t uid, struct hstate *hs, uint32_t src);
 static int  dest_room(uint32_t uid, const struct hstate *hs);
 static float reach_after(uint32_t uid, uint32_t site, int fails);
@@ -381,6 +386,8 @@ static uint64_t          s_reach_clears;
 static khash_t(enroute) *s_enroute;
 static khash_t(enroute) *s_pickups;
 static khash_t(enroute) *s_feeders;
+/* Those bringing a gathered load in to each store, kept in the same way */
+static khash_t(enroute) *s_droppers;
 static const struct map *s_map;
 /* The 20 Hz ticks so far, to spread the reach checks over */
 static uint32_t          s_tick;
@@ -726,6 +733,20 @@ static bool same_pool(uint32_t a, uint32_t b)
     return (pool != 0) && (G_Cluster_Of(b) == pool);
 }
 
+/* The loads of the good on their way in to the store, but for the harvester's own */
+static int amount_dropping(uint32_t site, const char *rname, uint32_t exclude)
+{
+    int ret = 0;
+    const vec_entity_t *bound = bound_for(s_droppers, site, BOUND_DROP);
+    for(int i = 0; bound && i < vec_size(bound); i++) {
+        uint32_t uid = vec_AT(bound, i);
+        if(uid != exclude) {
+            ret += G_Harvester_GetCurrCarry(uid, rname);
+        }
+    }
+    return ret;
+}
+
 /* The home district of a worker the automation keeps to it, else 0 */
 static int home_bound(uint32_t uid)
 {
@@ -757,6 +778,8 @@ static bool valid_storage_site_dropoff(uint32_t curr, void *arg)
     if(cap == 0)
         return false;
     if(stored == cap || cap - stored < sarg->room)
+        return false;
+    if(sarg->unspoken && cap - stored - amount_dropping(curr, sarg->rname, sarg->ent) < MAX(sarg->room, 1))
         return false;
     if(!G_StorageSite_Accepts(curr, sarg->rname))
         return false;
@@ -977,10 +1000,14 @@ uint32_t nearest_storage_site_dropoff(uint32_t uid, const char *rname)
     vec2_t pos = G_Pos_GetXZ(uid);
     struct searcharg arg = (struct searcharg){uid, NULL_UID, rname};
     arg.room = G_Harvester_GetCurrCarry(uid, rname);
-    uint32_t ret = G_StorageSite_NearestWithPred(pos, valid_storage_site_dropoff, (void*)&arg, 0.0f);
+    /* Room others are already bringing loads for would be gone on arrival, and
+     * the load go from store to store: with no other, it waits for some */
+    arg.unspoken = G_Automation_GetAutomaticWork(uid);
+    const float range = G_Automation_HaulRange(uid, rname);
+    uint32_t ret = G_StorageSite_NearestWithPred(pos, valid_storage_site_dropoff, (void*)&arg, range);
     if(ret == NULL_UID && arg.room > 1) {
         arg.room = 0;
-        ret = G_StorageSite_NearestWithPred(pos, valid_storage_site_dropoff, (void*)&arg, 0.0f);
+        ret = G_StorageSite_NearestWithPred(pos, valid_storage_site_dropoff, (void*)&arg, range);
     }
     if(ret != NULL_UID && !asks_for(ret, rname)) {
         vec2_t at = G_Pos_GetXZ(ret), delta;
@@ -1114,6 +1141,7 @@ static void entity_drop_off(uint32_t uid, uint32_t ss)
 
     hs->state = STATE_HARVESTING_SEEK_STORAGE;
     hs->ss_uid = ss;
+    bound_note(s_droppers, uid, ss);
     state_changed(uid, hs);
 
     /* A gatherer's loads count for the store they go to */
@@ -1367,7 +1395,7 @@ static void entity_try_gather_nearest(uint32_t uid, const char *rname)
     }
     /* The automation weighs the crowd at each node; by order it is the nearest */
     uint32_t newtarget = G_Automation_BestResource(uid, rname);
-    if(newtarget == NULL_UID && !home_bound(uid)) {
+    if(newtarget == NULL_UID && !G_Automation_GetAutomaticWork(uid)) {
         newtarget = nearest_resource(uid, rname);
     }
     if((newtarget == NULL_UID || !regather(uid, newtarget)) && !join_sowing(uid, rname)) {
@@ -2693,6 +2721,7 @@ static uint32_t bound_target(const struct hstate *hs, enum bound_by by)
     switch(by) {
     case BOUND_SRC:  return hs->transport_src_uid;
     case BOUND_FEED: return hs->gather_for;
+    case BOUND_DROP: return (hs->state == STATE_HARVESTING_SEEK_STORAGE) ? hs->ss_uid : NULL_UID;
     default:         return hs->transport_dest_uid;
     }
 }
@@ -3509,6 +3538,8 @@ bool G_Harvester_Init(const struct map *map)
         goto fail_pickups;
     if(!(s_feeders = kh_init(enroute)))
         goto fail_feeders;
+    if(!(s_droppers = kh_init(enroute)))
+        goto fail_droppers;
     if(!si_init(&s_stringpool, &s_stridx, 512))
         goto fail_strintern;
     if(!(s_aimed = kh_init(aimed)))
@@ -3537,6 +3568,8 @@ fail_gathering:
 fail_aimed:
     si_shutdown(&s_stringpool, s_stridx);
 fail_strintern:
+    kh_destroy(enroute, s_droppers);
+fail_droppers:
     kh_destroy(enroute, s_feeders);
 fail_feeders:
     kh_destroy(enroute, s_pickups);
@@ -3568,9 +3601,11 @@ void G_Harvester_Shutdown(void)
     bound_clear(s_enroute);
     bound_clear(s_pickups);
     bound_clear(s_feeders);
+    bound_clear(s_droppers);
     kh_destroy(enroute, s_enroute);
     kh_destroy(enroute, s_pickups);
     kh_destroy(enroute, s_feeders);
+    kh_destroy(enroute, s_droppers);
     kh_destroy(reach, s_reach_memo);
     kh_destroy(state, s_entity_state_table);
     if(s_places) {
@@ -4957,6 +4992,7 @@ uint64_t G_Harvester_DetHashMemos(const char *dump)
     sum += det_lists(s_enroute, 1, "enroute", dump);
     sum += det_lists(s_pickups, 2, "pickups", dump);
     sum += det_lists(s_feeders, 3, "feeders", dump);
+    sum += det_lists(s_droppers, 4, "droppers", dump);
     uint32_t key;
     int val;
     if(s_places) {
@@ -5259,12 +5295,14 @@ void G_Harvester_SaveBarrier(void)
     bound_clear(s_enroute);
     bound_clear(s_pickups);
     bound_clear(s_feeders);
+    bound_clear(s_droppers);
     uint32_t uid;
     struct hstate *hs;
     kh_foreach_val_ptr(s_entity_state_table, uid, hs, {
         bound_note(s_pickups, uid, hs->transport_src_uid);
         bound_note(s_enroute, uid, hs->transport_dest_uid);
         bound_note(s_feeders, uid, hs->gather_for);
+        bound_note(s_droppers, uid, bound_target(hs, BOUND_DROP));
     });
 }
 
@@ -5290,6 +5328,7 @@ bool G_Harvester_LoadState(struct SDL_RWops *stream)
     bound_clear(s_enroute);
     bound_clear(s_pickups);
     bound_clear(s_feeders);
+    bound_clear(s_droppers);
 
     CHK_TRUE_RET(Attr_Parse(stream, &attr, true));
     CHK_TRUE_RET(attr.type == TYPE_INT);
@@ -5530,6 +5569,7 @@ bool G_Harvester_LoadState(struct SDL_RWops *stream)
             CHK_TRUE_RET(attr.type == TYPE_INT);
             hs->place = attr.val.as_int;
         }
+        bound_note(s_droppers, uid, bound_target(hs, BOUND_DROP));
         hs->gather_for = NULL_UID;
         if(Attr_NextKeyIs(stream, "gather_for")) {
             CHK_TRUE_RET(Attr_Parse(stream, &attr, true));

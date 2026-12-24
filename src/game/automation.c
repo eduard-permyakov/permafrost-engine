@@ -199,6 +199,9 @@
 #define GATHER_LOAD                  (5)
 #define WORKER_SPEED                 (20.0f)
 #define GATHER_S_PER_UNIT            (4.0f)
+/* How far a load of a good the realm has enough of is carried from its node
+ * to a store, the way round what stands between included */
+#define HAUL_MAX                     (720.0f)
 #define WORKER_RADIUS                (3.0f)
 /* How far the measured pace may bend the reckoned one */
 #define RATE_FIX_MIN                 (0.5f)
@@ -5547,23 +5550,20 @@ static size_t nodes_near(uint32_t uid, vec2_t origin, const char *rname, float r
     return ret;
 }
 
-/* Whether a search of the whole map from the point found no node of the
- * good of late; otherwise the nearest, searched and remembered when none */
-static uint32_t nearest_node_anywhere(uint32_t uid, vec2_t origin, const char *rname)
+/* A radius about any point of the map that takes in the whole of it */
+static float map_span(void)
 {
-    struct node_memo *m = node_memo_slot(rname, origin, -1.0f);
-    if(node_memo_holds(m, rname, origin, -1.0f) && m->nnodes == 0)
-        return NULL_UID;
-    uint32_t ret = G_Harvester_NearestResource(uid, origin, rname, 0.0f);
-    if(ret == NULL_UID) {
-        pf_strlcpy(m->rname, rname, sizeof(m->rname));
-        m->origin = origin;
-        m->radius = -1.0f;
-        m->tick = s_tick;
-        m->used = true;
-        m->nnodes = 0;
-    }
-    return ret;
+    struct map_resolution res;
+    M_NavGetResolution(G_GetMap(), &res);
+    return res.field_w * res.chunk_w + res.field_h * res.chunk_h;
+}
+
+/* Whether loads from the node are worth the walk to the nearest store with
+ * room: always for a good the realm is short of */
+static bool haul_worth(int faction, uint32_t node, const char *rname, struct work_snapshot *snap)
+{
+    const struct good_demand *demand = good_demand_get(snap, faction, rname);
+    return !demand || !demand->stocked || G_Resource_DropDistance(node, faction) <= HAUL_MAX;
 }
 
 static uint32_t best_resource_within(uint32_t uid, vec2_t origin, const char *rname, float radius,
@@ -5574,7 +5574,9 @@ static uint32_t best_resource_within(uint32_t uid, vec2_t origin, const char *rn
     size_t nnodes = nodes_near(uid, origin, rname, radius, ARR_SIZE(nodes), nodes);
     float worker_radius = G_GetSelectionRadius(uid);
     int faction = G_GetFactionID(uid);
-    bool crowded = false, cut_off = false;
+    const struct automation_state *astate = astate_get(uid);
+    bool pinned = astate && !strcmp(astate->pinned, rname);
+    bool crowded = false, cut_off = false, far = false;
 
     for(int i = 0; i < nnodes; i++) {
         if(roams && node_weight(faction, nodes[i], rname) <= 0.0f) {
@@ -5591,6 +5593,11 @@ static uint32_t best_resource_within(uint32_t uid, vec2_t origin, const char *rn
         if(aimed >= node_capacity(nodes[i], worker_radius)) {
             scores[i] = INFINITY;
             crowded = true;
+            continue;
+        }
+        if(!pinned && !haul_worth(faction, nodes[i], rname, snap)) {
+            scores[i] = INFINITY;
+            far = true;
             continue;
         }
         vec2_t at = G_Pos_GetXZ(nodes[i]);
@@ -5616,7 +5623,7 @@ static uint32_t best_resource_within(uint32_t uid, vec2_t origin, const char *rn
         scores[best] = INFINITY;
         cut_off = true;
     }
-    s_node_why = cut_off ? "cut_off" : crowded ? "crowded" : "no_node";
+    s_node_why = cut_off ? "cut_off" : crowded ? "crowded" : far ? "far_store" : "no_node";
     return NULL_UID;
 }
 
@@ -5691,8 +5698,8 @@ static uint32_t gather_node(uint32_t uid, const struct automation_state *astate,
         astate->home_district, snap);
     if(ret == NULL_UID && astate->home_district == 0
     && (pinned || option(faction, OPT_ROAM_FAR) != 0.0f)) {
-        ret = nearest_node_anywhere(uid, origin, rname);
-        if(ret == NULL_UID && strcmp(s_node_why, "crowded"))
+        ret = best_resource(uid, origin, rname, map_span(), roams, 0, snap);
+        if(ret == NULL_UID && !strcmp(s_node_why, "no_node"))
             s_node_why = "none_left";
     }
     return ret;
@@ -6362,10 +6369,10 @@ static bool try_assign_work(uint32_t uid, struct automation_state *astate, bool 
             continue;
         }
         int wanted = demands[i] ? (int)ceilf(demands[i]->wanted * MAX(weight, 1.0f)) : 0;
-        /* With no store left to take a load, nobody goes for one; a spare
-         * worker, with nothing else to do, goes on past the count wanted
-         * while the stores have room for more */
-        bool room = demands[i] && stores_room(faction, candidates[i]) >= GATHER_LOAD;
+        /* With no room left in the stores but for the loads of those at it
+         * already, nobody goes for one more; a spare worker, with nothing else
+         * to do, goes on past the count wanted while the stores have room */
+        bool room = demands[i] && stores_room(faction, candidates[i]) >= GATHER_LOAD * (1 + demands[i]->workers);
         if(!demands[i] || !room) {
             scores[i] = -1.0f;
             why[i] = demands[i] ? "full" : "enough";
@@ -7660,6 +7667,14 @@ void G_Automation_SetPinnedWork(uint32_t uid, const char *rname)
     reconsider_work(uid, astate);
 }
 
+float G_Automation_HaulRange(uint32_t uid, const char *rname)
+{
+    if(!G_Automation_GetAutomaticWork(uid))
+        return 0.0f;
+    const struct good_demand *demand = good_demand_get(snapshot_get(), G_GetFactionID(uid), rname);
+    return (demand && demand->stocked) ? HAUL_MAX : 0.0f;
+}
+
 uint32_t G_Automation_BestResource(uint32_t uid, const char *rname)
 {
     struct automation_state *astate = astate_get(uid);
@@ -7811,6 +7826,17 @@ static bool leaves_gathering(uint32_t uid, const char *rname, uint32_t node)
      * more urgent wants them; one goes at a time, after a while at it */
     if(demand && demand->workers > demand->wanted + spare_places(faction, demand)) {
         demand->workers--;
+        return true;
+    }
+    if(demand && stores_room(faction, rname) < GATHER_LOAD * demand->workers) {
+        demand->workers--;
+        return true;
+    }
+    /* A place whose stores filled up since, or that he was sent to from afar */
+    if(G_EntityExists(node) && !G_EntityIsZombie(node) && !haul_worth(faction, node, rname, snap)) {
+        if(demand) {
+            demand->workers--;
+        }
         return true;
     }
     if(demand && demand->stocked && demand->workers > demand->wanted) {
