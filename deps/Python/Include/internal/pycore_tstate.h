@@ -37,6 +37,9 @@ typedef struct _PyThreadStateImpl {
     // Used by profiling/sampling to detect incomplete stack traces.
     _PyInterpreterFrame base_frame;
 
+    // Permafrost Engine: see PyEval_GetWorkCount
+    uint64_t work_count;
+
     // The reference count field is used to synchronize deallocation of the
     // thread state during runtime finalization.
     Py_ssize_t refcount;

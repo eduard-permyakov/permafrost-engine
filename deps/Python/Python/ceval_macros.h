@@ -260,6 +260,9 @@ GETITEM(PyObject *v, Py_ssize_t i) {
 #define JUMPBY(x)       (next_instr += (x))
 #define SKIP_OVER(x)    (next_instr += (x))
 
+/* Permafrost Engine: see PyEval_GetWorkCount */
+#define COUNT_WORK()    (((_PyThreadStateImpl *)tstate)->work_count++)
+
 #define STACK_LEVEL()     ((int)(stack_pointer - _PyFrame_Stackbase(frame)))
 #define STACK_SIZE()      (_PyFrame_GetCode(frame)->co_stacksize)
 

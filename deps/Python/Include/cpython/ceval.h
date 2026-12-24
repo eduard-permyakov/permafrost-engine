@@ -44,3 +44,8 @@ PyAPI_FUNC(void) PyUnstable_PerfMapState_Fini(void);
 PyAPI_FUNC(int) PyUnstable_CopyPerfMapFile(const char* parent_filename);
 PyAPI_FUNC(int) PyUnstable_PerfTrampoline_CompileCode(PyCodeObject *);
 PyAPI_FUNC(int) PyUnstable_PerfTrampoline_SetPersistAfterFork(int enable);
+
+/* Permafrost Engine: the function entries, generator resumes and backward jumps
+ * the calling thread has made since its thread state was. The count does not
+ * depend on how the bytecode was specialised, and nothing sets it back */
+PyAPI_FUNC(uint64_t) PyEval_GetWorkCount(void);

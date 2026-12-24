@@ -7430,6 +7430,7 @@
             }
             // _MONITOR_JUMP_BACKWARD
             {
+                COUNT_WORK();
                 INSTRUMENTED_JUMP(this_instr, next_instr - oparg, PY_MONITORING_EVENT_JUMP);
             }
             DISPATCH();
@@ -8090,6 +8091,7 @@
             // _JUMP_BACKWARD_NO_INTERRUPT
             {
                 assert(oparg <= INSTR_OFFSET());
+                COUNT_WORK();
                 JUMPBY(-oparg);
             }
             DISPATCH();
@@ -8119,6 +8121,7 @@
             // _JUMP_BACKWARD_NO_INTERRUPT
             {
                 assert(oparg <= INSTR_OFFSET());
+                COUNT_WORK();
                 JUMPBY(-oparg);
             }
             // _JIT
@@ -8161,6 +8164,7 @@
             next_instr += 1;
             INSTRUCTION_STATS(JUMP_BACKWARD_NO_INTERRUPT);
             assert(oparg <= INSTR_OFFSET());
+            COUNT_WORK();
             JUMPBY(-oparg);
             DISPATCH();
         }
@@ -8187,6 +8191,7 @@
             // _JUMP_BACKWARD_NO_INTERRUPT
             {
                 assert(oparg <= INSTR_OFFSET());
+                COUNT_WORK();
                 JUMPBY(-oparg);
             }
             DISPATCH();
@@ -10877,6 +10882,7 @@
                 JUMP_TO_PREDICTED(RESUME);
             }
             #endif
+            COUNT_WORK();
             DISPATCH();
         }
 
@@ -10918,6 +10924,7 @@
                     JUMP_TO_PREDICTED(RESUME);
                 }
                 #endif
+                COUNT_WORK();
             }
             // _JIT
             {

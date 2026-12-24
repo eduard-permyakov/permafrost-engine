@@ -3830,3 +3830,9 @@ _PyEval_SpecialMethodCanSuggest(PyObject *self, int oparg)
             Py_FatalError("unsupported special method");
     }
 }
+
+uint64_t
+PyEval_GetWorkCount(void)
+{
+    return ((_PyThreadStateImpl *)_PyThreadState_GET())->work_count;
+}

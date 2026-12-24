@@ -76,6 +76,7 @@
             CHECK_CURRENT_CACHED_VALUES(0);
             assert(WITHIN_STACK_BOUNDS_IGNORING_CACHE());
             oparg = CURRENT_OPARG();
+            COUNT_WORK();
             if ((oparg & RESUME_OPARG_LOCATION_MASK) < RESUME_AFTER_YIELD_FROM) {
                 _PyFrame_SetStackPointer(frame, stack_pointer);
                 int err = check_periodics(tstate);
@@ -122,6 +123,7 @@
                 JUMP_TO_JUMP_TARGET();
             }
             #endif
+            COUNT_WORK();
             SET_CURRENT_CACHED_VALUES(0);
             assert(WITHIN_STACK_BOUNDS_IGNORING_CACHE());
             break;
@@ -158,6 +160,7 @@
                 JUMP_TO_JUMP_TARGET();
             }
             #endif
+            COUNT_WORK();
             _tos_cache0 = _stack_item_0;
             SET_CURRENT_CACHED_VALUES(1);
             assert(WITHIN_STACK_BOUNDS_IGNORING_CACHE());
@@ -199,6 +202,7 @@
                 JUMP_TO_JUMP_TARGET();
             }
             #endif
+            COUNT_WORK();
             _tos_cache1 = _stack_item_1;
             _tos_cache0 = _stack_item_0;
             SET_CURRENT_CACHED_VALUES(2);
@@ -245,6 +249,7 @@
                 JUMP_TO_JUMP_TARGET();
             }
             #endif
+            COUNT_WORK();
             _tos_cache2 = _stack_item_2;
             _tos_cache1 = _stack_item_1;
             _tos_cache0 = _stack_item_0;

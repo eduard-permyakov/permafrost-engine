@@ -7430,6 +7430,7 @@
             }
             // _MONITOR_JUMP_BACKWARD
             {
+                COUNT_WORK();
                 INSTRUMENTED_JUMP(this_instr, next_instr - oparg, PY_MONITORING_EVENT_JUMP);
             }
             DISPATCH();
@@ -7817,6 +7818,7 @@
             }
             // _CHECK_PERIODIC_IF_NOT_YIELD_FROM
             {
+                COUNT_WORK();
                 if ((oparg & RESUME_OPARG_LOCATION_MASK) < RESUME_AFTER_YIELD_FROM) {
                     _PyFrame_SetStackPointer(frame, stack_pointer);
                     int err = check_periodics(tstate);
@@ -8089,6 +8091,7 @@
             // _JUMP_BACKWARD_NO_INTERRUPT
             {
                 assert(oparg <= INSTR_OFFSET());
+                COUNT_WORK();
                 JUMPBY(-oparg);
             }
             DISPATCH();
@@ -8118,6 +8121,7 @@
             // _JUMP_BACKWARD_NO_INTERRUPT
             {
                 assert(oparg <= INSTR_OFFSET());
+                COUNT_WORK();
                 JUMPBY(-oparg);
             }
             // _JIT
@@ -8160,6 +8164,7 @@
             next_instr += 1;
             INSTRUCTION_STATS(JUMP_BACKWARD_NO_INTERRUPT);
             assert(oparg <= INSTR_OFFSET());
+            COUNT_WORK();
             JUMPBY(-oparg);
             DISPATCH();
         }
@@ -8186,6 +8191,7 @@
             // _JUMP_BACKWARD_NO_INTERRUPT
             {
                 assert(oparg <= INSTR_OFFSET());
+                COUNT_WORK();
                 JUMPBY(-oparg);
             }
             DISPATCH();
@@ -10826,6 +10832,7 @@
             }
             // _CHECK_PERIODIC_IF_NOT_YIELD_FROM
             {
+                COUNT_WORK();
                 if ((oparg & RESUME_OPARG_LOCATION_MASK) < RESUME_AFTER_YIELD_FROM) {
                     _PyFrame_SetStackPointer(frame, stack_pointer);
                     int err = check_periodics(tstate);
@@ -10874,6 +10881,7 @@
                 JUMP_TO_PREDICTED(RESUME);
             }
             #endif
+            COUNT_WORK();
             DISPATCH();
         }
 
@@ -10915,6 +10923,7 @@
                     JUMP_TO_PREDICTED(RESUME);
                 }
                 #endif
+                COUNT_WORK();
             }
             // _JIT
             {
