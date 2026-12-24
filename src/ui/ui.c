@@ -1851,6 +1851,15 @@ void UI_ClearState(void)
     memset(&s_script_ctx.input, 0, sizeof(s_script_ctx.input));
     s_script_ctx.input.mouse.pos = nk_vec2(-10000.0f, -10000.0f);
     s_script_ctx.input.mouse.prev = s_script_ctx.input.mouse.pos;
+
+    /* The last one's windows are not up any more: the session's first ones
+     * come with its first frame, which waits for their pictures, rather than
+     * being held back until those are ready
+     */
+    SDL_LockMutex(s_script_lock);
+    s_script_shown = -1;
+    s_script_pending = false;
+    SDL_UnlockMutex(s_script_lock);
 }
 
 bool UI_ImageSize(const char *texpath, int *out_w, int *out_h)
