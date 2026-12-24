@@ -60,6 +60,7 @@
     <ClCompile Include="..\src\lib\attr.c" />
     <ClCompile Include="..\src\lib\bitgrid.c" />
     <ClCompile Include="..\src\lib\nk_file_browser.c" />
+    <ClCompile Include="..\src\lib\pf_outfile.c" />
     <ClCompile Include="..\src\lib\noise.c" />
     <ClCompile Include="..\src\lib\nuklear.c" />
     <ClCompile Include="..\src\lib\pf_cow_region.c" />
@@ -217,6 +218,7 @@
     <ClInclude Include="..\src\lib\public\mpool.h" />
     <ClInclude Include="..\src\lib\public\mpool_allocator.h" />
     <ClInclude Include="..\src\lib\public\nk_file_browser.h" />
+    <ClInclude Include="..\src\lib\public\pf_outfile.h" />
     <ClInclude Include="..\src\lib\public\noise.h" />
     <ClInclude Include="..\src\lib\public\nuklear.h" />
     <ClInclude Include="..\src\lib\public\pf_cow_region.h" />

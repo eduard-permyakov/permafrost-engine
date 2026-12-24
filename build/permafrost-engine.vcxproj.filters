@@ -297,6 +297,9 @@
     <ClCompile Include="..\src\lib\nk_file_browser.c">
       <Filter>Source Files\lib</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\lib\pf_outfile.c">
+      <Filter>Source Files\lib</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\lib\nuklear.c">
       <Filter>Source Files\lib</Filter>
     </ClCompile>
@@ -768,6 +771,9 @@
       <Filter>Header Files\lib\public</Filter>
     </ClInclude>
     <ClInclude Include="..\src\lib\public\nk_file_browser.h">
+      <Filter>Header Files\lib\public</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\lib\public\pf_outfile.h">
       <Filter>Header Files\lib\public</Filter>
     </ClInclude>
     <ClInclude Include="..\src\lib\public\nuklear.h">

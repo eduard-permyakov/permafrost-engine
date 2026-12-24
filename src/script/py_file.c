@@ -36,6 +36,7 @@
 #include "py_file.h"
 #include "py_compat.h"
 #include "../main.h"
+#include "../lib/public/pf_outfile.h"
 #include "../lib/public/pf_string.h"
 
 #include <assert.h>
@@ -109,9 +110,6 @@ static const struct{
     {".",       false},
 };
 
-/* The further folder named on the command line, for reading and writing */
-static char s_extra_root[PATH_MAX];
-
 static PyMethodDef PyFileObj_methods[] = {
     {"read",       (PyCFunction)PyFileObj_read,       METH_VARARGS, "Read up to a number of bytes."},
     {"readline",   (PyCFunction)PyFileObj_readline,   METH_VARARGS, "Read one line."},
@@ -161,48 +159,6 @@ static PyMethodDef s_open_def = {
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
 
-/* The path with every link followed, of the file or, for one yet to be made,
- * of the folder it goes in.
- */
-static bool resolve(const char *path, char out[PATH_MAX])
-{
-#if defined(_WIN32)
-    return (_fullpath(out, path, PATH_MAX) != NULL);
-#else
-    if(realpath(path, out))
-        return true;
-    if(errno != ENOENT)
-        return false;
-
-    /* A link that leads nowhere would be followed by the open that makes it */
-    struct stat st;
-    if(0 == lstat(path, &st))
-        return false;
-
-    char dir[PATH_MAX];
-    if(strlen(path) >= sizeof(dir))
-        return false;
-    pf_strlcpy(dir, path, sizeof(dir));
-
-    char *slash = strrchr(dir, '/');
-    const char *name = slash ? path + (slash - dir) + 1 : path;
-    if(slash) {
-        slash[slash == dir ? 1 : 0] = '\0';
-    }else{
-        pf_strlcpy(dir, ".", sizeof(dir));
-    }
-    if(!*name || !strcmp(name, ".") || !strcmp(name, ".."))
-        return false;
-    if(!realpath(dir, out))
-        return false;
-    if(strlen(out) + strlen(name) + 2 > PATH_MAX)
-        return false;
-    pf_strlcat(out, "/", PATH_MAX);
-    pf_strlcat(out, name, PATH_MAX);
-    return true;
-#endif
-}
-
 /* The part of a resolved path that lies under the folder 'root', or NULL */
 static const char *path_under(const char *resolved, const char *root)
 {
@@ -217,68 +173,33 @@ static const char *path_under(const char *resolved, const char *root)
 /* The part of a resolved path under one of the folders that may be opened for
  * reading or for writing, with that folder in 'root'
  */
-static const char *find_root(const char *resolved, bool write, char root[PATH_MAX])
+static const char *find_root(const char *resolved, bool write, char root[PF_PATH_LEN])
 {
     for(int i = 0; i < sizeof(s_roots)/sizeof(s_roots[0]); i++) {
         if(write && !s_roots[i].writable)
             continue;
-        char path[PATH_MAX];
+        char path[PF_PATH_LEN];
         pf_snprintf(path, sizeof(path), "%s/%s", g_basepath, s_roots[i].path);
-        if(!resolve(path, root))
+        if(!PF_Path_Resolve(path, root))
             continue;
         const char *ret = path_under(resolved, root);
         if(ret)
             return ret;
     }
-    if(!s_extra_root[0])
+    /* The further folder named on the command line, for reading and writing */
+    if(!PF_OutFile_FilesDir()[0])
         return NULL;
-    pf_strlcpy(root, s_extra_root, PATH_MAX);
+    pf_strlcpy(root, PF_OutFile_FilesDir(), PF_PATH_LEN);
     return path_under(resolved, root);
 }
-
-#if !defined(_WIN32)
-
-/* Opens 'rest', in which there are no links, from the folder 'root' one name at
- * a time: a link put in its way after the path was resolved is not followed.
- */
-static int open_beneath(const char *root, const char *rest, int flags)
-{
-    const int dirflags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
-    int dir = open(root, dirflags);
-    if(dir < 0)
-        return -1;
-
-    const char *slash;
-    while((slash = strchr(rest, '/'))) {
-        char name[PATH_MAX];
-        pf_snprintf(name, sizeof(name), "%.*s", (int)(slash - rest), rest);
-        int next = openat(dir, name, dirflags);
-        int err = errno;
-        close(dir);
-        errno = err;
-        if(next < 0)
-            return -1;
-        dir = next;
-        rest = slash + 1;
-    }
-
-    /* A FIFO with nothing at its other end would hold the engine up */
-    int ret = openat(dir, rest, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0666);
-    int err = errno;
-    close(dir);
-    errno = err;
-    return ret;
-}
-
-#endif
 
 /* Opens a regular file under one of the allowed folders, as fopen would. Returns
  * NULL with errno set.
  */
 static FILE *open_allowed(const char *path, char kind, bool plus)
 {
-    char resolved[PATH_MAX], root[PATH_MAX];
-    if(!resolve(path, resolved))
+    char resolved[PF_PATH_LEN], root[PF_PATH_LEN];
+    if(!PF_Path_Resolve(path, resolved))
         return NULL;
 
     bool write = plus || (kind != 'r');
@@ -307,7 +228,7 @@ static FILE *open_allowed(const char *path, char kind, bool plus)
     struct _stat64 st;
     int statres = _fstat64(fd, &st);
 #else
-    int fd = open_beneath(root, rest, flags);
+    int fd = PF_OpenBeneath(root, rest, flags);
     if(fd < 0)
         return NULL;
     struct stat st;
@@ -724,14 +645,6 @@ static PyObject *PyFileObj_get_mode(PyFileObj *self, void *closure)
 
 bool S_File_Init(void)
 {
-    /* The command line alone names it: nothing of a script's can change it */
-    char arg[PATH_MAX];
-    s_extra_root[0] = '\0';
-    if(Engine_GetArg("files-dir", sizeof(arg), arg) && !resolve(arg, s_extra_root)) {
-        fprintf(stderr, "No folder for scripts' files at %s\n", arg);
-        s_extra_root[0] = '\0';
-    }
-
     if(S_ReadyType(&PyFileObj_type) < 0)
         return false;
 
