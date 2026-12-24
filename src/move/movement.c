@@ -2225,7 +2225,8 @@ static void settle_members(enum movement_hz hz)
                 continue;
             if(aux->noapproach_ticks < walk_window)
                 aux->noapproach_ticks++;
-            bool standing = aux->standing_ticks >= window;
+            /* One jammed among others on their way stands only until they are by */
+            bool standing = aux->standing_ticks >= window && !aux->soft_blocking;
             if(aux->noapproach_ticks < window
             || (!standing && aux->noapproach_ticks < walk_window))
                 continue;
