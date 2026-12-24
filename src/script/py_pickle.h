@@ -74,9 +74,9 @@ PyObject *S_Pickle_PlainHeapSubtype(PyTypeObject *type);
 
 /* What a type's __pickle__ is handed, in a capsule, as __ctx__. pickle_obj may be called any
  * number of times; the objects lie on the stack in the same order when __unpickle__ is called,
- * each a reference for it to take. An exact tuple, list or dict given to pickle_obj arrives
- * filled; what is in it, and any other mutable object, may still be empty at that time, and is
- * to be stored, not looked into.
+ * each a reference for it to take. An exact tuple or dict given to pickle_obj arrives filled;
+ * what is in it, and any other mutable object, a list too, may still be empty at that time, and
+ * is to be stored, not looked into.
  */
 struct py_pickle_ctx{
     void             *private_ctx;

@@ -104,7 +104,17 @@ enum{ QUEUED, DONE };
 
 struct kind;
 
+enum sav_mode{
+    SAV_STREAM,
+    SAV_NAME,       /* gives every object it meets a name, and writes nothing */
+    SAV_DIGEST,     /* sums up what an object holds, and in it the objects as addresses */
+};
+
 struct sav{
+    enum sav_mode         mode;
+    uint64_t              digest;
+    size_t                holder;         /* index of the named object whose contents are gone through */
+    int                   nth;            /* number of references in it so far */
     SDL_RWops            *stream;
     unsigned char        *buf;
     size_t                len;
@@ -234,6 +244,9 @@ struct named{
     enum name_fill fill;
     /* Of __main__: only a session has it by name */
     bool           session;
+    /* Of the state that a load does not put back: a save is refused when it has changed */
+    bool           fixed;
+    uint64_t       digest;
 };
 
 /*****************************************************************************/
@@ -243,12 +256,16 @@ struct named{
 static bool      s_ref(struct sav *s, PyObject *obj);
 static bool      s_full(struct sav *s, PyObject *obj);
 static bool      s_fill(struct sav *s, uint32_t idx);
+static bool      s_digest_ref(struct sav *s, PyObject *obj);
+static bool      name_child(struct sav *s, PyObject *obj);
 static bool      l_ref(struct lod *l, PyObject **out);
 static PyObject *l_obj(struct lod *l);
 static PyObject *l_full(struct lod *l);
 static bool      l_fill(struct lod *l, uint32_t idx);
 
 static const struct kind *kind_of(PyTypeObject *type);
+static enum name_fill     fill_of(PyObject *obj);
+static bool               index_type(PyTypeObject *type, const char *path);
 static const struct kind s_kinds[];
 static const struct kind s_custom_kind;
 static const struct kind s_type_kind;
@@ -289,6 +306,7 @@ static const char *s_prelude =
     "    def __getitem__(self, i): raise IndexError\n"
     "    def __len__(self): return 0\n"
     "class Weak(object): pass\n"
+    "class Slot(object): __slots__ = ('a',)\n"
     "def nothing(*args): pass\n"
     "def gen(): yield\n"
     "async def coro(): pass\n"
@@ -388,16 +406,15 @@ static uint32_t checksum(const unsigned char *data, size_t len)
     return (uint32_t)(h ^ (h >> 29));
 }
 
-/* Classes that a 'class' statement or type() made, and not a C module */
+/* Classes that a 'class' statement or type() made: those of a C module have a copy of their name */
 static bool is_pyclass(PyTypeObject *type)
 {
-    return (type->tp_flags & Py_TPFLAGS_HEAPTYPE) && !((PyHeapTypeObject*)type)->ht_token;
+    return (type->tp_flags & Py_TPFLAGS_HEAPTYPE) && !((PyHeapTypeObject*)type)->_ht_tpname;
 }
 
 static PyObject *type_dict(PyTypeObject *type)
 {
-    PyObject *ret = _PyType_GetDict(type);
-    return ret;
+    return Py_XNewRef(_PyType_GetDict(type));
 }
 
 /* The types of the likes of time.struct_time */
@@ -488,6 +505,12 @@ static bool corrupt(struct lod *l, const char *what)
 
 static bool w_block(struct sav *s)
 {
+    if(s->mode != SAV_STREAM) {
+        s->digest = (s->digest ^ checksum(s->buf, s->len)) * 0xff51afd7ed558ccdull;
+        s->digest ^= s->digest >> 29;
+        s->len = 0;
+        return true;
+    }
     uint32_t head[2] = {(uint32_t)s->len, checksum(s->buf, s->len)};
     if(!SDL_RWwrite(s->stream, head, sizeof(head), 1)
     || (s->len && !SDL_RWwrite(s->stream, s->buf, s->len, 1))) {
@@ -958,6 +981,10 @@ static bool s_shell(struct sav *s, PyObject *obj)
 
 static bool s_ref(struct sav *s, PyObject *obj)
 {
+    if(s->mode == SAV_NAME)
+        return name_child(s, obj);
+    if(s->mode == SAV_DIGEST)
+        return s_digest_ref(s, obj);
     if(!obj)
         return w_byte(s, OP_NULL);
     if(obj == Py_None)
@@ -1003,7 +1030,7 @@ static bool s_ref(struct sav *s, PyObject *obj)
 static bool s_full(struct sav *s, PyObject *obj)
 {
     CHK(s_ref(s, obj));
-    if(!obj || !(PyTuple_CheckExact(obj) || PyDict_CheckExact(obj)))
+    if(s->mode != SAV_STREAM || !obj || !(PyTuple_CheckExact(obj) || PyDict_CheckExact(obj)))
         return true;
     uint32_t idx;
     if(!lookup(s->memo, obj, &idx) || s->state[idx] == DONE)
@@ -1069,14 +1096,22 @@ static bool s_attrs(struct sav *s, PyObject *obj)
     return true;
 }
 
+static bool is_last_error(PyObject *key)
+{
+    return PyUnicode_Check(key)
+        && (PyUnicode_EqualToUTF8(key, "last_exc") || PyUnicode_EqualToUTF8(key, "last_type")
+         || PyUnicode_EqualToUTF8(key, "last_value") || PyUnicode_EqualToUTF8(key, "last_traceback"));
+}
+
 /* The contents of an object that is written by name, in a session */
 static bool s_named_fill(struct sav *s, struct named *named)
 {
     PyObject *obj = named->obj;
+    CHK(w_byte(s, named->fill));
     if(named->fill == FILL_MODULE)
         return s_ref(s, ((PyModuleObject*)obj)->md_dict);
     if(named->fill == FILL_FIELDS)
-        return s_fields(s, obj, kind_of(Py_TYPE(obj))->fields);
+        return s_fields(s, obj, kind_of(Py_TYPE(obj))->fields) && s_slots(s, obj) && s_attrs(s, obj);
 
     /* The finders kept here hold the times of folders on this machine's disk */
     if(PyUnicode_EqualToUTF8(named->name, "sys.path_importer_cache"))
@@ -1102,8 +1137,20 @@ static bool s_named_fill(struct sav *s, struct named *named)
     }
     if(named->fill == FILL_TYPE)
         obj = ((PyTypeObject*)obj)->tp_dict;
-    CHK(w_uint(s, PyDict_GET_SIZE(obj)));
+
+    /* What the interpreter kept of the last error it printed is no state of the scripts, and
+     * would hold the frames of that time
+     */
+    bool sys = PyUnicode_EqualToUTF8(named->name, "sys.__dict__");
+    Py_ssize_t n = PyDict_GET_SIZE(obj);
+    while(sys && PyDict_Next(obj, &pos, &key, &value)) {
+        n -= is_last_error(key);
+    }
+    CHK(w_uint(s, n));
+    pos = 0;
     while(PyDict_Next(obj, &pos, &key, &value)) {
+        if(sys && is_last_error(key))
+            continue;
         CHK(s_ref(s, key));
         CHK(s_ref(s, value));
     }
@@ -1604,14 +1651,41 @@ static bool l_attrs(struct lod *l, PyObject *obj)
     }
 }
 
+static bool l_named_fields(struct lod *l, PyObject *obj)
+{
+    if(PyFunction_Check(obj)) {
+        PyFunctionObject *func = (PyFunctionObject*)obj;
+        PyObject *defaults = Py_XNewRef(func->func_defaults), *kwdefaults = Py_XNewRef(func->func_kwdefaults);
+        bool ret = l_fields(l, obj, kind_of(Py_TYPE(obj)));
+        /* Calls that are specialised to the function go by its version */
+        if(func->func_defaults != defaults || func->func_kwdefaults != kwdefaults)
+            func->func_version = FUNC_VERSION_CLEARED;
+        Py_XDECREF(defaults);
+        Py_XDECREF(kwdefaults);
+        return ret;
+    }
+    CHK(l_fields(l, obj, kind_of(Py_TYPE(obj))) && l_slots(l, obj));
+    if((Py_TYPE(obj)->tp_flags & Py_TPFLAGS_INLINE_VALUES) && _PyObject_InlineValues(obj)->valid
+    && !_PyObject_GetManagedDict(obj)) {
+        PyDictValues *values = _PyObject_InlineValues(obj);
+        PyDictUnicodeEntry *entries = DK_UNICODE_ENTRIES(((PyHeapTypeObject*)Py_TYPE(obj))->ht_cached_keys);
+        while(values->size > 0) {
+            CHK(!PyObject_GenericSetAttr(obj, entries[get_insertion_order_array(values)[values->size - 1]].me_key, NULL));
+        }
+    }
+    return l_attrs(l, obj);
+}
+
 static bool l_named_fill(struct lod *l, PyObject *obj)
 {
     struct named *named = named_of(obj, true);
     PyObject *dict;
+    if(r_byte(l) != (int)named->fill)
+        return corrupt(l, "an object of the interpreter is another there");
     if(named->fill == FILL_MODULE)
         return l_ref(l, &dict);
     if(named->fill == FILL_FIELDS)
-        return l_fields(l, obj, kind_of(Py_TYPE(obj)));
+        return l_named_fields(l, obj);
     if(!r_byte(l))
         return !l->failed;
     size_t at = l->npend;
@@ -2287,6 +2361,31 @@ static PyObject *l_func_shell(struct lod *l, PyTypeObject *type)
     CHK_NULL(ret);
     Py_SETREF(((PyFunctionObject*)ret)->func_builtins, Py_NewRef(builtins));
     return ret;
+}
+
+static bool s_member_shell(struct sav *s, PyObject *obj)
+{
+    PyMemberDescrObject *descr = (PyMemberDescrObject*)obj;
+    PyTypeObject *type = PyDescr_TYPE(descr);
+    if(!is_pyclass(type)) {
+        PyErr_Format(PyExc_TypeError, "cannot pickle the member '%S' of '%s'", PyDescr_NAME(descr), type->tp_name);
+        return false;
+    }
+    return s_ref(s, (PyObject*)type)
+        && w_uint(s, descr->d_member - _PyHeapType_GET_MEMBERS((PyHeapTypeObject*)type));
+}
+
+static PyObject *l_member_shell(struct lod *l, PyTypeObject *self)
+{
+    (void)self;
+    PyObject *type = l_obj(l);
+    CHK_NULL(type);
+    uint64_t nth = r_uint(l);
+    if(!PyType_Check(type) || !is_pyclass((PyTypeObject*)type) || nth >= (uint64_t)Py_SIZE(type)) {
+        corrupt(l, "a slot is not in its class");
+        return NULL;
+    }
+    return PyDescr_NewMember((PyTypeObject*)type, _PyHeapType_GET_MEMBERS((PyHeapTypeObject*)type) + nth);
 }
 
 static bool s_cfunc_shell(struct sav *s, PyObject *obj)
@@ -3023,6 +3122,8 @@ static const struct kind s_kinds[] = {
         M(F_OPT, PyFunctionObject, func_typeparams)),
         s_func_shell, l_func_shell, NULL, NULL, false},
     {"~builtin_function_or_method", "len", 0, NULL, s_cfunc_shell, l_cfunc_shell, NULL, NULL, true},
+    {"~member_descriptor", "Slot.a", sizeof(PyMemberDescrObject), FIELDS(M(F_OPT, PyMemberDescrObject, d_common.d_qualname)),
+        s_member_shell, l_member_shell, NULL, NULL, false},
     PLAIN("~method", "Seq().__len__", PyMethodObject, M(F_OBJ, PyMethodObject, im_func),
         M(F_OBJ, PyMethodObject, im_self), M(F_FUNC, PyMethodObject, vectorcall)),
     PLAIN("~instancemethod", NULL, PyInstanceMethodObject, M(F_OBJ, PyInstanceMethodObject, func)),
@@ -3117,7 +3218,7 @@ static const struct kind s_kinds[] = {
 
     /* Exceptions: those with no struct of their own are found through their bases */
     PLAIN("builtins.BaseException", "BaseException()", PyBaseExceptionObject, EXC_FIELDS),
-    PLAIN("builtins.BaseExceptionGroup", "BaseExceptionGroup('', [KeyError()])", PyBaseExceptionGroupObject, EXC_FIELDS,
+    PLAIN("builtins.BaseExceptionGroup", "BaseExceptionGroup('', [KeyboardInterrupt()])", PyBaseExceptionGroupObject, EXC_FIELDS,
         M(F_OPT, PyBaseExceptionGroupObject, msg), M(F_OPT, PyBaseExceptionGroupObject, excs),
         M(F_OPT, PyBaseExceptionGroupObject, excs_str)),
     PLAIN("builtins.SyntaxError", "SyntaxError()", PySyntaxErrorObject, EXC_FIELDS,
@@ -3642,9 +3743,17 @@ static bool add_named(PyObject *obj, PyObject *name, enum name_fill fill, bool s
 {
     uint32_t idx;
     *fresh = !lookup(s_named_of, obj, &idx);
-    CHK(name_as(obj, name));
     if(!*fresh)
-        return true;
+        return name_as(obj, name);
+    /* The dictionary of a class has an entry named __dict__ too */
+    PyObject *there = PyDict_GetItemWithError(s_by_name, name);
+    if(there && there != obj) {
+        PyObject *next = PyUnicode_FromFormat("%U'", name);
+        bool ret = next && add_named(obj, next, fill, session, fresh);
+        Py_XDECREF(next);
+        return ret;
+    }
+    CHK(name_as(obj, name));
     if(s_nnamed == s_named_cap) {
         size_t ncap = s_named_cap ? s_named_cap * 2 : 4096;
         struct named *next = PF_REALLOC(s_named, ncap * sizeof(struct named));
@@ -3656,7 +3765,7 @@ static bool add_named(PyObject *obj, PyObject *name, enum name_fill fill, bool s
         s_named_cap = ncap;
     }
     CHK(insert(s_named_of, obj, s_nnamed));
-    s_named[s_nnamed++] = (struct named){Py_NewRef(obj), Py_NewRef(name), fill, session};
+    s_named[s_nnamed++] = (struct named){Py_NewRef(obj), Py_NewRef(name), fill, session, false, 0};
     PyMethodDef *def = methoddef_of(obj);
     if(def && !lookup(s_methods, def, &idx))
         CHK(insert(s_methods, def, s_nnamed - 1));
@@ -3669,8 +3778,6 @@ static bool is_value(PyObject *obj)
         || PyFloat_CheckExact(obj) || PyBytes_CheckExact(obj) || PyComplex_CheckExact(obj)
         || (PyTuple_CheckExact(obj) && PyTuple_GET_SIZE(obj) == 0);
 }
-
-static bool index_type(PyTypeObject *type, const char *path);
 
 static bool index_code(PyObject *code, PyObject *name)
 {
@@ -3702,16 +3809,10 @@ static bool index_value(PyObject *obj, PyObject *name, int depth)
         const char *path = PyUnicode_AsUTF8(name);
         return path && index_type((PyTypeObject*)obj, path);
     }
-    enum name_fill fill = !depth ? FILL_NONE : PyDict_CheckExact(obj) ? FILL_DICT
-        : PyList_CheckExact(obj) ? FILL_LIST : PySet_CheckExact(obj) ? FILL_SET : FILL_NONE;
+    /* These get their names in index_rest */
     if(!depth && (PyDict_CheckExact(obj) || PyList_CheckExact(obj) || PySet_CheckExact(obj) || PyModule_Check(obj)))
         return true;
-    uint32_t kind;
-    if(lookup(s_kind_of_type, Py_TYPE(obj), &kind) && !strcmp(s_kinds[kind].name, "~_abc_data"))
-        fill = FILL_FIELDS;
-    if(PyModule_Check(obj))
-        fill = FILL_MODULE;
-    CHK(add_named(obj, name, fill, false, &fresh));
+    CHK(add_named(obj, name, fill_of(obj), false, &fresh));
     if(!fresh)
         return true;
 
@@ -3786,7 +3887,7 @@ static bool index_type(PyTypeObject *type, const char *path)
 {
     bool fresh;
     PyObject *name = PyUnicode_FromString(path);
-    bool ret = name && add_named((PyObject*)type, name, is_pyclass(type) ? FILL_TYPE : FILL_NONE, false, &fresh);
+    bool ret = name && add_named((PyObject*)type, name, fill_of((PyObject*)type), false, &fresh);
     Py_XDECREF(name);
     CHK(ret);
     if(!fresh)
@@ -3993,8 +4094,188 @@ static bool index_strays(PyInterpreterState *interp)
     CHK(index_as(interp->imports.modules, FILL_DICT, false, "~modules%s", ""));
     CHK(!interp->codecs.search_path || index_as(interp->codecs.search_path, FILL_LIST, false, "~codec_path%s", ""));
     CHK(!interp->codecs.search_cache || index_as(interp->codecs.search_cache, FILL_DICT, false, "~codec_cache%s", ""));
-    return !interp->codecs.error_registry
-        || index_as(interp->codecs.error_registry, FILL_DICT, false, "~codec_errors%s", "");
+    PyObject *errors = interp->codecs.error_registry;
+    return !errors || (index_as(errors, FILL_DICT, false, "~codec_errors%s", "") && index_dict(errors, "~codec_errors"));
+}
+
+/* What else the start left, down to the last object. Each has the name of the one that led to
+ * it with the number of the reference in that. The state of those that a script can change is
+ * saved and put back into the same object of the new interpreter. Where that is not possible,
+ * a sum of it is kept, and a save is refused when the state has another by then.
+ */
+static bool is_constant(PyObject *obj)
+{
+    PyTypeObject *type = Py_TYPE(obj);
+    if(PyType_Check(obj))
+        return ((PyTypeObject*)obj)->tp_flags & Py_TPFLAGS_IMMUTABLETYPE;
+    return PyCode_Check(obj) || PyCFunction_Check(obj) || PyTuple_CheckExact(obj) || type == &PyMethodDescr_Type
+        || type == &PyClassMethodDescr_Type || type == &PyWrapperDescr_Type || type == &PyMemberDescr_Type
+        || type == &PyGetSetDescr_Type;
+}
+
+static enum name_fill fill_of(PyObject *obj)
+{
+    if(PyDict_CheckExact(obj))
+        return FILL_DICT;
+    if(PyList_CheckExact(obj))
+        return FILL_LIST;
+    if(PySet_CheckExact(obj))
+        return FILL_SET;
+    if(PyModule_CheckExact(obj))
+        return FILL_MODULE;
+    if(PyType_Check(obj))
+        return is_constant(obj) ? FILL_NONE : FILL_TYPE;
+    const struct kind *kind = is_constant(obj) ? NULL : kind_of(Py_TYPE(obj));
+    if(!kind) {
+        PyErr_Clear();
+        return FILL_NONE;
+    }
+    if(PyFunction_Check(obj) || !strcmp(kind->name, "~_abc_data"))
+        return FILL_FIELDS;
+    bool plain = kind != &s_custom_kind && !kind->save_shell && !kind->save_fill && !kind->load_fill;
+    return plain && !kind->leaf ? FILL_FIELDS : FILL_NONE;
+}
+
+static bool name_child(struct sav *s, PyObject *obj)
+{
+    int nth = s->nth++;
+    uint32_t idx;
+    if(!obj || is_value(obj) || lookup(s_named_of, obj, &idx))
+        return true;
+    struct named *holder = &s_named[s->holder];
+    PyObject *name;
+    if(PyAnySet_Check(holder->obj)) {
+        /* Their places in the table are by address. Without a name, a session has a copy of them */
+        PyObject *to = PyWeakref_Check(obj) ? ((PyWeakReference*)obj)->wr_object : NULL;
+        if(!to || !lookup(s_named_of, to, &idx))
+            return true;
+        name = PyUnicode_FromFormat("%U/&%U", holder->name, s_named[idx].name);
+    }else{
+        name = PyUnicode_FromFormat("%U/%d", holder->name, nth);
+    }
+    bool fresh, ret = name != NULL;
+    if(ret && PyType_Check(obj)) {
+        const char *path = PyUnicode_AsUTF8(name);
+        ret = path && index_type((PyTypeObject*)obj, path);
+    }else if(ret) {
+        ret = add_named(obj, name, fill_of(obj), false, &fresh);
+    }
+    Py_XDECREF(name);
+    return ret;
+}
+
+static bool s_digest_ref(struct sav *s, PyObject *obj)
+{
+    if(!obj || !is_value(obj))
+        return w_raw(s, &obj, sizeof(obj));
+    PyTypeObject *type = Py_TYPE(obj);
+    CHK(w_raw(s, &type, sizeof(type)));
+    if(PyUnicode_CheckExact(obj))
+        return w_data(s, PyUnicode_DATA(obj), PyUnicode_GET_LENGTH(obj) * PyUnicode_KIND(obj));
+    if(PyBytes_CheckExact(obj))
+        return w_data(s, PyBytes_AS_STRING(obj), PyBytes_GET_SIZE(obj));
+    if(PyFloat_CheckExact(obj))
+        return w_raw(s, &((PyFloatObject*)obj)->ob_fval, sizeof(double));
+    if(PyComplex_CheckExact(obj))
+        return w_raw(s, &((PyComplexObject*)obj)->cval, sizeof(Py_complex));
+    if(PyLong_Check(obj)) {
+        int overflow;
+        long long val = PyLong_AsLongLongAndOverflow(obj, &overflow);
+        val = overflow ? PyObject_Hash(obj) : val;
+        return w_raw(s, &val, sizeof(val));
+    }
+    return true;
+}
+
+/* All that is in an object, or only what its fill leaves out */
+static bool s_whole(struct sav *s, struct named *named, bool all)
+{
+    PyObject *obj = named->obj;
+    PyTypeObject *of = Py_TYPE(obj);
+    if(s->mode == SAV_DIGEST)
+        CHK(w_raw(s, &of, sizeof(of)));
+    if(PyType_Check(obj)) {
+        PyTypeObject *type = (PyTypeObject*)obj;
+        if(!is_pyclass(type))
+            return true;
+        PyHeapTypeObject *ht = (PyHeapTypeObject*)type;
+        for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(type->tp_bases); i++) {
+            CHK(s_ref(s, PyTuple_GET_ITEM(type->tp_bases, i)));
+        }
+        return s_ref(s, ht->ht_name) && s_ref(s, ht->ht_qualname);
+    }
+    if(PyDict_CheckExact(obj) || PyList_CheckExact(obj) || PySet_CheckExact(obj) || PyModule_CheckExact(obj))
+        return !all || named->fill == FILL_NONE || s_named_fill(s, named);
+    const struct kind *kind = kind_of(Py_TYPE(obj));
+    CHK(kind);
+    /* What the state of these is asked of their own methods, which make new objects at each call */
+    if(kind == &s_custom_kind || kind->save_fill == s_state_fill || kind->save_shell == s_reduce_shell)
+        return true;
+    CHK(!kind->save_shell || kind->save_shell(s, obj));
+    return !all || (s_fields(s, obj, kind->fields) && (!kind->save_fill || kind->save_fill(s, obj))
+        && s_slots(s, obj) && s_attrs(s, obj));
+}
+
+static bool digest_of(struct sav *s, struct named *named, uint64_t *out)
+{
+    s->digest = 0;
+    s->len = 0;
+    s->mode = SAV_DIGEST;
+    CHK(s_whole(s, named, named->fill == FILL_NONE) && w_block(s));
+    *out = s->digest;
+    return true;
+}
+
+static bool index_rest(void)
+{
+    struct sav s = {.mode = SAV_NAME, .buf = PF_MALLOC(BLOCK_SIZE)};
+    if(!s.buf) {
+        PyErr_NoMemory();
+        return false;
+    }
+    bool ret = true;
+    for(size_t i = 0; ret && i < s_nnamed; i++) {
+        if(s_named[i].session)
+            continue;
+        s.holder = i;
+        s.nth = 0;
+        /* 's_named' may move meanwhile. Those of a type that cannot be saved have a name, no more */
+        struct named named = s_named[i];
+        if(!s_whole(&s, &named, true)) {
+            ret = PyErr_ExceptionMatches(PyExc_TypeError);
+            PyErr_Clear();
+        }
+    }
+    for(size_t i = 0; ret && i < s_nnamed; i++) {
+        struct named *named = &s_named[i];
+        named->fixed = !named->session && !is_constant(named->obj) && digest_of(&s, named, &named->digest);
+        PyErr_Clear();
+    }
+    PF_FREE(s.buf);
+    return ret;
+}
+
+static bool check_fixed(void)
+{
+    struct sav s = {.buf = PF_MALLOC(BLOCK_SIZE)};
+    if(!s.buf) {
+        PyErr_NoMemory();
+        return false;
+    }
+    bool ret = true;
+    for(size_t i = 0; ret && i < s_nnamed; i++) {
+        uint64_t digest;
+        if(!s_named[i].fixed)
+            continue;
+        ret = digest_of(&s, &s_named[i], &digest);
+        if(!ret || digest == s_named[i].digest)
+            continue;
+        PyErr_Format(PyExc_TypeError, "cannot pickle what was changed in '%U', a '%s' of the interpreter's own",
+            s_named[i].name, Py_TYPE(s_named[i].obj)->tp_name);
+        ret = false;
+    }
+    PF_FREE(s.buf);
+    return ret;
 }
 
 /* A STREAM -----------------------------------------------------------------*/
@@ -4285,7 +4566,7 @@ bool S_Pickle_Init(PyObject *module)
     const char *name = module ? PyModule_GetName(module) : NULL;
     if(module && (!name || !index_module(module, name, false)))
         goto fail;
-    if(!index_loaded_modules(interp) || !index_hidden_types() || !index_strays(interp))
+    if(!index_loaded_modules(interp) || !index_hidden_types() || !index_strays(interp) || !index_rest())
         goto fail;
     return true;
 fail:
@@ -4338,6 +4619,7 @@ PyObject *S_UnpickleObjgraph(SDL_RWops *stream)
 bool S_PickleSession(PyObject *extra, SDL_RWops *stream)
 {
     PyInterpreterState *interp = PyInterpreterState_Get();
+    CHK(s_by_name && check_fixed());
     PyObject *root = Py_BuildValue("(OOOOOOO)", interp->imports.modules, interp->sysdict, interp->builtins,
         interp->codecs.search_path ? interp->codecs.search_path : Py_None,
         interp->codecs.search_cache ? interp->codecs.search_cache : Py_None,
