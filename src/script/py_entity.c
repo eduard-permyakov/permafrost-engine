@@ -2429,7 +2429,7 @@ static PyObject *PyEntity_get_height(PyEntityObject *self, void *closure)
 
 static int PyEntity_set_name(PyEntityObject *self, PyObject *value, void *closure)
 {
-    if(!PyObject_IsInstance(value, (PyObject*)&PyUnicode_Type)){
+    if(!S_IsStr(value)){
         PyErr_SetString(PyExc_TypeError, "Argument must be a string.");
         return -1;
     }
@@ -5427,7 +5427,7 @@ static int PyResourceEntity_set_cursor(PyResourceEntityObject *self, PyObject *v
         return -1;
     }
 
-    if(!PyObject_IsInstance(value, (PyObject*)&PyUnicode_Type)) {
+    if(!S_IsStr(value)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a string.");
         return -1;
     }
