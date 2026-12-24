@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_TILE
 
 #include "py_tile.h"
+#include "py_compat.h"
 #include "py_pickle.h"
 #include "../game/public/game.h"
 #include "../map/public/tile.h"
@@ -292,7 +293,7 @@ fail_args:
 
 void S_Tile_PyRegister(PyObject *module)
 {
-    if(PyType_Ready(&PyTile_type) < 0)
+    if(S_ReadyType(&PyTile_type) < 0)
         return;
     Py_INCREF(&PyTile_type);
     PyModule_AddObject(module, "Tile", (PyObject*)&PyTile_type);

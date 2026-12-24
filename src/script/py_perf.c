@@ -355,7 +355,7 @@ static PyObject *PyPerfInfo_unpickle(PyObject *cls, PyObject *args, PyObject *kw
 
 void S_PerfInfo_PyRegister(PyObject *module)
 {
-    if(PyType_Ready(&PyPerfInfo_type) < 0)
+    if(S_ReadyType(&PyPerfInfo_type) < 0)
         return;
     Py_INCREF(&PyPerfInfo_type);
     PyModule_AddObject(module, "PerfInfo", (PyObject*)&PyPerfInfo_type);

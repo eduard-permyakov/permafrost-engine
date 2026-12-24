@@ -34,6 +34,7 @@
  */
 
 #include "py_file.h"
+#include "py_compat.h"
 #include "../main.h"
 #include "../lib/public/pf_string.h"
 
@@ -584,7 +585,7 @@ static PyObject *PyFileObj_get_mode(PyFileObj *self, void *closure)
 
 bool S_File_Init(void)
 {
-    if(PyType_Ready(&PyFileObj_type) < 0)
+    if(S_ReadyType(&PyFileObj_type) < 0)
         return false;
 
     PyObject *builtins = PyImport_ImportModule("builtins");

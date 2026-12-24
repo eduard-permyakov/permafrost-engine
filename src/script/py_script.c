@@ -111,6 +111,7 @@
 #define ARR_SIZE(a) (sizeof(a)/sizeof(a[0]))
 #define SLOW_HANDLER_US (3000.0)
 /* How many collections of the middle generation pass between full ones */
+#define MAX_TYPES       (128)
 #define GC_FULL_EVERY   (100)
 /* Ticks of the simulation between collections while it ticks, and the one of
  * them it collects on: a tick that runs the script tasks
@@ -2005,6 +2006,10 @@ static const char        *s_progname = NULL;
 static PyObject           *s_fresh_modules;
 static PyObject           *s_fresh_sys;
 static PyObject           *s_fresh_builtins;
+
+/* The static types made ready in the running interpreter */
+static PyTypeObject       *s_types[MAX_TYPES];
+static size_t              s_ntypes;
 static struct py_err_ctx  s_err_ctx = {false,};
 /* The game clock as last read, by whom, and how many times in a row */
 static uint32_t           s_clock_seen;
@@ -8751,6 +8756,23 @@ static void s_drop_snapshot(void)
     Py_CLEAR(s_fresh_builtins);
 }
 
+/* The interpreter has freed, or left behind, all that these pointed to */
+static void s_forget_types(void)
+{
+    for(size_t i = 0; i < s_ntypes; i++) {
+        PyTypeObject *type = s_types[i];
+        type->tp_dict = NULL;
+        type->tp_bases = NULL;
+        type->tp_mro = NULL;
+        type->tp_cache = NULL;
+        type->tp_subclasses = NULL;
+        type->tp_weaklist = NULL;
+        type->tp_version_tag = 0;
+        type->tp_flags &= ~(Py_TPFLAGS_READY | Py_TPFLAGS_VALID_VERSION_TAG);
+    }
+    s_ntypes = 0;
+}
+
 static bool s_name_listed(PyObject *name, const char *const *list)
 {
     if(!PyUnicode_Check(name))
@@ -8784,6 +8806,17 @@ static PyObject *s_changed_entries(PyObject *dict, PyObject *fresh,
             return NULL;
         }
     }
+    return ret;
+}
+
+int S_ReadyType(PyTypeObject *type)
+{
+    if(type->tp_flags & Py_TPFLAGS_READY)
+        return 0;
+    assert(s_ntypes < MAX_TYPES);
+    int ret = PyType_Ready(type);
+    if(ret == 0)
+        s_types[s_ntypes++] = type;
     return ret;
 }
 
@@ -8886,6 +8919,7 @@ void S_Shutdown(void)
     s_drop_snapshot();
 
     Py_Finalize();
+    s_forget_types();
 
     /* Free all memory allocated during initialization - this can only 
      * be done now as destructors can still be called during finalization */

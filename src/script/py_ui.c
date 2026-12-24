@@ -3409,7 +3409,7 @@ void S_UI_SetFrameSync(bool on)
 
 void S_UI_PyRegister(PyObject *module)
 {
-    if(PyType_Ready(&PyWindow_type) < 0)
+    if(S_ReadyType(&PyWindow_type) < 0)
         return;
     Py_INCREF(&PyWindow_type);
     PyModule_AddObject(module, "Window", (PyObject*)&PyWindow_type);

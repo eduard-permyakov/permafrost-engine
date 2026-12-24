@@ -716,7 +716,7 @@ fail_params:
 
 void S_Region_PyRegister(PyObject *module)
 {
-    if(PyType_Ready(&PyRegion_type) < 0)
+    if(S_ReadyType(&PyRegion_type) < 0)
         return;
     Py_INCREF(&PyRegion_type);
     PyModule_AddObject(module, "Region", (PyObject*)&PyRegion_type);

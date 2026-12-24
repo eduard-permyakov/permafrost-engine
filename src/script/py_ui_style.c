@@ -6371,61 +6371,61 @@ fail_args:
 void S_UI_Style_PyRegister(PyObject *module, struct nk_context *ctx)
 {
     /* Button style */
-    if(PyType_Ready(&PyUIButtonStyle_type) < 0)
+    if(S_ReadyType(&PyUIButtonStyle_type) < 0)
         return;
     Py_INCREF(&PyUIButtonStyle_type);
     PyModule_AddObject(module, "UIButtonStyle", (PyObject*)&PyUIButtonStyle_type);
 
     /* Header style */
-    if(PyType_Ready(&PyUIHeaderStyle_type) < 0)
+    if(S_ReadyType(&PyUIHeaderStyle_type) < 0)
         return;
     Py_INCREF(&PyUIHeaderStyle_type);
     PyModule_AddObject(module, "UIHeaderStyle", (PyObject*)&PyUIHeaderStyle_type);
 
     /* Selectable style */
-    if(PyType_Ready(&PyUISelectableStyle_type) < 0)
+    if(S_ReadyType(&PyUISelectableStyle_type) < 0)
         return;
     Py_INCREF(&PyUISelectableStyle_type);
     PyModule_AddObject(module, "UISelectableStyle", (PyObject*)&PyUISelectableStyle_type);
 
     /* Combo style */
-    if(PyType_Ready(&PyUIComboStyle_type) < 0)
+    if(S_ReadyType(&PyUIComboStyle_type) < 0)
         return;
     Py_INCREF(&PyUIComboStyle_type);
     PyModule_AddObject(module, "UIComboStyle", (PyObject*)&PyUIComboStyle_type);
 
     /* Toggle style */
-    if(PyType_Ready(&PyUIToggleStyle_type) < 0)
+    if(S_ReadyType(&PyUIToggleStyle_type) < 0)
         return;
     Py_INCREF(&PyUIToggleStyle_type);
     PyModule_AddObject(module, "UIToggleStyle", (PyObject*)&PyUIToggleStyle_type);
 
     /* Scrollbar style */
-    if(PyType_Ready(&PyUIScrollbarStyle_type) < 0)
+    if(S_ReadyType(&PyUIScrollbarStyle_type) < 0)
         return;
     Py_INCREF(&PyUIScrollbarStyle_type);
     PyModule_AddObject(module, "UIScrollbarStyle", (PyObject*)&PyUIScrollbarStyle_type);
 
     /* Edit style */
-    if(PyType_Ready(&PyUIEditStyle_type) < 0)
+    if(S_ReadyType(&PyUIEditStyle_type) < 0)
         return;
     Py_INCREF(&PyUIEditStyle_type);
     PyModule_AddObject(module, "UIEditStyle", (PyObject*)&PyUIEditStyle_type);
 
     /* Property style */
-    if(PyType_Ready(&PyUIPropertyStyle_type) < 0)
+    if(S_ReadyType(&PyUIPropertyStyle_type) < 0)
         return;
     Py_INCREF(&PyUIPropertyStyle_type);
     PyModule_AddObject(module, "UIPropertyStyle", (PyObject*)&PyUIPropertyStyle_type);
 
     /* Slider style */
-    if(PyType_Ready(&PyUISliderStyle_type) < 0)
+    if(S_ReadyType(&PyUISliderStyle_type) < 0)
         return;
     Py_INCREF(&PyUISliderStyle_type);
     PyModule_AddObject(module, "UISliderStyle", (PyObject*)&PyUISliderStyle_type);
 
     /* Progress style */
-    if(PyType_Ready(&PyUIProgressStyle_type) < 0)
+    if(S_ReadyType(&PyUIProgressStyle_type) < 0)
         return;
     Py_INCREF(&PyUIProgressStyle_type);
     PyModule_AddObject(module, "UIProgressStyle", (PyObject*)&PyUIProgressStyle_type);

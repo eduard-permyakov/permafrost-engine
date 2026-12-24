@@ -95,6 +95,12 @@ static inline long S_AsLong(PyObject *obj)
     return ret;
 }
 
+/* PyType_Ready for the engine's static types. The interpreter starts anew with
+ * each session, and a type that stayed ready would hand the new one the old
+ * one's dictionaries and version tag.
+ */
+int S_ReadyType(PyTypeObject *type);
+
 /* The tp_init of a type that scripts subclass ends with this: the next __init__
  * after 'type' in the order of methods, as co-operative classes expect. Python 3
  * refuses the arguments that mixins pass all the way up to object, which this

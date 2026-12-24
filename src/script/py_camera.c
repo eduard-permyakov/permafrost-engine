@@ -986,7 +986,7 @@ static int PyCamera_set_draw_distance(PyCameraObject *self, PyObject *value, voi
 
 void S_Camera_PyRegister(PyObject *module)
 {
-    if(PyType_Ready(&PyCamera_type) < 0)
+    if(S_ReadyType(&PyCamera_type) < 0)
         return;
     Py_INCREF(&PyCamera_type);
     PyModule_AddObject(module, "Camera", (PyObject*)&PyCamera_type);

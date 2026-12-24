@@ -7628,78 +7628,78 @@ fail_args:
 
 void S_Entity_PyRegister(PyObject *module)
 {
-    if(PyType_Ready(&PyEntity_type) < 0)
+    if(S_ReadyType(&PyEntity_type) < 0)
         Py_FatalError("Can't initialize pf.Entity type");
     Py_INCREF(&PyEntity_type);
     PyModule_AddObject(module, "Entity", (PyObject*)&PyEntity_type);
 
-    if(PyType_Ready(&PyAnimEntity_type) < 0)
+    if(S_ReadyType(&PyAnimEntity_type) < 0)
         Py_FatalError("Can't initialize pf.AnimEntity type");
     Py_INCREF(&PyAnimEntity_type);
     PyModule_AddObject(module, "AnimEntity", (PyObject*)&PyAnimEntity_type);
 
-    if(PyType_Ready(&PyCombatableEntity_type) < 0)
+    if(S_ReadyType(&PyCombatableEntity_type) < 0)
         Py_FatalError("Can't initialize pf.CombatableEntity type");
     Py_INCREF(&PyCombatableEntity_type);
     PyModule_AddObject(module, "CombatableEntity", (PyObject*)&PyCombatableEntity_type);
 
-    if(PyType_Ready(&PyBuildableEntity_type) < 0)
+    if(S_ReadyType(&PyBuildableEntity_type) < 0)
         Py_FatalError("Can't initialize pf.BuildableEntity type");
     Py_INCREF(&PyBuildableEntity_type);
     PyModule_AddObject(module, "BuildableEntity", (PyObject*)&PyBuildableEntity_type);
 
-    if(PyType_Ready(&PyBuilderEntity_type) < 0)
+    if(S_ReadyType(&PyBuilderEntity_type) < 0)
         Py_FatalError("Can't initialize pf.BuilderEntity type");
     Py_INCREF(&PyBuilderEntity_type);
     PyModule_AddObject(module, "BuilderEntity", (PyObject*)&PyBuilderEntity_type);
 
-    if(PyType_Ready(&PyResourceEntity_type) < 0)
+    if(S_ReadyType(&PyResourceEntity_type) < 0)
         Py_FatalError("Can't initialize pf.ResourceEntity type");
     Py_INCREF(&PyResourceEntity_type);
     PyModule_AddObject(module, "ResourceEntity", (PyObject*)&PyResourceEntity_type);
 
-    if(PyType_Ready(&PyHarvesterEntity_type) < 0)
+    if(S_ReadyType(&PyHarvesterEntity_type) < 0)
         Py_FatalError("Can't initialize pf.HarvesterEntity type");
     Py_INCREF(&PyHarvesterEntity_type);
     PyModule_AddObject(module, "HarvesterEntity", (PyObject*)&PyHarvesterEntity_type);
 
-    if(PyType_Ready(&PyStorageSiteEntity_type) < 0)
+    if(S_ReadyType(&PyStorageSiteEntity_type) < 0)
         Py_FatalError("Can't initialize pf.StorageSiteEntity type");
     Py_INCREF(&PyStorageSiteEntity_type);
     PyModule_AddObject(module, "StorageSiteEntity", (PyObject*)&PyStorageSiteEntity_type);
 
-    if(PyType_Ready(&PyMovableEntity_type) < 0)
+    if(S_ReadyType(&PyMovableEntity_type) < 0)
         Py_FatalError("Can't initialize pf.MovableEntity type");
     Py_INCREF(&PyMovableEntity_type);
     PyModule_AddObject(module, "MovableEntity", (PyObject*)&PyMovableEntity_type);
 
-    if(PyType_Ready(&PyWaterEntity_type) < 0)
+    if(S_ReadyType(&PyWaterEntity_type) < 0)
         Py_FatalError("Can't initialize pf.WaterEntity type");
     Py_INCREF(&PyWaterEntity_type);
     PyModule_AddObject(module, "WaterEntity", (PyObject*)&PyWaterEntity_type);
 
-    if(PyType_Ready(&PyAirEntity_type) < 0)
+    if(S_ReadyType(&PyAirEntity_type) < 0)
         Py_FatalError("Can't initialize pf.AirEntity type");
     Py_INCREF(&PyAirEntity_type);
     PyModule_AddObject(module, "AirEntity", (PyObject*)&PyAirEntity_type);
 
-    if(PyType_Ready(&PyGarrisonEntity_type) < 0)
+    if(S_ReadyType(&PyGarrisonEntity_type) < 0)
         Py_FatalError("Can't initialize pf.GarrisonEntity type");
     Py_INCREF(&PyGarrisonEntity_type);
     PyModule_AddObject(module, "GarrisonEntity", (PyObject*)&PyGarrisonEntity_type);
 
-    if(PyType_Ready(&PyGarrisonableEntity_type) < 0)
+    if(S_ReadyType(&PyGarrisonableEntity_type) < 0)
         Py_FatalError("Can't initialize pf.GarrisonableEntity type");
     Py_INCREF(&PyGarrisonableEntity_type);
     PyModule_AddObject(module, "GarrisonableEntity", (PyObject*)&PyGarrisonableEntity_type);
 
-    if(PyType_Ready(&PyPopulationContributorEntity_type) < 0)
+    if(S_ReadyType(&PyPopulationContributorEntity_type) < 0)
         Py_FatalError("Can't initialize pf.PopulationContributorEntity type");
     Py_INCREF(&PyPopulationContributorEntity_type);
     PyModule_AddObject(module, "PopulationContributorEntity",
         (PyObject*)&PyPopulationContributorEntity_type);
 
-    if(PyType_Ready(&PyPopulationLimitContributorEntity_type) < 0)
+    if(S_ReadyType(&PyPopulationLimitContributorEntity_type) < 0)
         Py_FatalError("Can't initialize pf.PopulationLimitContributorEntity type");
     Py_INCREF(&PyPopulationLimitContributorEntity_type);
     PyModule_AddObject(module, "PopulationLimitContributorEntity",
