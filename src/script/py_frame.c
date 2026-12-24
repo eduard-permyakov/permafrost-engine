@@ -108,6 +108,12 @@
 /* An object that is an iterator, by the slot after it; an exception, or None */
 #define IS_ITER             (1 << 3)
 #define IS_EXC              (1 << 4)
+/* A container that instructions fill without a look at its type */
+#define IS_LIST             (1 << 5)
+#define IS_SET              (1 << 6)
+#define IS_DICT             (1 << 7)
+#define IS_TUPLE            (1 << 8)
+#define IS_SURE             (~(MAY_OBJ | MAY_NULL | MAY_INT))
 
 #define MAX_UNWRAP          (16)
 
@@ -193,7 +199,7 @@ struct walk{
     uint8_t      *ops;      /* CACHE for what is no instruction */
     int          *args;
     int          *depths;   /* -1 where it is never reached */
-    uint8_t      *slots;    /* 'width' for each instruction */
+    uint16_t     *slots;    /* 'width' for each instruction */
     int          *work;
     int           nwork;
     bool         *queued;
@@ -321,23 +327,22 @@ static bool walk_ends(int op)
 }
 
 /* Adds what a way of reaching 'idx' brings to what is known of it */
-static bool walk_reach(struct walk *w, int idx, const uint8_t *slots, int depth)
+static bool walk_reach(struct walk *w, int idx, const uint16_t *slots, int depth)
 {
     if(idx < 0 || idx >= w->ncodes || depth < 0 || depth > w->width)
         return corrupt("the code leaves its bounds");
     bool changed = false;
-    uint8_t *mine = w->slots + (size_t)idx * w->width;
+    uint16_t *mine = w->slots + (size_t)idx * w->width;
     if(w->depths[idx] < 0) {
         w->depths[idx] = depth;
-        memcpy(mine, slots, depth);
+        memcpy(mine, slots, depth * sizeof(*mine));
         changed = true;
     }else if(w->depths[idx] != depth) {
         return corrupt("the code's stack is not of one depth");
     }else{
         for(int i = 0; i < depth; i++) {
             /* What may hold holds on either way, what is sure on both */
-            const uint8_t sure = IS_ITER | IS_EXC;
-            uint8_t both = ((mine[i] | slots[i]) & ~sure) | (mine[i] & slots[i] & sure);
+            uint16_t both = ((mine[i] | slots[i]) & ~IS_SURE) | (mine[i] & slots[i] & IS_SURE);
             changed |= (both != mine[i]);
             mine[i] = both;
         }
@@ -384,7 +389,7 @@ static bool code_handler(PyCodeObject *code, int idx, int *target, int *depth, i
 }
 
 /* The stack an instruction leaves behind it, in place */
-static int walk_effect(int op, int arg, uint8_t *s, int depth)
+static int walk_effect(PyCodeObject *code, int op, int arg, uint16_t *s, int depth)
 {
     const int npop = _PyOpcode_num_popped(op, arg);
     const int npush = _PyOpcode_num_pushed(op, arg);
@@ -395,7 +400,7 @@ static int walk_effect(int op, int arg, uint8_t *s, int depth)
 
     switch(op) {
     case SWAP: {
-        uint8_t tmp = s[depth - 1];
+        uint16_t tmp = s[depth - 1];
         s[depth - 1] = s[base];
         s[base] = tmp;
         return after;
@@ -443,6 +448,22 @@ static int walk_effect(int op, int arg, uint8_t *s, int depth)
     case PUSH_NULL:
         s[after - 1] = MAY_NULL;
         break;
+    case BUILD_LIST:
+        s[after - 1] |= IS_LIST;
+        break;
+    case BUILD_SET:
+        s[after - 1] |= IS_SET;
+        break;
+    case BUILD_MAP:
+        s[after - 1] |= IS_DICT;
+        break;
+    case BUILD_TUPLE:
+        s[after - 1] |= IS_TUPLE;
+        break;
+    case LOAD_CONST:
+        if(arg < PyTuple_GET_SIZE(code->co_consts) && PyTuple_CheckExact(PyTuple_GET_ITEM(code->co_consts, arg)))
+            s[after - 1] |= IS_TUPLE;
+        break;
     case LOAD_GLOBAL:
         if(arg & 1)
             s[after - 1] = MAY_NULL;
@@ -486,10 +507,10 @@ static bool walk_code(struct walk *w, PyCodeObject *code)
     w->ops = PF_CALLOC(w->ncodes + 1, sizeof(uint8_t));
     w->args = PF_CALLOC(w->ncodes + 1, sizeof(int));
     w->depths = PF_MALLOC((w->ncodes + 1) * sizeof(int));
-    w->slots = PF_CALLOC(w->ncodes + 1, w->width);
+    w->slots = PF_CALLOC(w->ncodes + 1, w->width * sizeof(uint16_t));
     w->work = PF_MALLOC((w->ncodes + 1) * sizeof(int));
     w->queued = PF_CALLOC(w->ncodes + 1, sizeof(bool));
-    uint8_t *slots = PF_CALLOC(w->width + UINT8_MAX + 2, 1);
+    uint16_t *slots = PF_CALLOC(w->width + UINT8_MAX + 2, sizeof(uint16_t));
     if(!w->ops || !w->args || !w->depths || !w->slots || !w->work || !w->queued || !slots) {
         PyErr_NoMemory();
         goto fail_walk;
@@ -511,20 +532,25 @@ static bool walk_code(struct walk *w, PyCodeObject *code)
         const int idx = w->work[--w->nwork];
         w->queued[idx] = false;
         const int op = w->ops[idx], arg = w->args[idx];
-        const uint8_t *before = w->slots + (size_t)idx * w->width;
+        const uint16_t *before = w->slots + (size_t)idx * w->width;
 
         int handler, level, lasti;
         if(code_handler(code, idx, &handler, &level, &lasti)) {
-            if(level > w->depths[idx] || level + lasti + 1 > w->width) {
-                corrupt("an exception handler is below the stack");
+            if(level + lasti + 1 > w->width) {
+                corrupt("an exception handler is above the stack");
                 goto fail_walk;
             }
-            memcpy(slots, before, level);
-            if(lasti)
-                slots[level] = MAY_INT;
-            slots[level + lasti] = MAY_OBJ | IS_EXC;
-            CHK_TRUE(walk_reach(w, handler, slots, level + lasti + 1), fail_walk);
-            before = w->slots + (size_t)idx * w->width;
+            /* The compiler leaves some that cannot raise under a handler that
+             * wants more of the stack than they have
+             */
+            if(level <= w->depths[idx]) {
+                memcpy(slots, before, level * sizeof(*slots));
+                if(lasti)
+                    slots[level] = MAY_INT;
+                slots[level + lasti] = MAY_OBJ | IS_EXC;
+                CHK_TRUE(walk_reach(w, handler, slots, level + lasti + 1), fail_walk);
+                before = w->slots + (size_t)idx * w->width;
+            }
         }
 
         const int depth = w->depths[idx];
@@ -533,8 +559,8 @@ static bool walk_code(struct walk *w, PyCodeObject *code)
             corrupt("an instruction leaves the stack");
             goto fail_walk;
         }
-        memcpy(slots, before, depth);
-        const int after = walk_effect(op, arg, slots, depth);
+        memcpy(slots, before, depth * sizeof(*slots));
+        const int after = walk_effect(code, op, arg, slots, depth);
         if(after < 0) {
             corrupt("an instruction is not known");
             goto fail_walk;
@@ -632,7 +658,7 @@ static bool locals_suffice(const struct walk *w, int start, const char *kinds)
 
         const int op = w->ops[idx], arg = w->args[idx];
         int handler, level, lasti;
-        const bool caught = code_handler(w->code, idx, &handler, &level, &lasti);
+        const bool caught = code_handler(w->code, idx, &handler, &level, &lasti) && level <= w->depths[idx];
         if(caught)
             REACH(handler);
 
@@ -802,8 +828,11 @@ static bool check_slots(PyCodeObject *code, PyObject *values, PyObject *kinds, i
 /* Whether the interpreter can go on from 'lasti' with these on the stack */
 static bool check_stack(const struct walk *w, int lasti, PyObject *values, PyObject *kinds, int nstack)
 {
-    const uint8_t *slots = w->slots + (size_t)lasti * w->width;
+    const uint16_t *slots = w->slots + (size_t)lasti * w->width;
     const char *kind = PyBytes_AS_STRING(kinds) + w->code->co_nlocalsplus;
+    /* any() and all() written out loop over what a call gave, not over an iter() */
+    const int op = w->ops[lasti];
+    const int iter = (op == FOR_ITER) ? w->depths[lasti] - 2 : (op == SEND) ? w->depths[lasti] - 3 : -1;
     for(int i = 0; i < nstack; i++) {
         PyObject *val = PyTuple_GET_ITEM(values, w->code->co_nlocalsplus + i);
         const uint8_t may = (kind[i] == SLOT_OBJ) ? MAY_OBJ : (kind[i] == SLOT_NULL) ? MAY_NULL : MAY_INT;
@@ -811,7 +840,10 @@ static bool check_stack(const struct walk *w, int lasti, PyObject *values, PyObj
             return corrupt("a slot of the stack is of the wrong kind");
         if((slots[i] & IS_EXC) && val != Py_None && !PyExceptionInstance_Check(val))
             return corrupt("what it handles is no exception");
-        if(slots[i] & IS_ITER) {
+        if(((slots[i] & IS_LIST) && !PyList_CheckExact(val)) || ((slots[i] & IS_SET) && !PySet_CheckExact(val))
+        || ((slots[i] & IS_DICT) && !PyDict_CheckExact(val)) || ((slots[i] & IS_TUPLE) && !PyTuple_CheckExact(val)))
+            return corrupt("what it fills is of another type");
+        if((slots[i] & IS_ITER) || i == iter) {
             const bool counted = (i + 1 < nstack && kind[i + 1] == SLOT_INT);
             if(counted ? !Py_TYPE(val)->_tp_iteritem : !PyIter_Check(val) && !PyCoro_CheckExact(val))
                 return corrupt("what it loops over is no iterator");
