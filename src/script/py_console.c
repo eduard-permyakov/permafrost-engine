@@ -94,6 +94,7 @@ LRU_CACHE_IMPL(static, hist, struct strbuff)
 
 static PyObject *PyPf_write_stdout(PyObject *self, PyObject *args);
 static PyObject *PyPf_write_stderr(PyObject *self, PyObject *args);
+static PyObject *PyPf_flush(PyObject *self, PyObject *args);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -107,11 +108,13 @@ static vec_str_t s_multilines;
 
 static PyMethodDef stdout_catcher_methods[] = {
     {"write", PyPf_write_stdout, METH_VARARGS, "Write something to stdout."},
+    {"flush", PyPf_flush, METH_NOARGS, "Nothing is held back."},
     {NULL, NULL, 0, NULL}
 };
 
 static PyMethodDef stderr_catcher_methods[] = {
     {"write", PyPf_write_stderr, METH_VARARGS, "Write something to stderr."},
+    {"flush", PyPf_flush, METH_NOARGS, "Nothing is held back."},
     {NULL, NULL, 0, NULL}
 };
 
@@ -202,6 +205,11 @@ static PyObject *PyPf_write_stderr(PyObject *self, PyObject *args)
         Py_RETURN_NONE; 
     }
     write_str(what, 1);
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_flush(PyObject *self, PyObject *args)
+{
     Py_RETURN_NONE;
 }
 
