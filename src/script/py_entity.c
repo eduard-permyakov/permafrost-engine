@@ -7818,7 +7818,7 @@ uint64_t S_Entity_TypeID(script_opaque_t obj)
         S_Thread_Query(fwd_S_Entity_TypeID_thunk, &call);
         return call.ret;
     }
-    return class_type_id(((PyObject*)obj)->ob_type);
+    return class_type_id(Py_TYPE(obj));
 }
 
 struct fwd_S_Entity_ObjForUID{

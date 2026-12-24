@@ -1032,7 +1032,7 @@ bool S_Camera_SetActive(PyObject *cam)
     if(cam == s_active_cam)
         return true;
 
-    if(!PyType_IsSubtype(cam->ob_type, &PyCamera_type)) {
+    if(!PyType_IsSubtype(Py_TYPE(cam), &PyCamera_type)) {
         PyErr_SetString(PyExc_TypeError, "The active camera must be a subclass of the pf.Camera type");
         return false;
     }
