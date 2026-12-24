@@ -369,6 +369,9 @@
     <ClCompile Include="..\src\script\py_error.c">
       <Filter>Source Files\script</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\script\py_file.c">
+      <Filter>Source Files\script</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\script\py_pickle.c">
       <Filter>Source Files\script</Filter>
     </ClCompile>
@@ -855,6 +858,9 @@
       <Filter>Header Files\script</Filter>
     </ClInclude>
     <ClInclude Include="..\src\script\py_error.h">
+      <Filter>Header Files\script</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\script\py_file.h">
       <Filter>Header Files\script</Filter>
     </ClInclude>
     <ClInclude Include="..\src\script\py_pickle.h">
