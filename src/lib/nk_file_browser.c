@@ -38,6 +38,7 @@
 
 #include "public/nk_file_browser.h"
 #include "public/pf_string.h"
+#include "public/pf_outfile.h"
 #include "../perf/public/mem.h"
 #include "../main.h"
 
@@ -325,7 +326,20 @@ static size_t fb_get_places(size_t maxout, char out[][NK_MAX_PATH_LEN],
 
 #endif
 
-static void fb_selector_bar(struct nk_context *ctx, struct nk_fb_state *state)
+/* A folder the player has clicked into may be written in. 'dir' is as the
+ * click left it.
+ */
+static void fb_grant(const char *dir)
+{
+    char abs[NK_MAX_PATH_LEN];
+    fb_realpath(dir, abs);
+    PF_OutFile_Grant(abs);
+}
+
+/* 'trusted' says whether a click here grants: the folder shown is one the player
+ * reached, or lies in the base folder, not one a script has put there
+ */
+static void fb_selector_bar(struct nk_context *ctx, struct nk_fb_state *state, bool trusted)
 {
     float spacing_x = ctx->style.window.spacing.x;
     ctx->style.window.spacing.x = 0;
@@ -344,6 +358,8 @@ static void fb_selector_bar(struct nk_context *ctx, struct nk_fb_state *state)
                 *d++ = '/'; 
                 *d = '\0';
                 begin = d + 1;
+                if(trusted)
+                    fb_grant(state->directory);
                 break;
             }
             *d = '/';
@@ -484,7 +500,7 @@ static size_t fb_selector_rows(const char *path)
     return ceil(ret / (float)BUTTONS_PER_ROW);
 }
 
-static void fb_file_list(struct nk_context *ctx, struct nk_fb_state *state)
+static void fb_file_list(struct nk_context *ctx, struct nk_fb_state *state, bool trusted)
 {
     struct nk_rect total_space = nk_window_get_content_region(ctx);
     float height = total_space.h - ctx->style.window.spacing.y 
@@ -506,6 +522,7 @@ static void fb_file_list(struct nk_context *ctx, struct nk_fb_state *state)
     pf_snprintf(list_name, sizeof(list_name), "%s.List", state->name);
 
     int sel_idx = -1;
+    int clicked_idx = -1;
     nk_group_begin(ctx, list_name, NK_WINDOW_BORDER);
     {
         for(int i = 0; i < nfiles; i++) {
@@ -513,11 +530,12 @@ static void fb_file_list(struct nk_context *ctx, struct nk_fb_state *state)
             nk_layout_row_dynamic(ctx, 25, 1);
             int sel = (0 == strcmp(state->selected, files[i].name));
 
-            if(files[i].is_dir) {
-                nk_selectable_texpath_label(ctx, DEFAULT_FOLDER_ICON, files[i].name, NK_TEXT_ALIGN_LEFT, &sel);
-            }else{
-                nk_selectable_texpath_label(ctx, DEFAULT_FILE_ICON, files[i].name, NK_TEXT_ALIGN_LEFT, &sel);
-            }
+            /* A 'selected' handed in opens a folder too, but is no click */
+            int changed = nk_selectable_texpath_label(ctx, 
+                files[i].is_dir ? DEFAULT_FOLDER_ICON : DEFAULT_FILE_ICON, 
+                files[i].name, NK_TEXT_ALIGN_LEFT, &sel);
+            if(changed && sel)
+                clicked_idx = i;
 
             if(sel) {
                 sel_idx = i;
@@ -534,6 +552,8 @@ static void fb_file_list(struct nk_context *ctx, struct nk_fb_state *state)
 
         pf_strlcpy(state->directory, newpath_abs, sizeof(state->directory));
         state->selected[0] = '\0';
+        if(trusted && clicked_idx == sel_idx)
+            fb_grant(state->directory);
     }
 
     PF_FREE(files);
@@ -561,6 +581,7 @@ static void fb_places_list(struct nk_context *ctx, struct nk_fb_state *state)
 
             pf_strlcpy(state->directory, paths + (i * NK_MAX_PATH_LEN), sizeof(state->directory));
             state->selected[0] = '\0';
+            fb_grant(state->directory);
         }
     }
 
@@ -578,6 +599,7 @@ void nk_file_browser(struct nk_context *ctx, struct nk_fb_state *state)
     char abs[NK_MAX_PATH_LEN];
     fb_realpath(state->directory, abs);
     pf_strlcpy(state->directory, abs, sizeof(state->directory));
+    bool trusted = PF_OutFile_Trusted(abs);
 
     nk_group_begin(ctx, state->name, state->flags);
     {
@@ -599,8 +621,10 @@ void nk_file_browser(struct nk_context *ctx, struct nk_fb_state *state)
 
         nk_group_begin(ctx, right_name, NK_WINDOW_NO_SCROLLBAR);
         {
-            fb_selector_bar(ctx, state);
-            fb_file_list(ctx, state);
+            /* Nothing is granted through a folder gone to from the places in this frame */
+            trusted = trusted && (0 == strcmp(state->directory, abs));
+            fb_selector_bar(ctx, state, trusted);
+            fb_file_list(ctx, state, trusted);
         }
         nk_group_end(ctx);
     }
