@@ -202,6 +202,16 @@ static bool may_replace(const char *path, enum pf_filekind kind)
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
 
+void PF_OutFile_MakeFolders(void)
+{
+    static const char *names[] = {"saves", "replays"};
+    for(int i = 0; i < sizeof(names)/sizeof(names[0]); i++) {
+        char path[PF_PATH_LEN];
+        pf_snprintf(path, sizeof(path), "%s/%s", g_basepath, names[i]);
+        make_folder(path);
+    }
+}
+
 const char *PF_OutFile_FilesDir(void)
 {
     static char         s_dir[PF_PATH_LEN];

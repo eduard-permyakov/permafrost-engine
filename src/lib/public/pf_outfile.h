@@ -55,6 +55,11 @@ enum pf_filekind{
     PF_FILE_SCHED_TRACE,
 };
 
+/* Makes the 'saves' and 'replays' folders of the base directory. Where it can't
+ * be written there are none, which is no error.
+ */
+void        PF_OutFile_MakeFolders(void);
+
 /* The folder named by --files-dir, with its links followed, or "" */
 const char *PF_OutFile_FilesDir(void);
 

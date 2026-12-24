@@ -43,6 +43,7 @@
 #include "ui/public/cursor.h"
 #include "render/public/render.h"
 #include "render/public/render_ctrl.h"
+#include "lib/public/pf_outfile.h"
 #include "lib/public/stb_image.h"
 #include "lib/public/vec.h"
 #include "lib/public/pf_string.h"
@@ -1056,6 +1057,7 @@ int main(int argc, char **argv)
     }
 
     g_basepath = argv[1];
+    PF_OutFile_MakeFolders();
     s_argc = argc;
     s_argv = argv;
 
