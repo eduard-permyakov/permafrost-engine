@@ -5879,9 +5879,16 @@ static PyObject *PyPf_delete_user_file(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Directory name not be empty.");
         return NULL;
     }
+    /* A name alone: with a path for it, any file at all could be deleted */
+    if(strchr(file, '/') || strchr(file, '\\')) {
+        PyErr_SetString(PyExc_TypeError, "Filename must not contain '/' or '\\'.");
+        return NULL;
+    }
     const char *blacklist[] = {
         "assets",
-        "scripts"
+        "scripts",
+        "lib",
+        "bin"
     };
     for(int i = 0; i < ARR_SIZE(blacklist); i++) {
         if(0 == strcmp(dir, blacklist[i])) {
