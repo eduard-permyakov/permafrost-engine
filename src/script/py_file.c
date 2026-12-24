@@ -41,9 +41,19 @@
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <share.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #define LINE_CHUNK (256)
 
@@ -85,12 +95,22 @@ static PyObject *PyFileObj_get_mode(PyFileObj *self, void *closure);
 /* STATIC VARIABLES                                                          */
 /*****************************************************************************/
 
-/* The folders, relative to the base directory, under which files are opened */
-static const char *s_roots[] = {
-    ".",
-    "../replays",
-    "../../replays",
+/* The folders, relative to the base directory, under which files are opened.
+ * The whole of it is only read: under it lie the libraries and programs that
+ * run the scripts, and the scripts themselves.
+ */
+static const struct{
+    const char *path;
+    bool        writable;
+}s_roots[] = {
+    {"assets",  true },
+    {"replays", true },
+    {"scripts", false},
+    {".",       false},
 };
+
+/* The further folder named on the command line, for reading and writing */
+static char s_extra_root[PATH_MAX];
 
 static PyMethodDef PyFileObj_methods[] = {
     {"read",       (PyCFunction)PyFileObj_read,       METH_VARARGS, "Read up to a number of bytes."},
@@ -183,18 +203,153 @@ static bool resolve(const char *path, char out[PATH_MAX])
 #endif
 }
 
-static bool path_allowed(const char *resolved)
+/* The part of a resolved path that lies under the folder 'root', or NULL */
+static const char *path_under(const char *resolved, const char *root)
+{
+    size_t len = strlen(root);
+    while(len && (root[len-1] == '/' || root[len-1] == '\\'))
+        len--;
+    if(strncmp(resolved, root, len) || (resolved[len] != '/' && resolved[len] != '\\'))
+        return NULL;
+    return resolved + len + 1;
+}
+
+/* The part of a resolved path under one of the folders that may be opened for
+ * reading or for writing, with that folder in 'root'
+ */
+static const char *find_root(const char *resolved, bool write, char root[PATH_MAX])
 {
     for(int i = 0; i < sizeof(s_roots)/sizeof(s_roots[0]); i++) {
-        char path[PATH_MAX], root[PATH_MAX];
-        pf_snprintf(path, sizeof(path), "%s/%s", g_basepath, s_roots[i]);
+        if(write && !s_roots[i].writable)
+            continue;
+        char path[PATH_MAX];
+        pf_snprintf(path, sizeof(path), "%s/%s", g_basepath, s_roots[i].path);
         if(!resolve(path, root))
             continue;
-        size_t len = strlen(root);
-        if(0 == strncmp(resolved, root, len) && (resolved[len] == '/' || resolved[len] == '\\'))
-            return true;
+        const char *ret = path_under(resolved, root);
+        if(ret)
+            return ret;
     }
-    return false;
+    if(!s_extra_root[0])
+        return NULL;
+    pf_strlcpy(root, s_extra_root, PATH_MAX);
+    return path_under(resolved, root);
+}
+
+#if !defined(_WIN32)
+
+/* Opens 'rest', in which there are no links, from the folder 'root' one name at
+ * a time: a link put in its way after the path was resolved is not followed.
+ */
+static int open_beneath(const char *root, const char *rest, int flags)
+{
+    const int dirflags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    int dir = open(root, dirflags);
+    if(dir < 0)
+        return -1;
+
+    const char *slash;
+    while((slash = strchr(rest, '/'))) {
+        char name[PATH_MAX];
+        pf_snprintf(name, sizeof(name), "%.*s", (int)(slash - rest), rest);
+        int next = openat(dir, name, dirflags);
+        int err = errno;
+        close(dir);
+        errno = err;
+        if(next < 0)
+            return -1;
+        dir = next;
+        rest = slash + 1;
+    }
+
+    /* A FIFO with nothing at its other end would hold the engine up */
+    int ret = openat(dir, rest, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0666);
+    int err = errno;
+    close(dir);
+    errno = err;
+    return ret;
+}
+
+#endif
+
+/* Opens a regular file under one of the allowed folders, as fopen would. Returns
+ * NULL with errno set.
+ */
+static FILE *open_allowed(const char *path, char kind, bool plus)
+{
+    char resolved[PATH_MAX], root[PATH_MAX];
+    if(!resolve(path, resolved))
+        return NULL;
+
+    bool write = plus || (kind != 'r');
+    const char *rest = find_root(resolved, write, root);
+    if(!rest) {
+        errno = EACCES;
+        return NULL;
+    }
+
+#if defined(_WIN32)
+    int flags = _O_BINARY | (plus ? _O_RDWR : write ? _O_WRONLY : _O_RDONLY);
+#else
+    int flags = plus ? O_RDWR : write ? O_WRONLY : O_RDONLY;
+#endif
+    switch(kind) {
+    case 'w': flags |= O_CREAT;            break;
+    case 'a': flags |= O_CREAT | O_APPEND; break;
+    case 'x': flags |= O_CREAT | O_EXCL;   break;
+    }
+
+    /* Nothing is emptied before it is known to be a regular file */
+#if defined(_WIN32)
+    int fd;
+    if(_sopen_s(&fd, resolved, flags, _SH_DENYNO, _S_IREAD | _S_IWRITE))
+        return NULL;
+    struct _stat64 st;
+    int statres = _fstat64(fd, &st);
+#else
+    int fd = open_beneath(root, rest, flags);
+    if(fd < 0)
+        return NULL;
+    struct stat st;
+    int statres = fstat(fd, &st);
+#endif
+
+    int err = 0;
+    if(statres != 0)
+        err = errno;
+    else if((st.st_mode & S_IFMT) != S_IFREG)
+        err = (st.st_mode & S_IFMT) == S_IFDIR ? EISDIR : EACCES;
+#if defined(_WIN32)
+    else if(kind == 'w' && _chsize_s(fd, 0) != 0)
+        err = errno;
+#else
+    else if(kind == 'w' && ftruncate(fd, 0) != 0)
+        err = errno;
+#endif
+
+    /* Always binary underneath: no line end is rewritten */
+    char fmode[4];
+    pf_snprintf(fmode, sizeof(fmode), "%c%sb", kind == 'x' ? 'w' : kind, plus ? "+" : "");
+
+    FILE *ret = NULL;
+    if(!err) {
+#if defined(_WIN32)
+        ret = _fdopen(fd, fmode);
+#else
+        ret = fdopen(fd, fmode);
+#endif
+        if(!ret)
+            err = errno;
+    }
+    if(!ret) {
+#if defined(_WIN32)
+        _close(fd);
+#else
+        close(fd);
+#endif
+        errno = err;
+    }
+    return ret;
 }
 
 static bool check_open(PyFileObj *self)
@@ -332,24 +487,11 @@ static PyObject *PyFileObj_open(PyObject *self, PyObject *args, PyObject *kwargs
     if(!PyArg_Parse(name, "s", &path))
         return NULL;
 
-    char cmode[5], resolved[PATH_MAX];
+    char cmode[5];
     bool binary, readable, writable;
     if(!parse_mode(mode, cmode, &binary, &readable, &writable)) {
         PyErr_Format(PyExc_ValueError, "invalid mode: '%s'", mode);
         return NULL;
-    }
-
-    if(!resolve(path, resolved))
-        return PyErr_SetFromErrnoWithFilenameObject(PyExc_OSError, name);
-    if(!path_allowed(resolved)) {
-        errno = EACCES;
-        return PyErr_SetFromErrnoWithFilenameObject(PyExc_OSError, name);
-    }
-
-    struct stat st;
-    if(0 == stat(resolved, &st) && (st.st_mode & S_IFMT) != S_IFREG) {
-        errno = (st.st_mode & S_IFMT) == S_IFDIR ? EISDIR : EACCES;
-        return PyErr_SetFromErrnoWithFilenameObject(PyExc_OSError, name);
     }
 
     PyFileObj *ret = PyObject_New(PyFileObj, &PyFileObj_type);
@@ -363,10 +505,7 @@ static PyObject *PyFileObj_open(PyObject *self, PyObject *args, PyObject *kwargs
     ret->readable = readable;
     ret->writable = writable;
 
-    /* Always binary underneath: no line end is rewritten */
-    char fmode[5];
-    pf_snprintf(fmode, sizeof(fmode), "%s%s", cmode, binary ? "" : "b");
-    ret->fp = fopen(resolved, fmode);
+    ret->fp = open_allowed(path, cmode[0], cmode[1] == '+');
     if(!ret->fp) {
         PyErr_SetFromErrnoWithFilenameObject(PyExc_OSError, name);
         Py_DECREF(ret);
@@ -585,6 +724,14 @@ static PyObject *PyFileObj_get_mode(PyFileObj *self, void *closure)
 
 bool S_File_Init(void)
 {
+    /* The command line alone names it: nothing of a script's can change it */
+    char arg[PATH_MAX];
+    s_extra_root[0] = '\0';
+    if(Engine_GetArg("files-dir", sizeof(arg), arg) && !resolve(arg, s_extra_root)) {
+        fprintf(stderr, "No folder for scripts' files at %s\n", arg);
+        s_extra_root[0] = '\0';
+    }
+
     if(S_ReadyType(&PyFileObj_type) < 0)
         return false;
 

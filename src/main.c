@@ -1046,7 +1046,11 @@ int main(int argc, char **argv)
     int ret = EXIT_SUCCESS;
 
     if(argc < 3) {
-        printf("Usage: %s [base directory path (containing 'assets', 'shaders' and 'scripts' folders)] [script path]\n", argv[0]);
+        printf("Usage: %s [base directory path (containing 'assets', 'shaders' and 'scripts' folders)] [script path] [options]\n", argv[0]);
+        printf("Options:\n"
+            "  --appname=NAME     the name of the window\n"
+            "  --appicon=PATH     the icon of the window, relative to the base directory\n"
+            "  --files-dir=PATH   one more folder whose files scripts may read and write\n");
         ret = EXIT_FAILURE;
         goto fail_args;
     }
