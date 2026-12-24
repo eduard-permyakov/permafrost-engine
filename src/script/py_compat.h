@@ -43,7 +43,7 @@
 /* An int that a C long holds, which bool is */
 static inline bool S_IsInt(PyObject *obj)
 {
-    if(!PyLong_Check(obj))
+    if(!obj || !PyLong_Check(obj))
         return false;
     int overflow;
     PyLong_AsLongAndOverflow(obj, &overflow);
@@ -55,7 +55,7 @@ static inline bool S_IsInt(PyObject *obj)
  */
 static inline bool S_IsStr(PyObject *obj)
 {
-    if(!PyUnicode_Check(obj))
+    if(!obj || !PyUnicode_Check(obj))
         return false;
     if(!PyUnicode_AsUTF8(obj)) {
         PyErr_Clear();
@@ -67,7 +67,7 @@ static inline bool S_IsStr(PyObject *obj)
 /* For messages, which have to be made whatever the object is */
 static inline const char *S_StrOr(PyObject *obj, const char *other)
 {
-    return (obj && S_IsStr(obj)) ? PyUnicode_AsUTF8(obj) : other;
+    return S_IsStr(obj) ? PyUnicode_AsUTF8(obj) : other;
 }
 
 /* For strings that the engine holds in fixed buffers, which can have cut a
