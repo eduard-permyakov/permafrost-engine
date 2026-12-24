@@ -1499,7 +1499,7 @@ static void g_create_settings(void)
         .name = "pf.game.crowd_spread",
         .val = (struct sval) {
             .type = ST_TYPE_BOOL,
-            .as_bool = true
+            .as_bool = false
         },
         .prio = 0,
         .validate = bool_val_validate,

@@ -218,8 +218,8 @@ static bool        s_full_layer[NAV_LAYER_MAX];
 static bool        s_look_ahead = true;
 static bool        s_look_ahead_set = true;
 /* Whether fields keep off crowded ground */
-static bool        s_crowd_spread = true;
-static bool        s_crowd_spread_set = true;
+static bool        s_crowd_spread = false;
+static bool        s_crowd_spread_set = false;
 /* Layers whose portal components are recomputed this update */
 static bool        s_components_dirty[NAV_LAYER_MAX];
 /* Road cells on the live map's 1x1 ground layer */
@@ -3552,7 +3552,8 @@ static void n_build_dest_fields(struct nav_private *priv, vec3_t map_pos, enum n
 static uint8_t n_portal_ahead(const struct nav_private *priv, enum nav_layer layer, const vec_portal_t *path,
                               int hop, struct tile_desc dst, bool roads)
 {
-    if(!s_look_ahead)
+    /* A town's traffic does better over the whole width of its streets */
+    if(!s_look_ahead || roads)
         return PORTAL_AHEAD_NONE;
 
     vec_portal_t *hops = (vec_portal_t*)path;
@@ -3566,8 +3567,7 @@ static uint8_t n_portal_ahead(const struct nav_private *priv, enum nav_layer lay
         last++;
     }
     if(last == vec_size(path) - 1) {
-        /* A road's cells cost less than the plain way to the destination is reckoned at */
-        if(roads || dst.chunk_r != in->chunk.r || dst.chunk_c != in->chunk.c)
+        if(dst.chunk_r != in->chunk.r || dst.chunk_c != in->chunk.c)
             return PORTAL_AHEAD_NONE;
         return PORTAL_AHEAD_DEST(dst.tile_r, dst.tile_c);
     }
