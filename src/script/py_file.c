@@ -71,6 +71,9 @@ static PyObject *PyFileObj_flush(PyFileObj *self);
 static PyObject *PyFileObj_seek(PyFileObj *self, PyObject *args);
 static PyObject *PyFileObj_tell(PyFileObj *self);
 static PyObject *PyFileObj_close(PyFileObj *self);
+static PyObject *PyFileObj_readable(PyFileObj *self);
+static PyObject *PyFileObj_writable(PyFileObj *self);
+static PyObject *PyFileObj_seekable(PyFileObj *self);
 static PyObject *PyFileObj_enter(PyFileObj *self);
 static PyObject *PyFileObj_exit(PyFileObj *self, PyObject *args);
 static PyObject *PyFileObj_get_closed(PyFileObj *self, void *closure);
@@ -98,6 +101,10 @@ static PyMethodDef PyFileObj_methods[] = {
     {"seek",       (PyCFunction)PyFileObj_seek,       METH_VARARGS, "Move the file position."},
     {"tell",       (PyCFunction)PyFileObj_tell,       METH_NOARGS,  "Get the file position."},
     {"close",      (PyCFunction)PyFileObj_close,      METH_NOARGS,  "Close the file."},
+    /* Asked by io.TextIOWrapper, through which the standard library reads source */
+    {"readable",   (PyCFunction)PyFileObj_readable,   METH_NOARGS,  "Whether the file can be read."},
+    {"writable",   (PyCFunction)PyFileObj_writable,   METH_NOARGS,  "Whether the file can be written."},
+    {"seekable",   (PyCFunction)PyFileObj_seekable,   METH_NOARGS,  "Whether the file position can be moved."},
     {"__enter__",  (PyCFunction)PyFileObj_enter,      METH_NOARGS,  "Return the file."},
     {"__exit__",   (PyCFunction)PyFileObj_exit,       METH_VARARGS, "Close the file."},
     {NULL}
@@ -521,6 +528,23 @@ static PyObject *PyFileObj_close(PyFileObj *self)
             return PyErr_SetFromErrno(PyExc_OSError);
     }
     Py_RETURN_NONE;
+}
+
+static PyObject *PyFileObj_readable(PyFileObj *self)
+{
+    return check_open(self) ? PyBool_FromLong(self->readable) : NULL;
+}
+
+static PyObject *PyFileObj_writable(PyFileObj *self)
+{
+    return check_open(self) ? PyBool_FromLong(self->writable) : NULL;
+}
+
+static PyObject *PyFileObj_seekable(PyFileObj *self)
+{
+    if(!check_open(self))
+        return NULL;
+    Py_RETURN_TRUE;
 }
 
 static PyObject *PyFileObj_enter(PyFileObj *self)
