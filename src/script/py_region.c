@@ -73,6 +73,7 @@ typedef struct {
 }PyRegionObject;
 
 static PyObject *PyRegion_new(PyTypeObject *type, PyObject *args, PyObject *kwds);
+static int       PyRegion_init(PyObject *self, PyObject *args, PyObject *kwds);
 static void      PyRegion_dealloc(PyRegionObject *self);
 
 static PyObject *PyRegion_curr_ents(PyRegionObject *self);
@@ -223,7 +224,7 @@ static PyTypeObject PyRegion_type = {
     0,                         /* tp_descr_get */
     0,                         /* tp_descr_set */
     0,                         /* tp_dictoffset */
-    0,                         /* tp_init */
+    PyRegion_init,                         /* tp_init */
     0,                         /* tp_alloc */
     PyRegion_new,              /* tp_new */
 };
@@ -234,6 +235,11 @@ static PyObject          *s_loaded;
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
+
+static int PyRegion_init(PyObject *self, PyObject *args, PyObject *kwds)
+{
+    return S_InitNext(&PyRegion_type, self, args, kwds);
+}
 
 static PyObject *PyRegion_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {

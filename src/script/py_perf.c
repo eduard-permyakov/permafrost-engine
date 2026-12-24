@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_PERF
 
 #include "py_perf.h"
+#include "py_compat.h"
 #include "../perf/public/perf.h"
 #include "../perf/public/mem.h"
 
@@ -57,6 +58,7 @@ typedef struct{
 
 
 static PyObject *PyPerfInfo_new(PyTypeObject *type, PyObject *args, PyObject *kwds);
+static int       PyPerfInfo_init(PyObject *self, PyObject *args, PyObject *kwds);
 static void       PyPerfInfo_dealloc(PyPerfInfoObject *self);
 static Py_ssize_t PyPerfInfo_length(PyPerfInfoObject *self);
 
@@ -192,7 +194,7 @@ static PyTypeObject PyPerfInfo_type = {
     0,                              /* tp_descr_get */
     0,                              /* tp_descr_set */
     0,                              /* tp_dictoffset */
-    0,                              /* tp_init */
+    PyPerfInfo_init,                              /* tp_init */
     0,                              /* tp_alloc */
     PyPerfInfo_new,                 /* tp_new */
 };
@@ -200,6 +202,11 @@ static PyTypeObject PyPerfInfo_type = {
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
+
+static int PyPerfInfo_init(PyObject *self, PyObject *args, PyObject *kwds)
+{
+    return S_InitNext(&PyPerfInfo_type, self, args, kwds);
+}
 
 static PyObject *PyPerfInfo_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {

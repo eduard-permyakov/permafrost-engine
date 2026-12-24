@@ -95,4 +95,48 @@ static inline long S_AsLong(PyObject *obj)
     return ret;
 }
 
+/* The tp_init of a type that scripts subclass ends with this: the next __init__
+ * after 'type' in the order of methods, as co-operative classes expect. Python 3
+ * refuses the arguments that mixins pass all the way up to object, which this
+ * keeps from it, as 2.7 ignored them.
+ */
+static inline int S_InitNext(PyTypeObject *type, PyObject *self, PyObject *args, PyObject *kwds)
+{
+    PyObject *mro = Py_TYPE(self)->tp_mro;
+    Py_ssize_t i = 0, len = PyTuple_GET_SIZE(mro);
+
+    while(i < len && PyTuple_GET_ITEM(mro, i) != (PyObject*)type)
+        i++;
+
+    for(i++; i < len; i++) {
+        PyTypeObject *next = (PyTypeObject*)PyTuple_GET_ITEM(mro, i);
+        if(next == &PyBaseObject_Type)
+            return 0;
+        PyObject *dict = PyType_GetDict(next);
+        int found = dict ? PyDict_ContainsString(dict, "__init__") : 0;
+        Py_XDECREF(dict);
+        if(found < 0)
+            return -1;
+        if(found)
+            break;
+    }
+    if(i >= len)
+        return 0;
+
+    PyObject *super = PyObject_CallFunction((PyObject*)&PySuper_Type, "(OO)", type, self);
+    if(!super)
+        return -1;
+    PyObject *method = PyObject_GetAttrString(super, "__init__");
+    Py_DECREF(super);
+    if(!method)
+        return -1;
+
+    PyObject *ret = PyObject_Call(method, args, kwds);
+    Py_DECREF(method);
+    if(!ret)
+        return -1; /* Exception already set */
+    Py_DECREF(ret);
+    return 0;
+}
+
 #endif

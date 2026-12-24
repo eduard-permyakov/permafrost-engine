@@ -94,6 +94,7 @@ typedef struct {
 }PyEntityObject;
 
 static PyObject *PyEntity_new(PyTypeObject *type, PyObject *args, PyObject *kwds);
+static int       PyEntity_init(PyObject *self, PyObject *args, PyObject *kwds);
 static long      PyEntity_hash(PyEntityObject *self);
 static PyObject *PyEntity_richcompare(PyObject *a, PyObject *b, int op);
 static void      PyEntity_dealloc(PyEntityObject *self);
@@ -483,7 +484,7 @@ static PyTypeObject PyEntity_type = {
     0,                         /* tp_descr_get */
     0,                         /* tp_descr_set */
     0,                         /* tp_dictoffset */
-    0,                         /* tp_init */
+    PyEntity_init,                         /* tp_init */
     0,                         /* tp_alloc */
     PyEntity_new,              /* tp_new */
 };
@@ -2123,6 +2124,11 @@ static PyObject *s_super_del(PyObject *self, PyTypeObject *type)
 static PyObject *PyEntity_del(PyEntityObject *self)
 {
     return s_super_del((PyObject*)self, &PyEntity_type);
+}
+
+static int PyEntity_init(PyObject *self, PyObject *args, PyObject *kwds)
+{
+    return S_InitNext(&PyEntity_type, self, args, kwds);
 }
 
 static int class_formation_priority(PyTypeObject *type)
@@ -3815,14 +3821,7 @@ static int PyAnimEntity_init(PyAnimEntityObject *self, PyObject *args, PyObject 
 
     A_SetIdleClip(self->super.ent, PyUnicode_AsUTF8(idle_clip), 24);
 
-    /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
-     * MRO to complete in cases when this class is one of multiple base classes of another type. 
-     * This allows this type to be used as one of many mix-in bases. */
-    PyObject *ret = s_call_super_method("__init__", (PyObject*)&PyAnimEntity_type, (PyObject*)self, args, kwds);
-    if(!ret)
-        return -1; /* Exception already set */
-    Py_DECREF(ret);
-    return 0;
+    return S_InitNext(&PyAnimEntity_type, (PyObject*)self, args, kwds);
 }
 
 static PyObject *PyAnimEntity_del(PyAnimEntityObject *self)
@@ -4102,14 +4101,7 @@ static int PyCombatableEntity_init(PyCombatableEntityObject *self, PyObject *arg
 
     G_Combat_SetCurrentHP(self->super.ent, PyLong_AsLong(max_hp));
 
-    /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
-     * MRO to complete in cases when this class is one of multiple base classes of another type. 
-     * This allows this type to be used as one of many mix-in bases. */
-    PyObject *ret = s_call_super_method("__init__", (PyObject*)&PyCombatableEntity_type, (PyObject*)self, args, kwds);
-    if(!ret)
-        return -1; /* Exception already set */
-    Py_DECREF(ret);
-    return 0;
+    return S_InitNext(&PyCombatableEntity_type, (PyObject*)self, args, kwds);
 }
 
 static PyObject *PyCombatableEntity_del(PyCombatableEntityObject *self)
@@ -4733,15 +4725,7 @@ static int PyBuildableEntity_init(PyBuildableEntityObject *self, PyObject *args,
         }
     }
 
-    /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
-     * MRO to complete in cases when this class is one of multiple base classes of another type. 
-     * This allows this type to be used as one of many mix-in bases. */
-    PyObject *ret = s_call_super_method("__init__", (PyObject*)&PyBuildableEntity_type, 
-        (PyObject*)self, args, kwds);
-    if(!ret)
-        return -1; /* Exception already set */
-    Py_DECREF(ret);
-    return 0;
+    return S_InitNext(&PyBuildableEntity_type, (PyObject*)self, args, kwds);
 
 fail_type:
     PyErr_SetString(PyExc_TypeError, 
@@ -5051,14 +5035,7 @@ static int PyBuilderEntity_init(PyBuilderEntityObject *self, PyObject *args, PyO
 
     G_Builder_SetBuildSpeed(self->super.ent, PyLong_AsLong(build_speed));
 
-    /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
-     * MRO to complete in cases when this class is one of multiple base classes of another type. 
-     * This allows this type to be used as one of many mix-in bases. */
-    PyObject *ret = s_call_super_method("__init__", (PyObject*)&PyBuilderEntity_type, (PyObject*)self, args, kwds);
-    if(!ret)
-        return -1; /* Exception already set */
-    Py_DECREF(ret);
-    return 0;
+    return S_InitNext(&PyBuilderEntity_type, (PyObject*)self, args, kwds);
 }
 
 static PyObject *PyBuilderEntity_build(PyBuilderEntityObject *self, PyObject *args, PyObject *kwargs)
@@ -5300,14 +5277,7 @@ static int PyResourceEntity_init(PyResourceEntityObject *self, PyObject *args, P
     G_Resource_SetName(self->super.ent, PyUnicode_AsUTF8(name));
     G_Resource_SetAmount(self->super.ent, PyLong_AsLong(amount));
 
-    /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
-     * MRO to complete in cases when this class is one of multiple base classes of another type. 
-     * This allows this type to be used as one of many mix-in bases. */
-    PyObject *ret = s_call_super_method("__init__", (PyObject*)&PyResourceEntity_type, (PyObject*)self, args, kwds);
-    if(!ret)
-        return -1; /* Exception already set */
-    Py_DECREF(ret);
-    return 0;
+    return S_InitNext(&PyResourceEntity_type, (PyObject*)self, args, kwds);
 }
 
 static PyObject *PyResourceEntity_pickle(PyResourceEntityObject *self, PyObject *args, PyObject *kwargs)
@@ -7369,12 +7339,7 @@ static int PyPopulationLimitContributorEntity_init(PyPopulationLimitContributorE
 
     G_Population_SetEntityLimit(self->super.ent, PyLong_AsLong(limit));
 
-    PyObject *ret = s_call_super_method("__init__",
-        (PyObject*)&PyPopulationLimitContributorEntity_type, (PyObject*)self, args, kwds);
-    if(!ret)
-        return -1;
-    Py_DECREF(ret);
-    return 0;
+    return S_InitNext(&PyPopulationLimitContributorEntity_type, (PyObject*)self, args, kwds);
 }
 
 static PyObject *PyPopulationLimitContributorEntity_pickle(PyPopulationLimitContributorEntityObject *self,
