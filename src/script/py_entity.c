@@ -2403,7 +2403,7 @@ static PyObject *PyEntity_get_duty(PyEntityObject *self, void *closure)
     PyTuple_SET_ITEM(ret, 0, interned_name(s_duty_kind_names, ARR_SIZE(s_duty_kind_names),
         d.kind, G_Duty_KindName(d.kind)));
     PyTuple_SET_ITEM(ret, 1, target);
-    PyTuple_SET_ITEM(ret, 2, PyUnicode_FromString(d.good));
+    PyTuple_SET_ITEM(ret, 2, S_FromCStr(d.good));
     PyTuple_SET_ITEM(ret, 3, interned_name(s_duty_by_names, ARR_SIZE(s_duty_by_names),
         d.by, G_Duty_ByName(d.by)));
     PyTuple_SET_ITEM(ret, 4, PyBool_FromLong(d.waiting));
@@ -7551,7 +7551,9 @@ static PyObject *s_entity_from_atts(const char *path, const char *name,
     PyTuple_SetItem(args, 2, PyUnicode_FromString(name));
 
     PyObject *kwargs = Py_BuildValue("{s:I}", "__extra_flags__", extra_flags);
-    if(!kwargs) {
+    if(!kwargs || !PyTuple_GET_ITEM(args, 0) || !PyTuple_GET_ITEM(args, 1) 
+    || !PyTuple_GET_ITEM(args, 2)) {
+        Py_XDECREF(kwargs);
         Py_DECREF(args);
         return NULL;
     }

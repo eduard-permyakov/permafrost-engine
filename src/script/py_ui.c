@@ -1430,7 +1430,7 @@ static PyObject *PyWindow_edit_string(PyWindowObject *self, PyObject *args)
 
     nk_edit_string(s_nk_ctx, flags, textbuff, &len, sizeof(textbuff), nk_filter_default);
     textbuff[len] = '\0';
-    return Py_BuildValue("s", textbuff);
+    return S_FromCStr(textbuff);
 }
 
 static PyObject *PyWindow_edit_focus(PyWindowObject *self, PyObject *args)
