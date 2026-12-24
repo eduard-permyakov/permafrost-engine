@@ -7,6 +7,8 @@ TYPE ?= DEBUG
 ASAN ?= 0
 TSAN ?= 0
 LTO  ?= 0
+# The free-threaded Python in place of the one with the GIL. For a 'make clean' in between
+PY_FT ?= 0
 # Built by the profile of a run: GEN builds one that writes the profile of what it plays to PGO_DIR
 # as it exits, USE one laid out by it. For GCC, with a 'make clean' and a 'make python' between the two
 PGO  ?=
@@ -41,8 +43,8 @@ MIMALLOC_SRC = ./deps/mimalloc
 
 LINUX_GLEW_LIB = libGLEW.so.2.3
 LINUX_SDL2_LIB = libSDL2-2.0.so.0
-LINUX_PYTHON_LIB = libpython2.7$(PY_ASAN_INFIX).so.1.0
-LINUX_PYTHON_TARGET = libpython2.7.so
+LINUX_PYTHON_LIB = libpython3.15$(PY_FT_INFIX)$(PY_ASAN_INFIX).so.1.0
+LINUX_PYTHON_TARGET = libpython3.15$(PY_FT_INFIX).so
 LINUX_OPENAL_LIB = libopenal.so.1
 
 LINUX_MIMALLOC_DEBUG_LIB = libmimalloc$(MI_ASAN_INFIX)-debug.so.2
@@ -155,8 +157,7 @@ MIMALLOC_RELEASE_OPTS = -DCMAKE_BUILD_TYPE=Release
 MIMALLOC_OPTS = $(MIMALLOC_$(TYPE)_OPTS) $($(PLAT)_MIMALLOC_OPTS) -DCMAKE_C_FLAGS=-I../include
 
 MIMALLOC_BUILD = $(MIMALLOC_SRC)/build$(MI_ASAN_INFIX)
-PYTHON_BUILD = $(PYTHON_SRC)/build$(PY_ASAN_INFIX)
-# CFLAGS given to its make take the place of all of Python's own: the two -f ones are what it is written for
+PYTHON_BUILD = $(PYTHON_SRC)/build$(PY_FT_INFIX)$(PY_ASAN_INFIX)
 PYTHON_CFLAGS = -g -O3 -DNDEBUG -fwrapv -fno-strict-aliasing -fno-semantic-interposition
 
 WARNING_FLAGS = \
@@ -178,6 +179,11 @@ MIMALLOC_OPTS += -DMI_TRACK_ASAN=ON -DMI_OVERRIDE=OFF
 PY_ASAN_INFIX = -asan
 PYTHON_CFLAGS = -g -O1 -fwrapv -fno-strict-aliasing
 PY_ASAN_CONFIG = --without-pymalloc
+endif
+
+ifneq ($(PY_FT),0)
+PY_FT_INFIX = t
+PY_FT_CONFIG = --disable-gil
 endif
 
 ifneq ($(TSAN),0)
@@ -202,7 +208,9 @@ PGO_LDFLAGS = $(PGO_$(PGO)_LDFLAGS)
 CFLAGS = \
 	-I$(GLEW_SRC)/include \
 	-I$(SDL2_SRC)/include \
+	-I$(PYTHON_BUILD) \
 	-I$(PYTHON_SRC)/Include \
+	-I$(PYTHON_SRC)/Include/internal \
 	-I$(OPENAL_SRC)/include \
 	-I$(MIMALLOC_SRC)/include \
 	-std=c99 \
@@ -264,11 +272,13 @@ endif
 		--build=x86_64-pc-linux-gnu \
 		--enable-shared \
 		--disable-ipv6 \
-		--without-threads \
-		--without-signal-module \
+		--disable-test-modules \
+		--without-ensurepip \
+		--without-static-libpython \
+		--without-remote-debug \
+		$(PY_FT_CONFIG) \
 		$(PY_ASAN_CONFIG) \
-	&& cp ./pyconfig.h ../Include/. \
-	&& make $(PYTHON_TARGET) CFLAGS="$(PYTHON_CFLAGS) $(PYTHON_DEFS) $(ASAN_CFLAGS) $(PGO_CFLAGS)" LDFLAGS="$(PYTHON_LDFLAGS) $(ASAN_LDFLAGS) $(PGO_LDFLAGS)" INSTSONAME=libpython2.7$(PY_ASAN_INFIX).so.1.0
+	&& $(MAKE) $(PYTHON_TARGET) OPT="-Wall" CFLAGS="$(PYTHON_CFLAGS) $(PYTHON_DEFS) $(ASAN_CFLAGS) $(PGO_CFLAGS)" LDFLAGS="$(PYTHON_LDFLAGS) $(ASAN_LDFLAGS) $(PGO_LDFLAGS)" INSTSONAME=$(PYTHON_LIB)
 	cp $(PYTHON_BUILD)/$(PYTHON_TARGET) $@
 
 ./lib/$(OPENAL_LIB):
@@ -337,7 +347,7 @@ clean_deps:
 	cd deps/openal-soft && git clean -f -d
 	cd deps/mimalloc && git clean -f -d
 	rm -rf deps/SDL2/build
-	rm -rf deps/Python/build
+	rm -rf deps/Python/build deps/Python/buildt deps/Python/build-asan deps/Python/buildt-asan
 	rm -rf deps/openal-soft/build
 	rm -rf deps/mimalloc/build
 	rm -rf ./lib/*

@@ -40,3 +40,9 @@ _symtable symtablemodule.c
 
 # for systems without $HOME env, used by site._getuserbase()
 @MODULE_PWD_TRUE@pwd pwdmodule.c
+
+# Permafrost Engine: built in, as no module is loaded from a file
+array arraymodule.c
+_heapq _heapqmodule.c
+math mathmodule.c
+_math_integer mathintegermodule.c

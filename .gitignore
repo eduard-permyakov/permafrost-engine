@@ -40,7 +40,10 @@ deps/SDL2/VisualC/SDL/x64/
 deps/SDL2/out/
 
 deps/Python/PCbuild/.vs/
+deps/Python/build/
 deps/Python/build-asan/
+deps/Python/buildt/
+deps/Python/buildt-asan/
 
 deps/mimalloc/build-asan/
 
