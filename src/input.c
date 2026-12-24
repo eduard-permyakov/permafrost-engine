@@ -52,6 +52,7 @@
 #include "lib/public/pf_string.h"
 #include "lib/public/lockfree.h"
 #include "lib/public/nk_file_browser.h"
+#include "lib/public/pf_outfile.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -693,14 +694,17 @@ static bool copy_file(const char *from, const char *to)
     SDL_RWops *in = SDL_RWFromFile(from, "rb");
     if(!in)
         return false;
-    SDL_RWops *out = SDL_RWFromFile(to, "wb");
-    bool ret = (out != NULL);
+    /* Emptying the destination would empty what is read, were they one */
+    char a[PF_PATH_LEN], b[PF_PATH_LEN];
+    bool same = PF_Path_Resolve(from, a) && PF_Path_Resolve(to, b) && (0 == strcmp(a, b));
+    FILE *file = same ? NULL : PF_OutFile_Open(to, PF_FILE_REPLAY);
+    bool ret = (file != NULL);
     uint8_t buff[64 * 1024];
     size_t nread;
     while(ret && (nread = SDL_RWread(in, buff, 1, sizeof(buff))) > 0)
-        ret = (SDL_RWwrite(out, buff, 1, nread) == nread);
-    if(out)
-        SDL_RWclose(out);
+        ret = (fwrite(buff, 1, nread, file) == nread);
+    if(file)
+        ret = (0 == fclose(file)) && ret;
     SDL_RWclose(in);
     return ret;
 }
@@ -1717,7 +1721,9 @@ static void view_run_cues(void)
             char path[512];
             pf_snprintf(path, sizeof(path), "%s/shot-%llu.ppm", getenv("PF_REPLAY_VIEW_SHOTS"),
                 (unsigned long long)s_view.shown);
-            R_RequestFramebufferDump(path);
+            char resolved[PF_PATH_LEN];
+            if(PF_Path_Resolve(path, resolved))
+                R_RequestFramebufferDump(resolved);
         }else if(0 == strcmp(cue->what, "exit"))
             act.exit = true;
         printf("[input] viewer cue at shown frame %llu: %s\n", (unsigned long long)s_view.shown, cue->what);
@@ -2096,7 +2102,9 @@ void Input_SessionSavePath(const char *path, char *out, size_t maxout)
 {
     /* A viewed replay's saves are made, as the recording's were, and thrown away */
     if(s_view.active) {
-        replay_dir_path(VIEW_DISCARD_FILE, out, maxout);
+        char path[512], resolved[PF_PATH_LEN];
+        replay_dir_path(VIEW_DISCARD_FILE, path, sizeof(path));
+        pf_strlcpy(out, PF_Path_Resolve(path, resolved) ? resolved : "", maxout);
         return;
     }
     pf_strlcpy(out, path, maxout);

@@ -42,6 +42,7 @@
 #include "gl_vertex.h"
 #include "gl_shader.h"
 #include "gl_material.h"
+#include "../lib/public/pf_outfile.h"
 #include "gl_assert.h"
 
 #define GPU_MEM_FILE_SYS GPU_MEM_SYS_GL_RENDER
@@ -1088,8 +1089,9 @@ void R_GL_DumpFBColor_PPM(const char *filename, const int *width, const int *hei
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, *width, *height, GL_RGB, GL_UNSIGNED_BYTE, data);
 
-    FILE *file = fopen(filename, "wb");
+    FILE *file = PF_OutFile_Open(filename, PF_FILE_FRAMEBUFFER);
     if(!file) {
+        fprintf(stderr, "Could not write the framebuffer to %s\n", filename);
         PF_FREE(data); 
         return;
     }

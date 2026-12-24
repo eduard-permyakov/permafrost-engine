@@ -56,6 +56,7 @@ enum input_ext{
     INPUT_EXT_FB_LIST,
     INPUT_EXT_FB_PLACES,
     INPUT_EXT_REPLAY_SAVE,
+    INPUT_EXT_OUTPUT_PATH,
 };
 
 bool        Input_Init(SDL_Window *window, const char *script);

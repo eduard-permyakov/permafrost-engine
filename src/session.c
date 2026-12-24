@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB 0
 
 #include "session.h"
+#include "lib/public/pf_outfile.h"
 #include "event/public/event.h"
 #include "main.h"
 #include "input.h"
@@ -592,8 +593,11 @@ static bool session_return(char *errstr, size_t errlen)
 
 static bool session_save(const char *file, char* errstr, size_t errlen)
 {
-    SDL_RWops *stream = SDL_RWFromFile(file, "w");
+    FILE *out = PF_OutFile_Open(file, PF_FILE_SESSION);
+    SDL_RWops *stream = out ? SDL_RWFromFP(out, SDL_TRUE) : NULL;
     if(!stream) {
+        if(out)
+            fclose(out);
         pf_snprintf(errstr, errlen, "Could not open session file: %s", file);
         goto fail_stream;
     }

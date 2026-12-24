@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_SCHED_STATS
 
 #include "sched_stats.h"
+#include "../lib/public/pf_outfile.h"
 #include "../settings.h"
 #include "../lib/public/pf_string.h"
 #include "../lib/public/lockfree.h"
@@ -251,7 +252,12 @@ static void trace_note(struct thread_stats *ts, uint64_t now, int state)
 
 static void trace_write(void)
 {
-    FILE *file = fopen(s_trace_path, "wb");
+    char out[PF_PATH_LEN], err[1024] = "";
+    if(!PF_OutFile_Check(s_trace_path, PF_FILE_SCHED_TRACE, out, err, sizeof(err))) {
+        fprintf(stderr, "[sched] %s\n", err);
+        return;
+    }
+    FILE *file = PF_OutFile_Open(out, PF_FILE_SCHED_TRACE);
     if(!file)
         return;
     fprintf(file, "PFSCHEDTRACE %d %.6f\n", s_nthreads, s_ticks_per_us);

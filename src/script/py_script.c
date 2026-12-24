@@ -72,6 +72,7 @@
 #include "../lib/public/hash64.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../lib/public/nk_file_browser.h"
+#include "../lib/public/pf_outfile.h"
 #include "../perf/public/mem.h"
 #include "../lib/public/windows.h"
 #include "../event/public/event.h"
@@ -128,6 +129,8 @@ struct script_arg{
     int argc;
     const char **argv;
 };
+
+static bool      s_output_path(const char *path, enum pf_filekind kind, char out[PF_PATH_LEN]);
 
 static PyObject *PyPf_load_map(PyObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyPf_load_map_string(PyObject *self, PyObject *args, PyObject *kwargs);
@@ -5189,7 +5192,12 @@ static PyObject *PyPf_dump_framebuffer(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    R_RequestFramebufferDump(path);
+    char out[PF_PATH_LEN];
+    if(!s_output_path(path, PF_FILE_FRAMEBUFFER, out))
+        return NULL;
+    /* Empty in a replayed session on a machine that has no such folder */
+    if(out[0])
+        R_RequestFramebufferDump(out);
     Py_RETURN_NONE;
 }
 
@@ -5356,6 +5364,21 @@ static PyObject *PyPf_settings_set(PyObject *self, PyObject *args, PyObject *kwa
     if(!sval_from_pyobj(nvobj, &newval)) {
         PyErr_SetString(PyExc_TypeError, "The new value is not one of the allowed types for settings.");
         return NULL;
+    }
+
+    /* The settings that name a file the engine writes are held to its folders */
+    static const struct{
+        const char      *name;
+        enum pf_filekind kind;
+    }files[] = {
+        {"pf.debug.python_profile_file", PF_FILE_PROFILE},
+        {"pf.debug.sched_trace_file",    PF_FILE_SCHED_TRACE},
+    };
+    for(int i = 0; i < ARR_SIZE(files); i++) {
+        char out[PF_PATH_LEN];
+        if(0 == strcmp(sname, files[i].name) && newval.type == ST_TYPE_STRING && newval.as_string[0]
+        && !s_output_path(newval.as_string, files[i].kind, out))
+            return NULL;
     }
 
     ss_e status; 
@@ -5702,6 +5725,21 @@ static PyObject *PyPf_unpickle_object(PyObject *self, PyObject *args)
     return ret;
 }
 
+/* The path to write a file of the kind to, or PermissionError. A replayed script
+ * is told what the recorded one was, on whatever machine it runs.
+ */
+static bool s_output_path(const char *path, enum pf_filekind kind, char out[PF_PATH_LEN])
+{
+    char err[1024] = "";
+    PF_OutFile_Check(path, kind, out, err, sizeof(err));
+    const char *said = Input_External(INPUT_EXT_OUTPUT_PATH, err);
+    if(said && said[0]) {
+        PyErr_SetString(PyExc_PermissionError, said);
+        return false;
+    }
+    return true;
+}
+
 static PyObject *PyPf_save_session(PyObject *self, PyObject *args)
 {
     const char *str;
@@ -5710,7 +5748,10 @@ static PyObject *PyPf_save_session(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    Session_RequestSave(str);
+    char out[PF_PATH_LEN];
+    if(!s_output_path(str, PF_FILE_SESSION, out))
+        return NULL;
+    Session_RequestSave(out);
     Py_RETURN_NONE;
 }
 
@@ -5722,6 +5763,14 @@ static PyObject *PyPf_load_session(PyObject *self, PyObject *args)
         return NULL;
     }
 
+    /* A relative path names a file of the saves folder, where there is one so named */
+    char saved[512];
+    pf_snprintf(saved, sizeof(saved), "%s/saves/%s", g_basepath, str);
+    SDL_RWops *probe = (str[0] != '/' && str[0] != '\\') ? SDL_RWFromFile(saved, "rb") : NULL;
+    if(probe) {
+        SDL_RWclose(probe);
+        str = saved;
+    }
     Session_RequestLoad(str);
     Py_RETURN_NONE;
 }
@@ -6250,8 +6299,11 @@ static PyObject *PyPf_replay_save(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: a path (string).");
         return NULL;
     }
+    char out[PF_PATH_LEN];
+    if(!s_output_path(path, PF_FILE_REPLAY, out))
+        return NULL;
     char err[512] = {0};
-    bool ok = Input_SaveReplay(path, err, sizeof(err));
+    bool ok = Input_SaveReplay(out, err, sizeof(err));
     return Py_BuildValue("(Os)", ok ? Py_True : Py_False, err);
 }
 

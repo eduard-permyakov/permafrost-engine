@@ -38,6 +38,7 @@
 
 #include "py_prof.h"
 #include "py_compat.h"
+#include "../lib/public/pf_outfile.h"
 #include "../main.h"
 #include "../settings.h"
 #include "public/script.h"
@@ -410,7 +411,10 @@ void PyProf_Init(PyObject *module)
         return;
 
     if(!s_file) {
-        s_file = fopen(path.as_string, "wb");
+        char out[PF_PATH_LEN], err[1024] = "";
+        if(!PF_OutFile_Check(path.as_string, PF_FILE_PROFILE, out, err, sizeof(err)))
+            fprintf(stderr, "[py-prof] %s\n", err);
+        s_file = PF_OutFile_Open(out, PF_FILE_PROFILE);
         if(!s_file) {
             fprintf(stderr, "[py-prof] cannot open %s\n", path.as_string);
             return;
