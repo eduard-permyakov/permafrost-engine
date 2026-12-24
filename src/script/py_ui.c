@@ -3366,7 +3366,7 @@ void S_UI_StartFrameTask(void)
     /* The module, not its dictionary: a loaded session brings its own, and
      * the one this task reads would be emptied when let go
      */
-    PyDict_SetItemString(globals, "__builtins__", PyImport_AddModule("__builtin__"));
+    PyDict_SetItemString(globals, "__builtins__", PyImport_AddModule("builtins"));
     PyObject *ret = PyRun_String(src, Py_file_input, globals, globals);
     if(!ret) {
         PyErr_Print();
