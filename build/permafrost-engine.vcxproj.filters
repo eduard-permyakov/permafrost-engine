@@ -908,6 +908,9 @@
     <ClInclude Include="..\src\ui\public\loading_screen.h">
       <Filter>Header Files\ui\public</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\script\py_compat.h">
+      <Filter>Header Files\script</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\script\py_console.h">
       <Filter>Header Files\script</Filter>
     </ClInclude>

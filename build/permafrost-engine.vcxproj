@@ -286,6 +286,7 @@
     <ClInclude Include="..\src\script\private_types.h" />
     <ClInclude Include="..\src\script\public\script.h" />
     <ClInclude Include="..\src\script\py_camera.h" />
+    <ClInclude Include="..\src\script\py_compat.h" />
     <ClInclude Include="..\src\script\py_console.h" />
     <ClInclude Include="..\src\script\py_constants.h" />
     <ClInclude Include="..\src\script\py_entity.h" />
