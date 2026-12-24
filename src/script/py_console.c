@@ -37,11 +37,6 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_CONSOLE
 
 #include <Python.h> /* Must be included first */
-#include <node.h>
-#include <grammar.h>
-#include <parsetok.h>
-#include <errcode.h>
-
 #include "py_console.h"
 #include "py_ui.h"
 #include "script_thread.h"
@@ -66,8 +61,6 @@
 #define PF_MALLOC(_n)       PF_MALLOC_TAGGED((_n), MEM_SYS_SCRIPT, MEM_SUB_SCRIPT_CONSOLE)
 #define PF_CALLOC(_c, _n)   PF_CALLOC_TAGGED((_c), (_n), MEM_SYS_SCRIPT, MEM_SUB_SCRIPT_CONSOLE)
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_SCRIPT, MEM_SUB_SCRIPT_CONSOLE)
-
-PyAPI_DATA(grammar) _PyParser_Grammar;
 
 #define CONSOLE_HIST_SIZE (1024)
 #define MAX_LINES         (256)
@@ -120,6 +113,14 @@ static PyMethodDef stdout_catcher_methods[] = {
 static PyMethodDef stderr_catcher_methods[] = {
     {"write", PyPf_write_stderr, METH_VARARGS, "Write something to stderr."},
     {NULL, NULL, 0, NULL}
+};
+
+static struct PyModuleDef stdout_catcher_def = {
+    PyModuleDef_HEAD_INIT, "stdout_catcher", NULL, -1, stdout_catcher_methods
+};
+
+static struct PyModuleDef stderr_catcher_def = {
+    PyModuleDef_HEAD_INIT, "stderr_catcher", NULL, -1, stderr_catcher_methods
 };
 
 /*****************************************************************************/
@@ -204,6 +205,16 @@ static PyObject *PyPf_write_stderr(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+/* The module goes by its name in sys.modules too. Gives a new reference. */
+static PyObject *create_catcher(struct PyModuleDef *def)
+{
+    PyObject *ret = PyModule_Create(def);
+    if(ret && PyDict_SetItemString(PyImport_GetModuleDict(), def->m_name, ret) < 0) {
+        Py_CLEAR(ret);
+    }
+    return ret;
+}
+
 static bool try_run_multiline(const char *next)
 {
     size_t tot_size = 0;
@@ -229,34 +240,32 @@ static bool try_run_multiline(const char *next)
     return (result == 0);
 }
 
-static bool errors_equal(perrdetail err1, perrdetail err2)
-{
-    if(err1.error != err2.error)
-        return false;
-    if(err1.lineno != err2.lineno)
-        return false;
-    if(err1.offset != err2.offset)
-        return false;
-    if(err1.token != err2.token)
-        return false;
-    if(err1.expected != err2.expected)
-        return false;
-    return true;
-}
-
 /* To support evaluating multi-line statements, we need to be able to 
  * determine when code is 'incomplete', and expects more lines to finish
- * off a proper multi-line statement. Due to the limited parser API, the
- * logic for this is not intuitive, but it is the same approach used in
- * CPython's own REPL loop:
- * 
- * Compile three times: as is, with \n, and with \n\n appended.  If it
- * compiles as is, it's complete. If it compiles with one \n appended,
- * we expect more. If it doesn't compile either way, we compare the
- * error we get when compiling with \n or \n\n appended. If the errors
- * are the same, the code is broken. But if the errors are different, we
- * expect more.
+ * off a proper multi-line statement. The compiler can say so, in the way
+ * that the codeop module asks it.
 */
+static enum code_status compile_line(const char *source)
+{
+    PyCompilerFlags flags = {
+        .cf_flags = PyCF_ALLOW_INCOMPLETE_INPUT,
+        .cf_feature_version = PY_MINOR_VERSION
+    };
+    PyObject *code = Py_CompileStringExFlags(source, "<console>", Py_single_input, &flags, -1);
+    if(code) {
+        Py_DECREF(code);
+        return COMPLETE;
+    }
+
+    PyObject *exc = PyErr_GetRaisedException();
+    if(exc && !strcmp(Py_TYPE(exc)->tp_name, "_IncompleteInputError")) {
+        Py_DECREF(exc);
+        return NEEDS_MORE;
+    }
+    PyErr_SetRaisedException(exc);
+    return INVALID;
+}
+
 static enum code_status try_compile(const char *next, bool append)
 {
     enum code_status ret = INVALID;
@@ -284,51 +293,21 @@ static enum code_status try_compile(const char *next, bool append)
     }
     pf_strlcat(buff, next, tot_size);
 
-    perrdetail orig_err;
-    struct _node *orig = PyParser_ParseStringFlagsFilename(buff, "<console>",
-        &_PyParser_Grammar, Py_single_input, &orig_err, 0);
-    bool compiled = (orig != NULL);
-    PyNode_Free(orig);
-
-    if(compiled) {
-        ret = COMPLETE;
-        goto out;
-    }
-
-    if(orig_err.error == E_EOF) {
-        ret = NEEDS_MORE;
-        goto out;
-    }
-
-    pf_strlcat(buff, "\n", tot_size);
-    perrdetail with_newline_err;
-    struct _node *with_newline = PyParser_ParseStringFlagsFilename(buff, "<console>",
-        &_PyParser_Grammar, Py_single_input, &with_newline_err, 0);
-    compiled = (with_newline != NULL);
-    PyNode_Free(with_newline);
-
-    if(compiled) {
-        ret = NEEDS_MORE;
-        goto out;
-    }
-
-    pf_strlcat(buff, "\n", tot_size);
-    perrdetail with_two_newlines_err;
-    struct _node *with_two_newlines = PyParser_ParseStringFlagsFilename(buff, "<console>",
-        &_PyParser_Grammar, Py_single_input, &with_two_newlines_err, 0);
-    compiled = (with_two_newlines != NULL);
-    PyNode_Free(with_two_newlines);
-
-    if(compiled || !errors_equal(with_newline_err, with_two_newlines_err)) {
-        ret = NEEDS_MORE;
-        goto out;
-    }
-
-out:
-    PF_FREE(buff);
+    ret = compile_line(buff);
     if(ret == INVALID) {
-        PyParser_SetError(&orig_err);
+        /* A line ending in a backslash is only seen to go on with its newline */
+        PyObject *exc = PyErr_GetRaisedException();
+        pf_strlcat(buff, "\n", tot_size);
+        if(compile_line(buff) == NEEDS_MORE) {
+            ret = NEEDS_MORE;
+            Py_XDECREF(exc);
+        }else{
+            PyErr_Clear();
+            PyErr_SetRaisedException(exc);
+        }
     }
+
+    PF_FREE(buff);
     return ret;
 }
 
@@ -547,13 +526,13 @@ bool S_Console_Init(void)
     if(!lru_hist_init(&s_history, CONSOLE_HIST_SIZE, NULL))
         return false;
 
-    PyObject *stdout_catcher = Py_InitModule("stdout_catcher", stdout_catcher_methods);
+    PyObject *stdout_catcher = create_catcher(&stdout_catcher_def);
     if(!stdout_catcher) {
         lru_hist_destroy(&s_history);
         return false;
     }
 
-    PyObject *stderr_catcher = Py_InitModule("stderr_catcher", stderr_catcher_methods);
+    PyObject *stderr_catcher = create_catcher(&stderr_catcher_def);
     if(!stderr_catcher) {
         Py_DECREF(stdout_catcher);
         lru_hist_destroy(&s_history);
@@ -562,6 +541,8 @@ bool S_Console_Init(void)
 
     PySys_SetObject("stdout", stdout_catcher);
     PySys_SetObject("stderr", stderr_catcher);
+    Py_DECREF(stdout_catcher);
+    Py_DECREF(stderr_catcher);
 
     print_welcome();
     return true;
