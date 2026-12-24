@@ -133,12 +133,12 @@ static bool header_is(enum pf_filekind kind, const char *head, size_t len)
     if(kind != PF_FILE_SESSION)
         return (len >= magics[kind].len && 0 == memcmp(head, magics[kind].magic, magics[kind].len));
 
-    /* The two lines every session begins with, those of Python 2.7 among them */
-    static const char first[] = "version float ", second[] = "num_subsessions int ";
+    /* The two lines a session begins with, and the version of this format */
+    static const char first[] = "version float 2", second[] = "num_subsessions int ";
     if(len < strlen(first) || memcmp(head, first, strlen(first)))
         return false;
     const char *end = memchr(head, '\n', len);
-    if(!end)
+    if(!end || (end != head + strlen(first) && !(end == head + strlen(first) + 1 && end[-1] == '\r')))
         return false;
     end++;
     return ((size_t)(head + len - end) >= strlen(second) && 0 == memcmp(end, second, strlen(second)));

@@ -72,7 +72,7 @@
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_SESSION, 0)
 
 
-#define PFSAVE_VERSION  (1.0f)
+#define PFSAVE_VERSION  (2.0f)
 #define MIN(a, b)       ((a) < (b) ? (a) : (b))
 
 VEC_TYPE(stream, SDL_RWops*)
