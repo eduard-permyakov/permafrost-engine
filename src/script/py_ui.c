@@ -40,6 +40,7 @@
 
 #include "public/script.h"
 #include "py_ui_style.h"
+#include "py_compat.h"
 #include "script_thread.h"
 #include "py_task.h"
 #include "../sched/public/sched.h"
@@ -523,7 +524,7 @@ static PyMethodDef PyWindow_methods[] = {
     "Callback that gets invoked when the user maximizes the window with the maximize button."},
 
     {"__pickle__", 
-    (PyCFunction)PyWindow_pickle, METH_KEYWORDS,
+    (PyCFunction)PyWindow_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine window to a string."},
 
     {"__unpickle__", 
@@ -781,15 +782,15 @@ static int parse_nine_patch(PyObject *tuple, struct nk_nine_slice_texpath *out)
     if(PyTuple_GET_SIZE(tuple) != 5 && PyTuple_GET_SIZE(tuple) != 6)
         return -1;
 
-    if(!PyString_Check(PyTuple_GET_ITEM(tuple, 0)))
+    if(!S_IsStr(PyTuple_GET_ITEM(tuple, 0)))
         return -1;
 
     for(int i = 1; i < PyTuple_GET_SIZE(tuple); i++) {
-        if(!PyInt_Check(PyTuple_GET_ITEM(tuple, i)))
+        if(!S_IsInt(PyTuple_GET_ITEM(tuple, i)))
             return -1;
     }
 
-    const char *texpath = PyString_AS_STRING(PyTuple_GET_ITEM(tuple, 0));
+    const char *texpath = PyUnicode_AsUTF8(PyTuple_GET_ITEM(tuple, 0));
     pf_strlcpy(out->texpath, texpath, sizeof(out->texpath));
 
     int x, y;
@@ -803,11 +804,11 @@ static int parse_nine_patch(PyObject *tuple, struct nk_nine_slice_texpath *out)
     out->region[2] = x;
     out->region[3] = y;
 
-    out->l = PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 1));
-    out->r = PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 2));
-    out->t = PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 3));
-    out->b = PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 4));
-    out->tile = (PyTuple_GET_SIZE(tuple) == 6) && PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 5));
+    out->l = PyLong_AsLong(PyTuple_GET_ITEM(tuple, 1));
+    out->r = PyLong_AsLong(PyTuple_GET_ITEM(tuple, 2));
+    out->t = PyLong_AsLong(PyTuple_GET_ITEM(tuple, 3));
+    out->b = PyLong_AsLong(PyTuple_GET_ITEM(tuple, 4));
+    out->tile = (PyTuple_GET_SIZE(tuple) == 6) && PyLong_AsLong(PyTuple_GET_ITEM(tuple, 5));
 
     return 0;
 }
@@ -1268,12 +1269,12 @@ static PyObject *PyWindow_simple_chart(PyWindowObject *self, PyObject *args)
         for(int i = 0; i < num_datapoints; i++) {
         
             PyObject *elem = PyList_GetItem(list, i);
-            if(!PyInt_Check(elem) && !PyLong_Check(elem)) {
+            if(!S_IsInt(elem) && !PyLong_Check(elem)) {
                 PyErr_SetString(PyExc_TypeError, "List elements must be integers.");
                 return NULL;
             }
 
-            long val = PyInt_AsLong(elem);
+            long val = S_AsLong(elem);
             nk_flags res = nk_chart_push(s_nk_ctx, val);
 
             if(res & NK_CHART_HOVERING) {
@@ -1363,8 +1364,8 @@ static PyObject *PyWindow_multi_chart(PyWindowObject *self, PyObject *args)
                 long val = 0;
                 if(PyList_Check(series) && i < PyList_Size(series)) {
                     PyObject *elem = PyList_GetItem(series, i);
-                    if(PyInt_Check(elem) || PyLong_Check(elem))
-                        val = PyInt_AsLong(elem);
+                    if(S_IsInt(elem) || PyLong_Check(elem))
+                        val = S_AsLong(elem);
                 }
                 nk_chart_push_slot(s_nk_ctx, (float)val, s);
             }
@@ -1665,11 +1666,11 @@ static PyObject *PyWindow_combo_box(PyWindowObject *self, PyObject *args)
     for(int i = 0; i < num_items; i++) {
 
         PyObject *str = PyList_GetItem(items_list, i);
-        if(!PyString_Check(str)) {
+        if(!S_IsStr(str)) {
             PyErr_SetString(PyExc_TypeError, "First argument list must only contain strings.");
             return NULL;
         }
-        labels[i] = PyString_AsString(str);
+        labels[i] = PyUnicode_AsUTF8(str);
     }
 
     int ret = nk_combo(s_nk_ctx, labels, num_items, selected_idx, item_height, size);
@@ -1805,7 +1806,7 @@ static PyObject *PyWindow_property_int(PyObject *self, PyObject *args)
     }
 
     nk_property_int(s_nk_ctx, name, min, &val, max, step, drag_step);
-    return PyInt_FromLong(val);
+    return PyLong_FromLong(val);
 }
 
 static PyObject *PyWindow_file_browser(PyWindowObject *self, PyObject *args, PyObject *kwargs)
@@ -1820,7 +1821,7 @@ static PyObject *PyWindow_file_browser(PyWindowObject *self, PyObject *args, PyO
         goto fail_args;
     }
 
-    if(selected != Py_None && !PyString_Check(selected)) {
+    if(selected != Py_None && !S_IsStr(selected)) {
         goto fail_args;
     }
 
@@ -1832,7 +1833,7 @@ static PyObject *PyWindow_file_browser(PyWindowObject *self, PyObject *args, PyO
     if(selected == Py_None) {
         state.selected[0] = '\0';
     }else{
-        pf_strlcpy(state.selected, PyString_AS_STRING(selected), sizeof(state.selected));
+        pf_strlcpy(state.selected, PyUnicode_AsUTF8(selected), sizeof(state.selected));
     }
 
     nk_file_browser(s_nk_ctx, &state);
@@ -1841,7 +1842,7 @@ static PyObject *PyWindow_file_browser(PyWindowObject *self, PyObject *args, PyO
         Py_INCREF(Py_None);    
         selected = Py_None;
     }else{
-        selected = PyString_FromString(state.selected);
+        selected = PyUnicode_FromString(state.selected);
     }
 
     return Py_BuildValue("{s:s,s:s,s:O,s:i}", 
@@ -1876,7 +1877,7 @@ static PyObject *PyWindow_slider_int(PyWindowObject *self, PyObject *args)
     }
 
     nk_slider_int(s_nk_ctx, min, &curr, max, step);
-    return PyInt_FromLong(curr);
+    return PyLong_FromLong(curr);
 }
 
 static PyObject *PyWindow_progress(PyWindowObject *self, PyObject *args)
@@ -1892,7 +1893,7 @@ static PyObject *PyWindow_progress(PyWindowObject *self, PyObject *args)
 
     bool modifiable = PyObject_IsTrue(mod);
     curr = nk_prog(s_nk_ctx, curr, max, modifiable);
-    return PyInt_FromLong(curr);
+    return PyLong_FromLong(curr);
 }
 
 static PyObject *PyWindow_progress_text(PyWindowObject *self, PyObject *args)
@@ -1912,7 +1913,7 @@ static PyObject *PyWindow_progress_text(PyWindowObject *self, PyObject *args)
     bool modifiable = PyObject_IsTrue(mod);
 
     curr = nk_prog_text(s_nk_ctx, curr, max, modifiable, str, clr);
-    return PyInt_FromLong(curr);
+    return PyLong_FromLong(curr);
 }
 
 static PyObject *PyWindow_text_lines(PyWindowObject *self, PyObject *args)
@@ -1929,7 +1930,7 @@ static PyObject *PyWindow_text_lines(PyWindowObject *self, PyObject *args)
     }
 
     int ret = nk_text_lines(s_nk_ctx, str);
-    return PyInt_FromLong(ret);
+    return PyLong_FromLong(ret);
 }
 
 static PyObject *PyWindow_text_width(PyWindowObject *self, PyObject *args)
@@ -2144,7 +2145,7 @@ static PyObject *PyWindow_text_lines_width(PyWindowObject *self, PyObject *args)
     }
 
     int ret = nk_text_lines_width(s_nk_ctx, str, width);
-    return PyInt_FromLong(ret);
+    return PyLong_FromLong(ret);
 }
 
 static PyObject *PyWindow_content_width(PyWindowObject *self)
@@ -2199,7 +2200,7 @@ static PyObject *PyWindow_pickle(PyWindowObject *self, PyObject *args, PyObject 
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
 
-    PyObject *name = PyString_FromString(self->name);
+    PyObject *name = PyUnicode_FromString(self->name);
     CHK_TRUE(name, fail_pickle);
     status = S_PickleObjgraph(name, stream);
     Py_DECREF(name);
@@ -2212,7 +2213,7 @@ static PyObject *PyWindow_pickle(PyWindowObject *self, PyObject *args, PyObject 
     Py_DECREF(rect);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *flags = PyInt_FromLong(self->flags);
+    PyObject *flags = PyLong_FromLong(self->flags);
     CHK_TRUE(flags, fail_pickle);
     status = S_PickleObjgraph(flags, stream);
     Py_DECREF(flags);
@@ -2224,19 +2225,19 @@ static PyObject *PyWindow_pickle(PyWindowObject *self, PyObject *args, PyObject 
     Py_DECREF(virt_res);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *resize_mask = PyInt_FromLong(self->resize_mask);
+    PyObject *resize_mask = PyLong_FromLong(self->resize_mask);
     CHK_TRUE(resize_mask, fail_pickle);
     status = S_PickleObjgraph(resize_mask, stream);
     Py_DECREF(resize_mask);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *sop = PyInt_FromLong(self->suspend_on_pause);
+    PyObject *sop = PyLong_FromLong(self->suspend_on_pause);
     CHK_TRUE(sop, fail_pickle);
     status = S_PickleObjgraph(sop, stream);
     Py_DECREF(sop);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *hide = PyInt_FromLong(self->hide);
+    PyObject *hide = PyLong_FromLong(self->hide);
     CHK_TRUE(hide, fail_pickle);
     status = S_PickleObjgraph(hide, stream);
     Py_DECREF(hide);
@@ -2246,7 +2247,7 @@ static PyObject *PyWindow_pickle(PyWindowObject *self, PyObject *args, PyObject 
     CHK_TRUE(status, fail_pickle);
 
     CHK_TRUE_RET(S_UI_Style_SaveWindow(stream, &self->style));
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -2262,7 +2263,7 @@ static PyObject *PyWindow_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -2331,8 +2332,8 @@ static PyObject *PyWindow_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     pf_strlcpy(winobj->name, namestr, sizeof(winobj->name));
     winobj->suspend_on_pause = !!isop;
 
-    CHK_TRUE(PyInt_Check(hide), fail_window);
-    winobj->hide = !!PyInt_AS_LONG(hide);
+    CHK_TRUE(S_IsInt(hide), fail_window);
+    winobj->hide = !!PyLong_AsLong(hide);
 
     if(!S_UI_Style_LoadWindow(stream, &winobj->style)) {
         PyErr_SetString(PyExc_RuntimeError, "Could not unpickle style state of pf.Window instance");
@@ -2980,7 +2981,7 @@ static int PyWindow_set_background(PyWindowObject *self, PyObject *value, void *
 static PyObject *PyWindow_get_fixed_background(PyWindowObject *self, void *closure)
 {
     if(self->style.fixed_background.type == NK_STYLE_ITEM_TEXPATH) {
-        return PyString_FromString(self->style.fixed_background.data.texpath);
+        return PyUnicode_FromString(self->style.fixed_background.data.texpath);
     }else if(self->style.fixed_background.type == NK_STYLE_ITEM_NINE_SLICE_TEXPATH) {
         struct nk_nine_slice_texpath data = self->style.fixed_background.data.slice_texpath;
         if(data.tile) {
@@ -3016,10 +3017,10 @@ static int PyWindow_set_fixed_background(PyWindowObject *self, PyObject *value, 
             .data.color = bg
         };
 
-    }else if (PyString_Check(value)) {
+    }else if (S_IsStr(value)) {
 
         self->style.fixed_background = (struct nk_style_item){ .type = NK_STYLE_ITEM_TEXPATH };
-        pf_strlcpy(self->style.fixed_background.data.texpath, PyString_AS_STRING(value), 
+        pf_strlcpy(self->style.fixed_background.data.texpath, PyUnicode_AsUTF8(value), 
             sizeof(self->style.fixed_background.data.texpath));
     
     }else{

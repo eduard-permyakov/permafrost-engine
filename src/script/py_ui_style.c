@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_UI_STYLE
 
 #include "py_ui_style.h"
+#include "py_compat.h"
 #include "py_pickle.h"
 #include "../ui/public/ui.h"
 #include "../main.h"
@@ -580,7 +581,7 @@ static PyObject *PyUIProgressStyle_unpickle(PyObject *cls, PyObject *args, PyObj
 
 static PyMethodDef PyUIButtonStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUIButtonStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUIButtonStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UIButtonStyle object to a string."},
 
     {"__unpickle__", 
@@ -725,7 +726,7 @@ static PyTypeObject PyUIButtonStyle_type = {
 
 static PyMethodDef PyUIHeaderStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUIHeaderStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUIHeaderStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UIButtonStyle object to a string."},
 
     {"__unpickle__", 
@@ -844,7 +845,7 @@ static PyTypeObject PyUIHeaderStyle_type = {
 
 static PyMethodDef PyUISelectableStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUISelectableStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUISelectableStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UISelectableStyle object to a string."},
 
     {"__unpickle__", 
@@ -1010,7 +1011,7 @@ static PyTypeObject PyUISelectableStyle_type = {
 
 static PyMethodDef PyUIComboStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUIComboStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUIComboStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UIComboStyle object to a string."},
 
     {"__unpickle__", 
@@ -1184,7 +1185,7 @@ static PyTypeObject PyUIComboStyle_type = {
 
 static PyMethodDef PyUIToggleStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUIToggleStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUIToggleStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UIToggleStyle object to a string."},
 
     {"__unpickle__", 
@@ -1337,7 +1338,7 @@ static PyTypeObject PyUIToggleStyle_type = {
 
 static PyMethodDef PyUIScrollbarStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUIScrollbarStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUIScrollbarStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UIScrollbarStyle object to a string."},
 
     {"__unpickle__", 
@@ -1480,7 +1481,7 @@ static PyTypeObject PyUIScrollbarStyle_type = {
 
 static PyMethodDef PyUIEditStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUIEditStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUIEditStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UIEditStyle object to a string."},
 
     {"__unpickle__", 
@@ -1673,7 +1674,7 @@ static PyTypeObject PyUIEditStyle_type = {
 
 static PyMethodDef PyUIPropertyStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUIPropertyStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUIPropertyStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UIPropertyStyle object to a string."},
 
     {"__unpickle__", 
@@ -1824,7 +1825,7 @@ static PyTypeObject PyUIPropertyStyle_type = {
 
 static PyMethodDef PyUISliderStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUISliderStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUISliderStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UISliderStyle object to a string."},
 
     {"__unpickle__", 
@@ -2020,7 +2021,7 @@ static PyTypeObject PyUISliderStyle_type = {
 
 static PyMethodDef PyUIProgressStyle_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyUIProgressStyle_pickle, METH_KEYWORDS,
+    (PyCFunction)PyUIProgressStyle_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine UIProgressStyle object to a string."},
 
     {"__unpickle__", 
@@ -2198,8 +2199,8 @@ static int parse_rgba(PyObject *tuple, float out[4])
 
         if(PyFloat_Check(pynum))
             out[i] = PyFloat_AsDouble(pynum);
-        else if(PyInt_Check(pynum))
-            out[i] = PyInt_AsLong(pynum);
+        else if(S_IsInt(pynum))
+            out[i] = S_AsLong(pynum);
         else 
             return -1;
     }
@@ -2215,15 +2216,15 @@ static int parse_nine_patch(PyObject *tuple, struct nk_nine_slice_texpath *out)
     if(PyTuple_GET_SIZE(tuple) != 5 && PyTuple_GET_SIZE(tuple) != 6)
         return -1;
 
-    if(!PyString_Check(PyTuple_GET_ITEM(tuple, 0)))
+    if(!S_IsStr(PyTuple_GET_ITEM(tuple, 0)))
         return -1;
 
     for(int i = 1; i < PyTuple_GET_SIZE(tuple); i++) {
-        if(!PyInt_Check(PyTuple_GET_ITEM(tuple, i)))
+        if(!S_IsInt(PyTuple_GET_ITEM(tuple, i)))
             return -1;
     }
 
-    const char *texpath = PyString_AS_STRING(PyTuple_GET_ITEM(tuple, 0));
+    const char *texpath = PyUnicode_AsUTF8(PyTuple_GET_ITEM(tuple, 0));
     pf_strlcpy(out->texpath, texpath, sizeof(out->texpath));
 
     int x, y;
@@ -2237,11 +2238,11 @@ static int parse_nine_patch(PyObject *tuple, struct nk_nine_slice_texpath *out)
     out->region[2] = x;
     out->region[3] = y;
 
-    out->l = PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 1));
-    out->r = PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 2));
-    out->t = PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 3));
-    out->b = PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 4));
-    out->tile = (PyTuple_GET_SIZE(tuple) == 6) && PyInt_AS_LONG(PyTuple_GET_ITEM(tuple, 5));
+    out->l = PyLong_AsLong(PyTuple_GET_ITEM(tuple, 1));
+    out->r = PyLong_AsLong(PyTuple_GET_ITEM(tuple, 2));
+    out->t = PyLong_AsLong(PyTuple_GET_ITEM(tuple, 3));
+    out->b = PyLong_AsLong(PyTuple_GET_ITEM(tuple, 4));
+    out->tile = (PyTuple_GET_SIZE(tuple) == 6) && PyLong_AsLong(PyTuple_GET_ITEM(tuple, 5));
 
     return 0;
 }
@@ -2265,7 +2266,7 @@ static PyObject *style_get_item(const struct nk_style_item *item)
     }else if(item->type == NK_STYLE_ITEM_NINE_SLICE_TEXPATH) {
         return nine_patch_tuple(&item->data.slice_texpath);
     }else{
-        return PyString_FromString(item->data.texpath);
+        return PyUnicode_FromString(item->data.texpath);
     }
 }
 
@@ -2284,10 +2285,10 @@ static int style_set_item(PyObject *value, struct nk_style_item *out)
         out->type = NK_STYLE_ITEM_NINE_SLICE_TEXPATH;
         return 0;
 
-    }else if(PyString_Check(value)) {
+    }else if(S_IsStr(value)) {
 
         out->type = NK_STYLE_ITEM_TEXPATH;
-        pf_strlcpy(out->data.texpath, PyString_AS_STRING(value),
+        pf_strlcpy(out->data.texpath, PyUnicode_AsUTF8(value),
             ARR_SIZE(out->data.texpath));
         return 0;
 
@@ -2446,12 +2447,12 @@ static PyObject *PyUIButtonStyle_get_text_alignment(PyUIButtonStyleObject *self,
 
 static int PyUIButtonStyle_set_text_alignment(PyUIButtonStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an integer.");
         return -1; 
     }
 
-    self->style->text_alignment = PyInt_AsLong(value);
+    self->style->text_alignment = S_AsLong(value);
     return 0;
 }
 
@@ -2598,7 +2599,7 @@ static bool load_float(struct SDL_RWops *stream, float *out)
 
 static bool save_int(struct SDL_RWops *stream, int integer)
 {
-    PyObject *integerobj = PyInt_FromLong(integer);
+    PyObject *integerobj = PyLong_FromLong(integer);
     CHK_TRUE_RET(integerobj);
     bool ret = S_PickleObjgraph(integerobj, stream);
     Py_DECREF(integerobj);
@@ -2609,11 +2610,11 @@ static bool load_int(struct SDL_RWops *stream, int *out)
 {
     PyObject *obj = S_UnpickleObjgraph(stream);
     CHK_TRUE_RET(obj);
-    if(!PyInt_Check(obj)) {
+    if(!S_IsInt(obj)) {
         Py_DECREF(obj);
         return false;
     }
-    *out = PyInt_AS_LONG(obj);
+    *out = PyLong_AsLong(obj);
     Py_DECREF(obj);
 
     char tmp[1];
@@ -2659,7 +2660,7 @@ bool save_item(struct SDL_RWops *stream, const struct nk_style_item *item)
                             item->data.color.a)
                   : item->type == NK_STYLE_ITEM_NINE_SLICE_TEXPATH 
                         ? nine_patch_tuple(&item->data.slice_texpath)
-                  : PyString_FromString(item->data.texpath);
+                  : PyUnicode_FromString(item->data.texpath);
 
     PyObject *pickle = Py_BuildValue("iO", item->type, val);
     Py_DECREF(val);
@@ -2701,11 +2702,11 @@ bool load_item(struct SDL_RWops *stream, struct nk_style_item *out)
 
     const char *str;
     if(type == NK_STYLE_ITEM_TEXPATH) {
-        if(!PyString_Check(val)) {
+        if(!S_IsStr(val)) {
             Py_DECREF(obj);
             return false;
         }
-        pf_snprintf(out->data.texpath, sizeof(out->data.texpath), "%s", PyString_AS_STRING(val));
+        pf_snprintf(out->data.texpath, sizeof(out->data.texpath), "%s", PyUnicode_AsUTF8(val));
     }
 
     if(type == NK_STYLE_ITEM_NINE_SLICE_TEXPATH
@@ -3245,7 +3246,7 @@ static PyObject *PyUIButtonStyle_pickle(PyUIButtonStyleObject *self, PyObject *a
 
     CHK_TRUE(save_int(stream, self->type), fail_pickle);
     CHK_TRUE(save_button(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -3264,7 +3265,7 @@ static PyObject *PyUIButtonStyle_unpickle(PyObject *cls, PyObject *args, PyObjec
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -3486,7 +3487,7 @@ static PyObject *PyUIHeaderStyle_pickle(PyUIHeaderStyleObject *self, PyObject *a
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_header(stream, &self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -3505,7 +3506,7 @@ static PyObject *PyUIHeaderStyle_unpickle(PyObject *cls, PyObject *args, PyObjec
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -3726,17 +3727,17 @@ static int PyUISelectableStyle_set_text_pressed_active(PyUISelectableStyleObject
 
 static PyObject *PyUISelectableStyle_get_text_alignment(PyUISelectableStyleObject *self, void *closure)
 {
-    return PyInt_FromLong(self->style->text_alignment);
+    return PyLong_FromLong(self->style->text_alignment);
 }
 
 static int PyUISelectableStyle_set_text_alignment(PyUISelectableStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an integer.");
         return -1; 
     }
 
-    self->style->text_alignment = PyInt_AsLong(value);
+    self->style->text_alignment = S_AsLong(value);
     return 0;
 }
 
@@ -3823,7 +3824,7 @@ static PyObject *PyUISelectableStyle_pickle(PyUISelectableStyleObject *self, PyO
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_selectable(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -3842,7 +3843,7 @@ static PyObject *PyUISelectableStyle_unpickle(PyObject *cls, PyObject *args, PyO
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -4092,49 +4093,49 @@ static PyObject *PyUIComboStyle_get_button(PyUIComboStyleObject *self, void *clo
 
 static PyObject *PyUIComboStyle_get_sym_normal(PyUIComboStyleObject *self, void *closure)
 {
-    return PyInt_FromLong(self->style->sym_normal);
+    return PyLong_FromLong(self->style->sym_normal);
 }
 
 static int PyUIComboStyle_set_sym_normal(PyUIComboStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an integer.");
         return -1; 
     }
 
-    self->style->sym_normal = PyInt_AsLong(value);
+    self->style->sym_normal = S_AsLong(value);
     return 0;
 }
 
 static PyObject *PyUIComboStyle_get_sym_hover(PyUIComboStyleObject *self, void *closure)
 {
-    return PyInt_FromLong(self->style->sym_hover);
+    return PyLong_FromLong(self->style->sym_hover);
 }
 
 static int PyUIComboStyle_set_sym_hover(PyUIComboStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an integer.");
         return -1; 
     }
 
-    self->style->sym_hover = PyInt_AsLong(value);
+    self->style->sym_hover = S_AsLong(value);
     return 0;
 }
 
 static PyObject *PyUIComboStyle_get_sym_active(PyUIComboStyleObject *self, void *closure)
 {
-    return PyInt_FromLong(self->style->sym_active);
+    return PyLong_FromLong(self->style->sym_active);
 }
 
 static int PyUIComboStyle_set_sym_active(PyUIComboStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an integer.");
         return -1; 
     }
 
-    self->style->sym_active = PyInt_AsLong(value);
+    self->style->sym_active = S_AsLong(value);
     return 0;
 }
 
@@ -4150,7 +4151,7 @@ static int PyUIComboStyle_set_border(PyUIComboStyleObject *self, PyObject *value
         return -1; 
     }
 
-    self->style->border = PyInt_AsLong(value);
+    self->style->border = S_AsLong(value);
     return 0;
 }
 
@@ -4166,7 +4167,7 @@ static int PyUIComboStyle_set_rounding(PyUIComboStyleObject *self, PyObject *val
         return -1; 
     }
 
-    self->style->rounding = PyInt_AsLong(value);
+    self->style->rounding = S_AsLong(value);
     return 0;
 }
 
@@ -4237,7 +4238,7 @@ static PyObject *PyUIComboStyle_pickle(PyUIComboStyleObject *self, PyObject *arg
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_combo(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -4256,7 +4257,7 @@ static PyObject *PyUIComboStyle_unpickle(PyObject *cls, PyObject *args, PyObject
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -4451,12 +4452,12 @@ static PyObject *PyUIToggleStyle_get_text_alignment(PyUIToggleStyleObject *self,
 
 static int PyUIToggleStyle_set_text_alignment(PyUIToggleStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an integer.");
         return -1; 
     }
 
-    self->style->text_alignment = PyInt_AsLong(value);
+    self->style->text_alignment = S_AsLong(value);
     return 0;
 }
 
@@ -4540,7 +4541,7 @@ static PyObject *PyUIToggleStyle_pickle(PyUIToggleStyleObject *self, PyObject *a
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_int(stream, self->type), fail_pickle);
     CHK_TRUE(save_toggle(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -4559,7 +4560,7 @@ static PyObject *PyUIToggleStyle_unpickle(PyObject *cls, PyObject *args, PyObjec
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -4797,7 +4798,7 @@ static PyObject *PyUIScrollbarStyle_pickle(PyUIScrollbarStyleObject *self, PyObj
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_int(stream, self->type), fail_pickle);
     CHK_TRUE(save_scrollbar(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -4816,7 +4817,7 @@ static PyObject *PyUIScrollbarStyle_unpickle(PyObject *cls, PyObject *args, PyOb
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -5323,7 +5324,7 @@ static PyObject *PyUIEditStyle_pickle(PyUIEditStyleObject *self, PyObject *args,
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_int(stream, self->type), fail_pickle);
     CHK_TRUE(save_edit(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -5342,7 +5343,7 @@ static PyObject *PyUIEditStyle_unpickle(PyObject *cls, PyObject *args, PyObject 
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -5543,12 +5544,12 @@ static PyObject *PyUIPropertyStyle_get_sym_left(PyUIPropertyStyleObject *self, v
 
 static int PyUIPropertyStyle_set_sym_left(PyUIPropertyStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an int.");
         return -1; 
     }
 
-    self->style->sym_left = PyInt_AS_LONG(value);
+    self->style->sym_left = PyLong_AsLong(value);
     return 0;
 }
 
@@ -5559,12 +5560,12 @@ static PyObject *PyUIPropertyStyle_get_sym_right(PyUIPropertyStyleObject *self, 
 
 static int PyUIPropertyStyle_set_sym_right(PyUIPropertyStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an int.");
         return -1; 
     }
 
-    self->style->sym_right = PyInt_AS_LONG(value);
+    self->style->sym_right = PyLong_AsLong(value);
     return 0;
 }
 
@@ -5645,7 +5646,7 @@ static PyObject *PyUIPropertyStyle_pickle(PyUIPropertyStyleObject *self, PyObjec
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_property(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -5664,7 +5665,7 @@ static PyObject *PyUIPropertyStyle_unpickle(PyObject *cls, PyObject *args, PyObj
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -6035,33 +6036,33 @@ static PyObject *PyUISliderStyle_get_dec_button(PyUISliderStyleObject *self, voi
 
 static PyObject *PyUISliderStyle_get_inc_symbol(PyUISliderStyleObject *self, void *closure)
 {
-    return PyInt_FromLong(self->style->inc_symbol);
+    return PyLong_FromLong(self->style->inc_symbol);
 }
 
 static int PyUISliderStyle_set_inc_symbol(PyUISliderStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an integer.");
         return -1; 
     }
 
-    self->style->inc_symbol = PyInt_AsLong(value);
+    self->style->inc_symbol = S_AsLong(value);
     return 0;
 }
 
 static PyObject *PyUISliderStyle_get_dec_symbol(PyUISliderStyleObject *self, void *closure)
 {
-    return PyInt_FromLong(self->style->dec_symbol);
+    return PyLong_FromLong(self->style->dec_symbol);
 }
 
 static int PyUISliderStyle_set_dec_symbol(PyUISliderStyleObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Type must be an integer.");
         return -1; 
     }
 
-    self->style->dec_symbol = PyInt_AsLong(value);
+    self->style->dec_symbol = S_AsLong(value);
     return 0;
 }
 
@@ -6072,7 +6073,7 @@ static PyObject *PyUISliderStyle_pickle(PyUISliderStyleObject *self, PyObject *a
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_slider(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -6091,7 +6092,7 @@ static PyObject *PyUISliderStyle_unpickle(PyObject *cls, PyObject *args, PyObjec
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -6314,7 +6315,7 @@ static PyObject *PyUIProgressStyle_pickle(PyUIProgressStyleObject *self, PyObjec
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
     CHK_TRUE(save_progress(stream, self->style), fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -6333,7 +6334,7 @@ static PyObject *PyUIProgressStyle_unpickle(PyObject *cls, PyObject *args, PyObj
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
