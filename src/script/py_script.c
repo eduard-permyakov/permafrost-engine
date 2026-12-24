@@ -2000,12 +2000,11 @@ static PyMethodDef pf_module_methods[] = {
 
 static const char        *s_progname = NULL;
 
-/* sys.modules and the dictionaries of sys and builtins as they stood when the
- * interpreter had started: a session holds what has changed since.
+/* The names of pf as the interpreter started with them, each with its value if it
+ * is a number or a string. A session carries them, to tell what an engine newer
+ * than it has gained from what a script has changed or deleted.
  */
-static PyObject           *s_fresh_modules;
-static PyObject           *s_fresh_sys;
-static PyObject           *s_fresh_builtins;
+static PyObject           *s_pf_start;
 
 /* The static types made ready in the running interpreter */
 static PyTypeObject       *s_types[MAX_TYPES];
@@ -2112,10 +2111,6 @@ void S_UpdateErrorWindow(void)
     assert(!ST_OFF_SCRIPT());
     S_Error_Update(&s_err_ctx);
 }
-
-/* The interpreter's counters, which its public headers don't name */
-PyAPI_FUNC(void) _PyObject_MemStats(Py_ssize_t *arena_bytes, Py_ssize_t *arena_blocks,
-                                    Py_ssize_t *raw_bytes, Py_ssize_t *raw_blocks);
 
 static void s_on_update(void *user, void *event)
 {
@@ -8742,25 +8737,56 @@ out:
     return ret;
 }
 
-static bool s_snapshot_interpreter(void)
+static bool s_record_pf(PyObject *module)
 {
-    PyObject *sys = PyImport_ImportModule("sys");
-    PyObject *builtins = PyImport_ImportModule("builtins");
-    if(sys && builtins) {
-        s_fresh_modules = PyDict_Copy(PyImport_GetModuleDict());
-        s_fresh_sys = PyDict_Copy(PyModule_GetDict(sys));
-        s_fresh_builtins = PyDict_Copy(PyModule_GetDict(builtins));
+    s_pf_start = PyDict_New();
+    if(!s_pf_start)
+        return false;
+
+    PyObject *key, *value;
+    Py_ssize_t pos = 0;
+    while(PyDict_Next(PyModule_GetDict(module), &pos, &key, &value)) {
+        bool plain = PyLong_CheckExact(value) || PyFloat_CheckExact(value) 
+                  || PyUnicode_CheckExact(value);
+        if(PyDict_SetItem(s_pf_start, key, plain ? value : Py_None) < 0)
+            return false;
     }
-    Py_XDECREF(sys);
-    Py_XDECREF(builtins);
-    return (s_fresh_modules && s_fresh_sys && s_fresh_builtins);
+    return true;
 }
 
-static void s_drop_snapshot(void)
+/* A session brings pf back as it was saved. What the engine has gained since is
+ * added from the fresh module, and the constants whose value it has changed, and
+ * no script had, are set afresh, so that newer scripts find them in an older save.
+ */
+static bool s_update_pf(PyObject *dict, PyObject *fresh, PyObject *saved_start)
 {
-    Py_CLEAR(s_fresh_modules);
-    Py_CLEAR(s_fresh_sys);
-    Py_CLEAR(s_fresh_builtins);
+    PyObject *key, *value;
+    Py_ssize_t pos = 0;
+    while(PyDict_Next(s_pf_start, &pos, &key, &value)) {
+
+        PyObject *now = PyDict_GetItem(fresh, key);
+        PyObject *then = PyDict_GetItem(saved_start, key);
+        PyObject *loaded = PyDict_GetItem(dict, key);
+        if(!now)
+            continue;
+
+        if(!then) {
+            if(!loaded && PyDict_SetItem(dict, key, now) < 0)
+                return false;
+            continue;
+        }
+        if(value == Py_None || then == Py_None || !loaded)
+            continue;
+        if(!Py_IS_TYPE(loaded, Py_TYPE(then)))
+            continue;
+        int unchanged = PyObject_RichCompareBool(loaded, then, Py_EQ);
+        int renewed = PyObject_RichCompareBool(value, then, Py_NE);
+        if(unchanged < 0 || renewed < 0)
+            return false;
+        if(unchanged && renewed && PyDict_SetItem(dict, key, now) < 0)
+            return false;
+    }
+    return true;
 }
 
 /* The interpreter has freed, or left behind, all that these pointed to */
@@ -8778,42 +8804,6 @@ static void s_forget_types(void)
         type->tp_flags &= ~(Py_TPFLAGS_READY | Py_TPFLAGS_VALID_VERSION_TAG);
     }
     s_ntypes = 0;
-}
-
-static bool s_name_listed(PyObject *name, const char *const *list)
-{
-    if(!PyUnicode_Check(name))
-        return false;
-    for(; *list; list++) {
-        if(0 == PyUnicode_CompareWithASCIIString(name, *list))
-            return true;
-    }
-    return false;
-}
-
-/* The entries of 'dict' that are not as they were in 'fresh', and those named in
- * 'always', but for those named in 'never'.
- */
-static PyObject *s_changed_entries(PyObject *dict, PyObject *fresh,
-                                   const char *const *always, const char *const *never)
-{
-    PyObject *ret = PyDict_New();
-    if(!ret)
-        return NULL;
-
-    PyObject *key, *value;
-    Py_ssize_t pos = 0;
-    while(PyDict_Next(dict, &pos, &key, &value)) {
-        if(s_name_listed(key, never))
-            continue;
-        if(PyDict_GetItem(fresh, key) == value && !s_name_listed(key, always))
-            continue;
-        if(PyDict_SetItem(ret, key, value) < 0) {
-            Py_DECREF(ret);
-            return NULL;
-        }
-    }
-    return ret;
 }
 
 int S_ReadyType(PyTypeObject *type)
@@ -8879,13 +8869,9 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
 
     PyObject *module = PyDict_GetItemString(PySys_GetObject("modules"), "pf");
     assert(module);
-    /* Initialize the pickler after registering all the built-ins, so that they can
-     * be indexed. */
     PyObject *dispatch = PyCFunction_New(&s_dispatch_events_def, NULL);
     if(dispatch)
         PyModule_AddObject(module, "_dispatch_events", dispatch);
-    if(!S_Pickle_Init(module))
-        return false;
 
     s_create_settings();
     S_View_Init(module);
@@ -8893,7 +8879,13 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
     s_start_dispatch_task();
     PyProf_Init(module);
 
-    return s_snapshot_interpreter();
+    /* Last, as the pickler knows by name, and a load fills in place, only what
+     * is there when it starts
+     */
+    if(!S_Pickle_Init(module))
+        return false;
+
+    return s_record_pf(module);
 }
 
 struct fwd_S_Shutdown{
@@ -8923,7 +8915,7 @@ void S_Shutdown(void)
     S_Task_Clear();
     S_View_Shutdown();
     S_Entity_Clear();
-    s_drop_snapshot();
+    Py_CLEAR(s_pf_start);
 
     Py_Finalize();
     s_forget_types();
@@ -9630,43 +9622,6 @@ void S_ClearState(void)
     PyGC_ResetSchedule();
 }
 
-/* Always saved: what a script changes in place */
-static const char *const s_saved_modules[] = {"pf", "__main__", NULL};
-static const char *const s_saved_sys[] = {"path", "argv", NULL};
-/* Never saved: the fresh interpreter's importer and the errors printed last */
-static const char *const s_unsaved_sys[] = {
-    "meta_path", "path_hooks", "path_importer_cache",
-    "last_exc", "last_type", "last_value", "last_traceback", NULL
-};
-static const char *const s_none[] = {NULL};
-
-/* Ahead of the objects, whose code only the version that made it can run */
-static void format_header(char *out, size_t maxout)
-{
-    pf_snprintf(out, maxout, "python %08lx\n", PyImport_GetMagicNumber());
-}
-
-static bool read_header(SDL_RWops *stream)
-{
-    char expected[32], found[32];
-    format_header(expected, sizeof(expected));
-
-    size_t len = 0;
-    while(len < sizeof(found) - 1) {
-        if(!SDL_RWread(stream, found + len, 1, 1))
-            break;
-        if(found[len++] == '\n')
-            break;
-    }
-    /* A carriage return may stand before the newline */
-    if(len >= 2 && found[len - 2] == '\r') {
-        found[len - 2] = '\n';
-        len--;
-    }
-    found[len] = '\0';
-    return (0 == strcmp(found, expected));
-}
-
 struct fwd_S_SaveState{
     SDL_RWops * stream;
     bool ret;
@@ -9709,22 +9664,6 @@ bool S_SaveState(SDL_RWops *stream)
         PyTuple_SET_ITEM(saved_handlers, i, val);
     }
 
-    PyObject *modules = NULL, *sys_entries = NULL, *builtin_entries = NULL;
-    PyObject *sys = PyImport_ImportModule("sys");
-    PyObject *builtins = PyImport_ImportModule("builtins");
-    if(sys && builtins) {
-        modules = s_changed_entries(PyImport_GetModuleDict(), s_fresh_modules,
-            s_saved_modules, s_none);
-        sys_entries = s_changed_entries(PyModule_GetDict(sys), s_fresh_sys,
-            s_saved_sys, s_unsaved_sys);
-        builtin_entries = s_changed_entries(PyModule_GetDict(builtins), s_fresh_builtins,
-            s_none, s_none);
-    }
-    Py_XDECREF(sys);
-    Py_XDECREF(builtins);
-    if(!modules || !sys_entries || !builtin_entries)
-        goto fail_entries;
-
     PyObject *tasks = S_Task_GetAll();
     if(!tasks)
         goto fail_tasks;
@@ -9732,38 +9671,26 @@ bool S_SaveState(SDL_RWops *stream)
     uint64_t block_seq, create_seq;
     S_Task_GetSeqs(&block_seq, &create_seq);
     struct sched_window_state window = Sched_GetWindowState();
-    PyObject *state = Py_BuildValue("OOOOO(KKKIK)", 
-        modules, 
-        sys_entries, 
-        builtin_entries,
+    PyObject *extra = Py_BuildValue("OO(KKKIK)O", 
         saved_handlers,
         tasks,
         (unsigned long long)block_seq,
         (unsigned long long)create_seq,
         (unsigned long long)window.backlog_ticks,
         (unsigned)window.births,
-        (unsigned long long)window.window_chain
+        (unsigned long long)window.window_chain,
+        s_pf_start
     );
-    if(!state)
-        goto fail_state;
+    if(!extra)
+        goto fail_extra;
 
-    char header[32];
-    format_header(header, sizeof(header));
-    if(!SDL_RWwrite(stream, header, strlen(header), 1))
-        goto fail_write;
-
-    ret = S_PickleObjgraph(state, stream);
+    ret = S_PickleSession(extra, stream);
     SDL_RWwrite(stream, "\n", 1, 1);
 
-fail_write:
-    Py_DECREF(state);
-fail_state:
+    Py_DECREF(extra);
+fail_extra:
     Py_DECREF(tasks);
 fail_tasks:
-fail_entries:
-    Py_XDECREF(modules);
-    Py_XDECREF(sys_entries);
-    Py_XDECREF(builtin_entries);
 fail_handlers:
     Py_DECREF(saved_handlers);
 fail_tuple:
@@ -9795,70 +9722,39 @@ bool S_LoadState(SDL_RWops *stream)
     }
     bool ret = false;
 
-    if(!read_header(stream)) {
-        S_Task_DropLoaded();
-        PyErr_SetString(PyExc_RuntimeError, 
-            "The session was saved with another version of Python and can't be loaded.");
-        S_ShowLastError();
-        return false;
-    }
-
-    PyObject *state = S_UnpickleObjgraph(stream);
+    /* The load clears the module's own dictionary and fills it from the session */
+    PyObject *pfmod = PyDict_GetItemString(PyImport_GetModuleDict(), "pf");
+    assert(pfmod);
+    PyObject *pfdict = Py_NewRef(PyModule_GetDict(pfmod));
+    PyObject *fresh_pf = PyDict_Copy(pfdict);
+    PyObject *state = fresh_pf ? S_UnpickleSession(stream) : NULL;
     if(!state) {
+        Py_XDECREF(fresh_pf);
+        Py_DECREF(pfdict);
         S_Task_DropLoaded();
         S_ShowLastError();
         return false;
     }
 
-    if(!PyTuple_Check(state) || PyTuple_GET_SIZE(state) != 6
-    || !PyDict_Check(PyTuple_GET_ITEM(state, 0))
-    || !PyDict_Check(PyTuple_GET_ITEM(state, 1))
-    || !PyDict_Check(PyTuple_GET_ITEM(state, 2)))
+    if(!PyTuple_Check(state) || PyTuple_GET_SIZE(state) != 4
+    || !PyDict_Check(PyTuple_GET_ITEM(state, 3)))
         goto fail;
 
-    unsigned long long block_seq, create_seq, backlog = 0, chain = 0;
-    unsigned births = 0;
-    PyObject *seqs = PyTuple_GET_ITEM(state, 5);
-    if(!PyTuple_Check(seqs) || !PyArg_ParseTuple(seqs, "KK|KIK", 
+    unsigned long long block_seq, create_seq, backlog, chain;
+    unsigned births;
+    PyObject *seqs = PyTuple_GET_ITEM(state, 2);
+    if(!PyTuple_Check(seqs) || !PyArg_ParseTuple(seqs, "KKKIK", 
         &block_seq, &create_seq, &backlog, &births, &chain))
         goto fail;
     S_Task_SetSeqs(block_seq, create_seq);
-    if(PyTuple_GET_SIZE(seqs) == 5)
-        Sched_SetWindowState((struct sched_window_state){backlog, births, chain});
+    Sched_SetWindowState((struct sched_window_state){backlog, births, chain});
 
-    /* The fresh module's bindings are the ones indexed for pickling */
-    PyObject *modules = PyImport_GetModuleDict();
-    PyObject *fresh_pf = PyDict_GetItemString(modules, "pf");
-    Py_XINCREF(fresh_pf);
-
-    /* The interpreter's own dictionaries are filled in place */
-    PyObject *sys = PyImport_ImportModule("sys");
-    PyObject *builtins = PyImport_ImportModule("builtins");
-    bool filled = sys && builtins
-        && 0 == PyDict_Update(modules, PyTuple_GET_ITEM(state, 0))
-        && 0 == PyDict_Update(PyModule_GetDict(sys), PyTuple_GET_ITEM(state, 1))
-        && 0 == PyDict_Update(PyModule_GetDict(builtins), PyTuple_GET_ITEM(state, 2));
-    Py_XDECREF(sys);
-    Py_XDECREF(builtins);
-    if(!filled) {
-        Py_XDECREF(fresh_pf);
+    if(!s_update_pf(pfdict, fresh_pf, PyTuple_GET_ITEM(state, 3))) {
         S_ShowLastError();
         goto fail;
     }
 
-    /* The module comes back as it was saved: the bindings the engine has
-     * gained since are taken from the fresh module and its constants set
-     * afresh, so that newer scripts and probes find them in an older save.
-     * New function objects would be missing from the pickling index.
-     */
-    PyObject *pfmod = PyDict_GetItemString(modules, "pf");
-    if(pfmod && fresh_pf && pfmod != fresh_pf && PyModule_Check(pfmod)) {
-        PyDict_Merge(PyModule_GetDict(pfmod), PyModule_GetDict(fresh_pf), 0);
-        S_Constants_Expose(pfmod);
-    }
-    Py_XDECREF(fresh_pf);
-
-    PyObject *handlers = PyTuple_GET_ITEM(state, 3);
+    PyObject *handlers = PyTuple_GET_ITEM(state, 0);
     if(!PyTuple_Check(handlers))
         goto fail;
 
@@ -9902,17 +9798,19 @@ bool S_LoadState(SDL_RWops *stream)
     PyGC_Collect();
     PyGC_ResetSchedule();
 
+    /* What is left of the line: the newline, perhaps after a NULL byte and a
+     * carriage return
+     */
     char tmp[1];
-    SDL_RWread(stream, tmp, sizeof(tmp), 1); /* consume NULL byte */
-    do{
-        SDL_RWread(stream, tmp, sizeof(tmp), 1); 
-    }while(tmp[0] != '\n'); /* and newline (preceded by optional carriage return) */
+    while(SDL_RWread(stream, tmp, sizeof(tmp), 1) && tmp[0] != '\n');
 
 fail:
     if(!ret) {
         S_Task_DropLoaded();
     }
     Py_DECREF(state);
+    Py_DECREF(fresh_pf);
+    Py_DECREF(pfdict);
     return ret;
 } 
 
