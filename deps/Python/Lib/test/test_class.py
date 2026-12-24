@@ -1,8 +1,8 @@
 "Test the functionality of Python classes implementing operators."
 
 import unittest
-
-from test import test_support
+from test import support
+from test.support import cpython_only, import_helper, isolation
 
 testmeths = [
 
@@ -13,8 +13,12 @@ testmeths = [
     "rsub",
     "mul",
     "rmul",
-    "div",
-    "rdiv",
+    "matmul",
+    "rmatmul",
+    "truediv",
+    "rtruediv",
+    "floordiv",
+    "rfloordiv",
     "mod",
     "rmod",
     "divmod",
@@ -35,11 +39,8 @@ testmeths = [
 # List/dict operations
     "contains",
     "getitem",
-    "getslice",
     "setitem",
-    "setslice",
     "delitem",
-    "delslice",
 
 # Unary operations
     "neg",
@@ -51,15 +52,11 @@ testmeths = [
     ]
 
 # These need to return something other than None
-#    "coerce",
 #    "hash",
 #    "str",
 #    "repr",
 #    "int",
-#    "long",
 #    "float",
-#    "oct",
-#    "hex",
 
 # These are separate because they can influence the test of other methods.
 #    "getattr",
@@ -73,62 +70,72 @@ def trackCall(f):
         return f(*args, **kwargs)
     return track
 
-class AllTests:
-    trackCall = trackCall
+statictests = """
+@trackCall
+def __hash__(self, *args):
+    return hash(id(self))
 
-    @trackCall
-    def __coerce__(self, *args):
-        return (self,) + args
+@trackCall
+def __str__(self, *args):
+    return "AllTests"
 
-    @trackCall
-    def __hash__(self, *args):
-        return hash(id(self))
+@trackCall
+def __repr__(self, *args):
+    return "AllTests"
 
-    @trackCall
-    def __str__(self, *args):
-        return "AllTests"
+@trackCall
+def __int__(self, *args):
+    return 1
 
-    @trackCall
-    def __repr__(self, *args):
-        return "AllTests"
+@trackCall
+def __index__(self, *args):
+    return 1
 
-    @trackCall
-    def __int__(self, *args):
-        return 1
+@trackCall
+def __float__(self, *args):
+    return 1.0
 
-    @trackCall
-    def __float__(self, *args):
-        return 1.0
+@trackCall
+def __eq__(self, *args):
+    return True
 
-    @trackCall
-    def __long__(self, *args):
-        return 1L
+@trackCall
+def __ne__(self, *args):
+    return False
 
-    @trackCall
-    def __oct__(self, *args):
-        return '01'
+@trackCall
+def __lt__(self, *args):
+    return False
 
-    @trackCall
-    def __hex__(self, *args):
-        return '0x1'
+@trackCall
+def __le__(self, *args):
+    return True
 
-    @trackCall
-    def __cmp__(self, *args):
-        return 0
+@trackCall
+def __gt__(self, *args):
+    return False
+
+@trackCall
+def __ge__(self, *args):
+    return True
+"""
 
 # Synthesize all the other AllTests methods from the names in testmeths.
 
 method_template = """\
 @trackCall
-def __%(method)s__(self, *args):
+def __%s__(self, *args):
     pass
 """
 
+d = {}
+exec(statictests, globals(), d)
 for method in testmeths:
-    exec method_template % locals() in AllTests.__dict__
+    exec(method_template % method, globals(), d)
+AllTests = type("AllTests", (object,), d)
+del d, statictests, method, method_template
 
-del method, method_template
-
+@support.thread_unsafe("callLst is shared between threads")
 class ClassTests(unittest.TestCase):
     def setUp(self):
         callLst[:] = []
@@ -150,102 +157,118 @@ class ClassTests(unittest.TestCase):
 
         callLst[:] = []
         testme + 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__add__", (testme, 1))])
+        self.assertCallStack([("__add__", (testme, 1))])
 
         callLst[:] = []
         1 + testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__radd__", (testme, 1))])
+        self.assertCallStack([("__radd__", (testme, 1))])
 
         callLst[:] = []
         testme - 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__sub__", (testme, 1))])
+        self.assertCallStack([("__sub__", (testme, 1))])
 
         callLst[:] = []
         1 - testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rsub__", (testme, 1))])
+        self.assertCallStack([("__rsub__", (testme, 1))])
 
         callLst[:] = []
         testme * 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__mul__", (testme, 1))])
+        self.assertCallStack([("__mul__", (testme, 1))])
 
         callLst[:] = []
         1 * testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rmul__", (testme, 1))])
+        self.assertCallStack([("__rmul__", (testme, 1))])
 
-        if 1/2 == 0:
-            callLst[:] = []
-            testme / 1
-            self.assertCallStack([("__coerce__", (testme, 1)), ("__div__", (testme, 1))])
+        callLst[:] = []
+        testme @ 1
+        self.assertCallStack([("__matmul__", (testme, 1))])
+
+        callLst[:] = []
+        1 @ testme
+        self.assertCallStack([("__rmatmul__", (testme, 1))])
+
+        callLst[:] = []
+        testme / 1
+        self.assertCallStack([("__truediv__", (testme, 1))])
 
 
-            callLst[:] = []
-            1 / testme
-            self.assertCallStack([("__coerce__", (testme, 1)), ("__rdiv__", (testme, 1))])
+        callLst[:] = []
+        1 / testme
+        self.assertCallStack([("__rtruediv__", (testme, 1))])
+
+        callLst[:] = []
+        testme // 1
+        self.assertCallStack([("__floordiv__", (testme, 1))])
+
+
+        callLst[:] = []
+        1 // testme
+        self.assertCallStack([("__rfloordiv__", (testme, 1))])
 
         callLst[:] = []
         testme % 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__mod__", (testme, 1))])
+        self.assertCallStack([("__mod__", (testme, 1))])
 
         callLst[:] = []
         1 % testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rmod__", (testme, 1))])
+        self.assertCallStack([("__rmod__", (testme, 1))])
 
 
         callLst[:] = []
         divmod(testme,1)
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__divmod__", (testme, 1))])
+        self.assertCallStack([("__divmod__", (testme, 1))])
 
         callLst[:] = []
         divmod(1, testme)
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rdivmod__", (testme, 1))])
+        self.assertCallStack([("__rdivmod__", (testme, 1))])
 
         callLst[:] = []
         testme ** 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__pow__", (testme, 1))])
+        self.assertCallStack([("__pow__", (testme, 1))])
 
         callLst[:] = []
         1 ** testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rpow__", (testme, 1))])
+        self.assertCallStack([("__rpow__", (testme, 1))])
 
         callLst[:] = []
         testme >> 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rshift__", (testme, 1))])
+        self.assertCallStack([("__rshift__", (testme, 1))])
 
         callLst[:] = []
         1 >> testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rrshift__", (testme, 1))])
+        self.assertCallStack([("__rrshift__", (testme, 1))])
 
         callLst[:] = []
         testme << 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__lshift__", (testme, 1))])
+        self.assertCallStack([("__lshift__", (testme, 1))])
 
         callLst[:] = []
         1 << testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rlshift__", (testme, 1))])
+        self.assertCallStack([("__rlshift__", (testme, 1))])
 
         callLst[:] = []
         testme & 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__and__", (testme, 1))])
+        self.assertCallStack([("__and__", (testme, 1))])
 
         callLst[:] = []
         1 & testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rand__", (testme, 1))])
+        self.assertCallStack([("__rand__", (testme, 1))])
 
         callLst[:] = []
         testme | 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__or__", (testme, 1))])
+        self.assertCallStack([("__or__", (testme, 1))])
 
         callLst[:] = []
         1 | testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__ror__", (testme, 1))])
+        self.assertCallStack([("__ror__", (testme, 1))])
 
         callLst[:] = []
         testme ^ 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__xor__", (testme, 1))])
+        self.assertCallStack([("__xor__", (testme, 1))])
 
         callLst[:] = []
         1 ^ testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ("__rxor__", (testme, 1))])
+        self.assertCallStack([("__rxor__", (testme, 1))])
 
     def testListAndDictOps(self):
         testme = AllTests()
@@ -278,15 +301,16 @@ class ClassTests(unittest.TestCase):
 
         callLst[:] = []
         testme[:42]
-        self.assertCallStack([('__getslice__', (testme, 0, 42))])
+        self.assertCallStack([('__getitem__', (testme, slice(None, 42)))])
 
         callLst[:] = []
         testme[:42] = "The Answer"
-        self.assertCallStack([('__setslice__', (testme, 0, 42, "The Answer"))])
+        self.assertCallStack([('__setitem__', (testme, slice(None, 42),
+                                               "The Answer"))])
 
         callLst[:] = []
         del testme[:42]
-        self.assertCallStack([('__delslice__', (testme, 0, 42))])
+        self.assertCallStack([('__delitem__', (testme, slice(None, 42)))])
 
         callLst[:] = []
         testme[2:1024:10]
@@ -319,50 +343,6 @@ class ClassTests(unittest.TestCase):
                                                         slice(None, 24, None),
                                                         24, 100)))])
 
-        # Now remove the slice hooks to see if converting normal slices to
-        #  slice object works.
-
-        getslice = AllTests.__getslice__
-        del AllTests.__getslice__
-        setslice = AllTests.__setslice__
-        del AllTests.__setslice__
-        delslice = AllTests.__delslice__
-        del AllTests.__delslice__
-
-        # XXX when using new-style classes the slice testme[:42] produces
-        #  slice(None, 42, None) instead of slice(0, 42, None). py3k will have
-        #  to change this test.
-        callLst[:] = []
-        testme[:42]
-        self.assertCallStack([('__getitem__', (testme, slice(0, 42, None)))])
-
-        callLst[:] = []
-        testme[:42] = "The Answer"
-        self.assertCallStack([('__setitem__', (testme, slice(0, 42, None),
-                                                                "The Answer"))])
-        callLst[:] = []
-        del testme[:42]
-        self.assertCallStack([('__delitem__', (testme, slice(0, 42, None)))])
-
-        # Restore the slice methods, or the tests will fail with regrtest -R.
-        AllTests.__getslice__ = getslice
-        AllTests.__setslice__ = setslice
-        AllTests.__delslice__ = delslice
-
-
-    @test_support.cpython_only
-    def testDelItem(self):
-        class A:
-            ok = False
-            def __delitem__(self, key):
-                self.ok = True
-        a = A()
-        # Subtle: we need to call PySequence_SetItem, not PyMapping_SetItem.
-        from _testcapi import sequence_delitem
-        sequence_delitem(a, 2)
-        self.assertTrue(a.ok)
-
-
     def testUnaryOps(self):
         testme = AllTests()
 
@@ -379,17 +359,14 @@ class ClassTests(unittest.TestCase):
         int(testme)
         self.assertCallStack([('__int__', (testme,))])
         callLst[:] = []
-        long(testme)
-        self.assertCallStack([('__long__', (testme,))])
-        callLst[:] = []
         float(testme)
         self.assertCallStack([('__float__', (testme,))])
         callLst[:] = []
         oct(testme)
-        self.assertCallStack([('__oct__', (testme,))])
+        self.assertCallStack([('__index__', (testme,))])
         callLst[:] = []
         hex(testme)
-        self.assertCallStack([('__hex__', (testme,))])
+        self.assertCallStack([('__index__', (testme,))])
 
 
     def testMisc(self):
@@ -409,43 +386,35 @@ class ClassTests(unittest.TestCase):
 
         callLst[:] = []
         testme == 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (testme, 1))])
+        self.assertCallStack([('__eq__', (testme, 1))])
 
         callLst[:] = []
         testme < 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (testme, 1))])
+        self.assertCallStack([('__lt__', (testme, 1))])
 
         callLst[:] = []
         testme > 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (testme, 1))])
-
-        callLst[:] = []
-        eval('testme <> 1')  # XXX kill this in py3k
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (testme, 1))])
+        self.assertCallStack([('__gt__', (testme, 1))])
 
         callLst[:] = []
         testme != 1
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (testme, 1))])
+        self.assertCallStack([('__ne__', (testme, 1))])
 
         callLst[:] = []
         1 == testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (1, testme))])
+        self.assertCallStack([('__eq__', (1, testme))])
 
         callLst[:] = []
         1 < testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (1, testme))])
+        self.assertCallStack([('__gt__', (1, testme))])
 
         callLst[:] = []
         1 > testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (1, testme))])
-
-        callLst[:] = []
-        eval('1 <> testme')
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (1, testme))])
+        self.assertCallStack([('__lt__', (1, testme))])
 
         callLst[:] = []
         1 != testme
-        self.assertCallStack([("__coerce__", (testme, 1)), ('__cmp__', (1, testme))])
+        self.assertCallStack([('__ne__', (1, testme))])
 
 
     def testGetSetAndDel(self):
@@ -478,6 +447,19 @@ class ClassTests(unittest.TestCase):
         del testme.cardinal
         self.assertCallStack([('__delattr__', (testme, "cardinal"))])
 
+    def testHasAttrString(self):
+        import sys
+        _testlimitedcapi = import_helper.import_module('_testlimitedcapi')
+
+        class A:
+            def __init__(self):
+                self.attr = 1
+
+        a = A()
+        self.assertEqual(_testlimitedcapi.object_hasattrstring(a, b"attr"), 1)
+        self.assertEqual(_testlimitedcapi.object_hasattrstring(a, b"noattr"), 0)
+        self.assertIsNone(sys.exception())
+
     def testDel(self):
         x = []
 
@@ -496,39 +478,17 @@ class ClassTests(unittest.TestCase):
             def __int__(self):
                 return None
             __float__ = __int__
-            __long__ = __int__
+            __complex__ = __int__
             __str__ = __int__
             __repr__ = __int__
-            __oct__ = __int__
-            __hex__ = __int__
+            __bytes__ = __int__
+            __bool__ = __int__
+            __index__ = __int__
+        def index(x):
+            return [][x]
 
-        for f in [int, float, long, str, repr, oct, hex]:
+        for f in [float, complex, str, repr, bytes, bin, oct, hex, bool, index]:
             self.assertRaises(TypeError, f, BadTypeClass())
-
-    def testMixIntsAndLongs(self):
-        # mixing up ints and longs is okay
-        class IntLongMixClass:
-            @trackCall
-            def __int__(self):
-                return 42L
-
-            @trackCall
-            def __long__(self):
-                return 64
-
-        mixIntAndLong = IntLongMixClass()
-
-        callLst[:] = []
-        as_int = int(mixIntAndLong)
-        self.assertEqual(type(as_int), long)
-        self.assertEqual(as_int, 42L)
-        self.assertCallStack([('__int__', (mixIntAndLong,))])
-
-        callLst[:] = []
-        as_long = long(mixIntAndLong)
-        self.assertEqual(type(as_long), long)
-        self.assertEqual(as_long, 64)
-        self.assertCallStack([('__long__', (mixIntAndLong,))])
 
     def testHashStuff(self):
         # Test correct errors from hash() on objects with comparisons but
@@ -539,17 +499,65 @@ class ClassTests(unittest.TestCase):
 
         hash(C0()) # This should work; the next two should raise TypeError
 
-        class C1:
-            def __cmp__(self, other): return 0
-
-        self.assertRaises(TypeError, hash, C1())
-
         class C2:
             def __eq__(self, other): return 1
 
         self.assertRaises(TypeError, hash, C2())
 
+    def testPredefinedAttrs(self):
+        o = object()
 
+        class Custom:
+            pass
+
+        c = Custom()
+
+        methods = (
+            '__class__', '__delattr__', '__dir__', '__eq__', '__format__',
+            '__ge__', '__getattribute__', '__getstate__', '__gt__', '__hash__',
+            '__init__', '__init_subclass__', '__le__', '__lt__', '__ne__',
+            '__new__', '__reduce__', '__reduce_ex__', '__repr__',
+            '__setattr__', '__sizeof__', '__str__', '__subclasshook__'
+        )
+        for name in methods:
+            with self.subTest(name):
+                self.assertTrue(callable(getattr(object, name, None)))
+                self.assertTrue(callable(getattr(o, name, None)))
+                self.assertTrue(callable(getattr(Custom, name, None)))
+                self.assertTrue(callable(getattr(c, name, None)))
+
+        not_defined = [
+            '__abs__', '__aenter__', '__aexit__', '__aiter__', '__anext__',
+            '__await__', '__bool__', '__bytes__', '__ceil__',
+            '__complex__', '__contains__', '__del__', '__delete__',
+            '__delitem__', '__divmod__', '__enter__', '__exit__',
+            '__float__', '__floor__', '__get__', '__getattr__', '__getitem__',
+            '__index__', '__int__', '__invert__', '__iter__', '__len__',
+            '__length_hint__', '__missing__', '__neg__', '__next__',
+            '__objclass__', '__pos__', '__rdivmod__', '__reversed__',
+            '__round__', '__set__', '__setitem__', '__trunc__'
+        ]
+        augment = (
+            'add', 'and', 'floordiv', 'lshift', 'matmul', 'mod', 'mul', 'pow',
+            'rshift', 'sub', 'truediv', 'xor'
+        )
+        not_defined.extend(map("__{}__".format, augment))
+        not_defined.extend(map("__r{}__".format, augment))
+        not_defined.extend(map("__i{}__".format, augment))
+        for name in not_defined:
+            with self.subTest(name):
+                self.assertFalse(hasattr(object, name))
+                self.assertFalse(hasattr(o, name))
+                self.assertFalse(hasattr(Custom, name))
+                self.assertFalse(hasattr(c, name))
+
+        # __call__() is defined on the metaclass but not the class
+        self.assertFalse(hasattr(o, "__call__"))
+        self.assertFalse(hasattr(c, "__call__"))
+
+    @support.skip_if_huge_c_stack()
+    @support.skip_emscripten_stack_overflow()
+    @support.skip_wasi_stack_overflow()
     def testSFBug532646(self):
         # Test for SF bug 532646
 
@@ -560,10 +568,10 @@ class ClassTests(unittest.TestCase):
 
         try:
             a() # This should not segfault
-        except RuntimeError:
+        except RecursionError:
             pass
         else:
-            self.fail("Failed to raise RuntimeError")
+            self.fail("Failed to raise RecursionError")
 
     def testForExceptionsRaisedInInstanceGetattr2(self):
         # Tests for exceptions raised in instance_getattr2().
@@ -575,7 +583,7 @@ class ClassTests(unittest.TestCase):
             a = property(booh)
         try:
             A().a # Raised AttributeError: A instance has no attribute 'a'
-        except AttributeError, x:
+        except AttributeError as x:
             if str(x) != "booh":
                 self.fail("attribute error for A().a got masked: %s" % x)
 
@@ -589,10 +597,20 @@ class ClassTests(unittest.TestCase):
             # In debug mode, printed XXX undetected error and
             #  raises AttributeError
             I()
-        except AttributeError, x:
+        except AttributeError:
             pass
         else:
             self.fail("attribute error for I.__init__ got masked")
+
+    def assertNotOrderable(self, a, b):
+        with self.assertRaises(TypeError):
+            a < b
+        with self.assertRaises(TypeError):
+            a > b
+        with self.assertRaises(TypeError):
+            a <= b
+        with self.assertRaises(TypeError):
+            a >= b
 
     def testHashComparisonOfMethods(self):
         # Test comparison and hash of methods
@@ -604,86 +622,490 @@ class ClassTests(unittest.TestCase):
             def g(self):
                 pass
             def __eq__(self, other):
-                return self.x == other.x
+                return True
             def __hash__(self):
-                return self.x
+                raise TypeError
         class B(A):
             pass
 
         a1 = A(1)
-        a2 = A(2)
-        self.assertEqual(a1.f, a1.f)
-        self.assertNotEqual(a1.f, a2.f)
-        self.assertNotEqual(a1.f, a1.g)
-        self.assertEqual(a1.f, A(1).f)
+        a2 = A(1)
+        self.assertTrue(a1.f == a1.f)
+        self.assertFalse(a1.f != a1.f)
+        self.assertFalse(a1.f == a2.f)
+        self.assertTrue(a1.f != a2.f)
+        self.assertFalse(a1.f == a1.g)
+        self.assertTrue(a1.f != a1.g)
+        self.assertNotOrderable(a1.f, a1.f)
         self.assertEqual(hash(a1.f), hash(a1.f))
-        self.assertEqual(hash(a1.f), hash(A(1).f))
 
-        self.assertNotEqual(A.f, a1.f)
-        self.assertNotEqual(A.f, A.g)
-        self.assertEqual(B.f, A.f)
+        self.assertFalse(A.f == a1.f)
+        self.assertTrue(A.f != a1.f)
+        self.assertFalse(A.f == A.g)
+        self.assertTrue(A.f != A.g)
+        self.assertTrue(B.f == A.f)
+        self.assertFalse(B.f != A.f)
+        self.assertNotOrderable(A.f, A.f)
         self.assertEqual(hash(B.f), hash(A.f))
 
         # the following triggers a SystemError in 2.4
-        a = A(hash(A.f.im_func)^(-1))
+        a = A(hash(A.f)^(-1))
         hash(a.f)
 
-    def testAttrSlots(self):
-        class C:
-            pass
-        for c in C, C():
-            self.assertRaises(TypeError, type(c).__getattribute__, c, [])
-            self.assertRaises(TypeError, type(c).__setattr__, c, [], [])
-
+    @cpython_only
     def testSetattrWrapperNameIntern(self):
         # Issue #25794: __setattr__ should intern the attribute name
-        class A(object):
+        class A:
             pass
 
         def add(self, other):
             return 'summa'
 
-        name = ''.join(list('__add__'))  # shouldn't be optimized
+        name = str(b'__add__', 'ascii')  # shouldn't be optimized
         self.assertIsNot(name, '__add__')  # not interned
         type.__setattr__(A, name, add)
         self.assertEqual(A() + 1, 'summa')
 
-        name2 = ''.join(list('__add__'))
+        name2 = str(b'__add__', 'ascii')
         self.assertIsNot(name2, '__add__')
         self.assertIsNot(name2, name)
         type.__delattr__(A, name2)
         with self.assertRaises(TypeError):
             A() + 1
 
-    @test_support.requires_unicode
-    def testSetattrWrapperNameUnicode(self):
-        # Issue #25794: __setattr__ should intern the attribute name
-        class A(object):
-            pass
-
-        def add(self, other):
-            return 'summa'
-
-        type.__setattr__(A, u'__add__', add)
-        self.assertEqual(A() + 1, 'summa')
-
-        type.__delattr__(A, u'__add__')
-        with self.assertRaises(TypeError):
-            A() + 1
-
     def testSetattrNonStringName(self):
-        class A(object):
+        class A:
             pass
 
         with self.assertRaises(TypeError):
-            type.__setattr__(A, bytearray(b'x'), None)
+            type.__setattr__(A, b'x', None)
 
-def test_main():
-    with test_support.check_py3k_warnings(
-            (".+__(get|set|del)slice__ has been removed", DeprecationWarning),
-            ("classic int division", DeprecationWarning),
-            ("<> not supported", DeprecationWarning)):
-        test_support.run_unittest(ClassTests)
+    def testTypeAttributeAccessErrorMessages(self):
+        class A:
+            pass
 
-if __name__=='__main__':
-    test_main()
+        error_msg = "type object 'A' has no attribute 'x'"
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            A.x
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            del A.x
+
+    def testObjectAttributeAccessErrorMessages(self):
+        class A:
+            pass
+        class B:
+            y = 0
+            __slots__ = ('z',)
+        class C:
+            __slots__ = ("y",)
+
+            def __setattr__(self, name, value) -> None:
+                if name == "z":
+                    super().__setattr__("y", 1)
+                else:
+                    super().__setattr__(name, value)
+
+        error_msg = "'A' object has no attribute 'x'"
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            A().x
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            del A().x
+
+        error_msg = "'B' object has no attribute 'x'"
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            B().x
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            del B().x
+        with self.assertRaisesRegex(
+            AttributeError,
+            "'B' object has no attribute 'x' and no __dict__ for setting new attributes"
+        ):
+            B().x = 0
+        with self.assertRaisesRegex(
+            AttributeError,
+            "'C' object has no attribute 'x'"
+        ):
+            C().x = 0
+
+        error_msg = "'B' object attribute 'y' is read-only"
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            del B().y
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            B().y = 0
+
+        error_msg = 'z'
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            B().z
+        with self.assertRaisesRegex(AttributeError, error_msg):
+            del B().z
+
+    def testConstructorErrorMessages(self):
+        # bpo-31506: Improves the error message logic for object_new & object_init
+
+        # Class without any method overrides
+        class C:
+            pass
+
+        error_msg = r'C.__init__\(\) takes exactly one argument \(the instance to initialize\)'
+
+        with self.assertRaisesRegex(TypeError, r'C\(\) takes no arguments'):
+            C(42)
+
+        with self.assertRaisesRegex(TypeError, r'C\(\) takes no arguments'):
+            C.__new__(C, 42)
+
+        with self.assertRaisesRegex(TypeError, error_msg):
+            C().__init__(42)
+
+        with self.assertRaisesRegex(TypeError, r'C\(\) takes no arguments'):
+            object.__new__(C, 42)
+
+        with self.assertRaisesRegex(TypeError, error_msg):
+            object.__init__(C(), 42)
+
+        # Class with both `__init__` & `__new__` method overridden
+        class D:
+            def __new__(cls, *args, **kwargs):
+                super().__new__(cls, *args, **kwargs)
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+
+        error_msg =  r'object.__new__\(\) takes exactly one argument \(the type to instantiate\)'
+
+        with self.assertRaisesRegex(TypeError, error_msg):
+            D(42)
+
+        with self.assertRaisesRegex(TypeError, error_msg):
+            D.__new__(D, 42)
+
+        with self.assertRaisesRegex(TypeError, error_msg):
+            object.__new__(D, 42)
+
+        # Class that only overrides __init__
+        class E:
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+
+        error_msg = r'object.__init__\(\) takes exactly one argument \(the instance to initialize\)'
+
+        with self.assertRaisesRegex(TypeError, error_msg):
+            E().__init__(42)
+
+        with self.assertRaisesRegex(TypeError, error_msg):
+            object.__init__(E(), 42)
+
+    def testClassWithExtCall(self):
+        class Meta(int):
+            def __init__(*args, **kwargs):
+                pass
+
+            def __new__(cls, name, bases, attrs, **kwargs):
+                return bases, kwargs
+
+        d = {'metaclass': Meta}
+
+        class A(**d): pass
+        self.assertEqual(A, ((), {}))
+        class A(0, 1, 2, 3, 4, 5, 6, 7, **d): pass
+        self.assertEqual(A, (tuple(range(8)), {}))
+        class A(0, *range(1, 8), **d, foo='bar'): pass
+        self.assertEqual(A, (tuple(range(8)), {'foo': 'bar'}))
+
+    def testClassCallRecursionLimit(self):
+        class C:
+            def __init__(self):
+                self.c = C()
+
+        with self.assertRaises(RecursionError):
+            C()
+
+        def add_one_level():
+            #Each call to C() consumes 2 levels, so offset by 1.
+            C()
+
+        with self.assertRaises(RecursionError):
+            add_one_level()
+
+    def testMetaclassCallOptimization(self):
+        calls = 0
+
+        class TypeMetaclass(type):
+            def __call__(cls, *args, **kwargs):
+                nonlocal calls
+                calls += 1
+                return type.__call__(cls, *args, **kwargs)
+
+        class Type(metaclass=TypeMetaclass):
+            def __init__(self, obj):
+                self._obj = obj
+
+        for i in range(100):
+            Type(i)
+        self.assertEqual(calls, 100)
+
+    def test_specialization_class_call_doesnt_crash(self):
+        # gh-123185
+
+        class Foo:
+            def __init__(self, arg):
+                pass
+
+        for _ in range(8):
+            try:
+                Foo()
+            except:
+                pass
+
+
+from _testinternalcapi import has_inline_values
+
+Py_TPFLAGS_INLINE_VALUES = (1 << 2)
+Py_TPFLAGS_MANAGED_DICT = (1 << 4)
+
+class NoManagedDict:
+    __slots__ = ('a',)
+
+
+class Plain:
+    pass
+
+
+class WithAttrs:
+
+    def __init__(self):
+        self.a = 1
+        self.b = 2
+        self.c = 3
+        self.d = 4
+
+
+class VarSizedSubclass(tuple):
+    pass
+
+
+class TestInlineValues(unittest.TestCase):
+
+    def test_no_flags_for_slots_class(self):
+        flags = NoManagedDict.__flags__
+        self.assertEqual(flags & Py_TPFLAGS_MANAGED_DICT, 0)
+        self.assertEqual(flags & Py_TPFLAGS_INLINE_VALUES, 0)
+        self.assertFalse(has_inline_values(NoManagedDict()))
+
+    def test_both_flags_for_regular_class(self):
+        for cls in (Plain, WithAttrs):
+            with self.subTest(cls=cls.__name__):
+                flags = cls.__flags__
+                self.assertEqual(flags & Py_TPFLAGS_MANAGED_DICT, Py_TPFLAGS_MANAGED_DICT)
+                self.assertEqual(flags & Py_TPFLAGS_INLINE_VALUES, Py_TPFLAGS_INLINE_VALUES)
+                self.assertTrue(has_inline_values(cls()))
+
+    def test_managed_dict_only_for_varsized_subclass(self):
+        flags = VarSizedSubclass.__flags__
+        self.assertEqual(flags & Py_TPFLAGS_MANAGED_DICT, Py_TPFLAGS_MANAGED_DICT)
+        self.assertEqual(flags & Py_TPFLAGS_INLINE_VALUES, 0)
+        self.assertFalse(has_inline_values(VarSizedSubclass()))
+
+    def test_has_inline_values(self):
+        c = Plain()
+        self.assertTrue(has_inline_values(c))
+        del c.__dict__
+        self.assertFalse(has_inline_values(c))
+
+    def test_instances(self):
+        self.assertTrue(has_inline_values(Plain()))
+        self.assertTrue(has_inline_values(WithAttrs()))
+
+    def test_inspect_dict(self):
+        for cls in (Plain, WithAttrs):
+            c = cls()
+            c.__dict__
+            self.assertTrue(has_inline_values(c))
+
+    def test_update_dict(self):
+        d = { "e": 5, "f": 6 }
+        for cls in (Plain, WithAttrs):
+            c = cls()
+            c.__dict__.update(d)
+            self.assertTrue(has_inline_values(c))
+
+    @staticmethod
+    def set_100(obj):
+        for i in range(100):
+            setattr(obj, f"a{i}", i)
+
+    def check_100(self, obj):
+        for i in range(100):
+            self.assertEqual(getattr(obj, f"a{i}"), i)
+
+    def test_many_attributes(self):
+        class C: pass
+        c = C()
+        self.assertTrue(has_inline_values(c))
+        self.set_100(c)
+        self.assertFalse(has_inline_values(c))
+        self.check_100(c)
+        c = C()
+        self.assertTrue(has_inline_values(c))
+
+    def test_many_attributes_with_dict(self):
+        class C: pass
+        c = C()
+        d = c.__dict__
+        self.assertTrue(has_inline_values(c))
+        self.set_100(c)
+        self.assertFalse(has_inline_values(c))
+        self.check_100(c)
+
+    def test_bug_117750(self):
+        "Aborted on 3.13a6"
+        class C:
+            def __init__(self):
+                self.__dict__.clear()
+
+        obj = C()
+        self.assertEqual(obj.__dict__, {})
+        obj.foo = None # Aborted here
+        self.assertEqual(obj.__dict__, {"foo":None})
+
+    def test_store_attr_deleted_dict(self):
+        class Foo:
+            pass
+
+        f = Foo()
+        del f.__dict__
+        f.a = 3
+        self.assertEqual(f.a, 3)
+
+    def test_rematerialize_object_dict(self):
+        # gh-121860: rematerializing an object's managed dictionary after it
+        # had been deleted caused a crash.
+        class Foo: pass
+        f = Foo()
+        f.__dict__["attr"] = 1
+        del f.__dict__
+
+        # Using a str subclass is a way to trigger the re-materialization
+        class StrSubclass(str): pass
+        self.assertFalse(hasattr(f, StrSubclass("attr")))
+
+        # Changing the __class__ also triggers the re-materialization
+        class Bar: pass
+        f.__class__ = Bar
+        self.assertIsInstance(f, Bar)
+        self.assertEqual(f.__dict__, {})
+
+    def test_store_attr_type_cache(self):
+        """Verifies that the type cache doesn't provide a value which  is
+        inconsistent from the dict."""
+        class X:
+            def __del__(inner_self):
+                v = C.a
+                self.assertEqual(v, C.__dict__['a'])
+
+        class C:
+            a = X()
+
+        # prime the cache
+        C.a
+        C.a
+
+        # destructor shouldn't be able to see inconsistent state
+        C.a = X()
+        C.a = X()
+
+    @support.nomemtest
+    @isolation.runInSubprocess()
+    def test_detach_materialized_dict_no_memory(self):
+        class A:
+            def __init__(self):
+                self.a = 1
+                self.b = 2
+
+        # The failing allocation should be the one which detaches the
+        # dictionary from the object, but other allocations can happen
+        # first, so try to fail every one of the first allocations.
+        raised = False
+        for n in range(20):
+            a = A()
+            d = a.__dict__
+            try:
+                with support.catch_unraisable_exception() as ex:
+                    with support.inject_memory_error_cm(n, n + 1):
+                        del a
+                    exc_type = ex.unraisable and ex.unraisable.exc_type
+            except MemoryError:
+                # The failing allocation was not in the deallocation code.
+                continue
+            if exc_type is not MemoryError:
+                continue
+            raised = True
+            if "a" not in d:
+                # The dictionary was cleared, as expected.
+                break
+        else:
+            if not raised:
+                self.fail("MemoryError was not raised during deallocation")
+            self.fail("the dictionary was not cleared")
+
+class DefinitionOrderTests(unittest.TestCase):
+    # PEP 520: Preserving Class Attribute Definition Order
+
+    @staticmethod
+    def defined_names(namespace):
+        # Skip the names added by the compiler, like __firstlineno__.
+        return [name for name in namespace if not name.startswith('__')]
+
+    def test_definition_order(self):
+        class C:
+            b = 1
+            a = 2
+            def m(self): pass
+            @staticmethod
+            def s(): pass
+            z = 3
+
+        self.assertEqual(self.defined_names(C.__dict__),
+                         ['b', 'a', 'm', 's', 'z'])
+
+    def test_definition_order_redefinition(self):
+        class C:
+            b = 1
+            a = 2
+            b = 3
+
+        self.assertEqual(self.defined_names(C.__dict__), ['b', 'a'])
+        self.assertEqual(C.b, 3)
+
+    def test_definition_order_after_deletion(self):
+        class C:
+            a = 1
+            b = 2
+            del a
+            a = 3
+
+        self.assertEqual(self.defined_names(C.__dict__), ['b', 'a'])
+
+    def test_definition_order_in_namespace(self):
+        namespaces = []
+        class Meta(type):
+            def __new__(mcls, name, bases, namespace, **kwds):
+                namespaces.append(list(namespace))
+                return super().__new__(mcls, name, bases, namespace, **kwds)
+
+        class C(metaclass=Meta):
+            b = 1
+            a = 2
+            def m(self): pass
+
+        self.assertEqual(self.defined_names(namespaces[0]), ['b', 'a', 'm'])
+
+    def test_prepare_preserves_order(self):
+        namespace = type.__prepare__('C', ())
+        namespace['b'] = 1
+        namespace['a'] = 2
+        namespace['b'] = 3
+        self.assertEqual(list(namespace), ['b', 'a'])
+
+
+if __name__ == '__main__':
+    unittest.main()

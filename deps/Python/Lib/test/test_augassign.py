@@ -1,6 +1,5 @@
 # Augmented assignment test.
 
-from test.test_support import run_unittest, check_py3k_warnings
 import unittest
 
 
@@ -17,12 +16,7 @@ class AugAssignTest(unittest.TestCase):
         x |= 5
         x ^= 1
         x /= 2
-        if 1/2 == 0:
-            # classic division
-            self.assertEqual(x, 3)
-        else:
-            # new-style division (with -Qnew)
-            self.assertEqual(x, 3.0)
+        self.assertEqual(x, 3.0)
 
     def test_with_unpacking(self):
         self.assertRaises(SyntaxError, compile, "x, b += 3", "<test>", "exec")
@@ -39,10 +33,7 @@ class AugAssignTest(unittest.TestCase):
         x[0] |= 5
         x[0] ^= 1
         x[0] /= 2
-        if 1/2 == 0:
-            self.assertEqual(x[0], 3)
-        else:
-            self.assertEqual(x[0], 3.0)
+        self.assertEqual(x[0], 3.0)
 
     def testInDict(self):
         x = {0: 2}
@@ -56,10 +47,7 @@ class AugAssignTest(unittest.TestCase):
         x[0] |= 5
         x[0] ^= 1
         x[0] /= 2
-        if 1/2 == 0:
-            self.assertEqual(x[0], 3)
-        else:
-            self.assertEqual(x[0], 3.0)
+        self.assertEqual(x[0], 3.0)
 
     def testSequences(self):
         x = [1,2]
@@ -75,6 +63,25 @@ class AugAssignTest(unittest.TestCase):
 
         self.assertEqual(x, [1, 2, 1, 2, 3])
         self.assertTrue(x is y)
+
+    def testSequenceRepeatRightOperand(self):
+        # gh-161968
+        class MyInt(int):
+            pass
+        class Index:
+            def __index__(self):
+                return 2
+
+        seq = [1]
+        x = MyInt(2)
+        x *= seq
+        self.assertEqual(x, [1, 1])
+        # The right operand is not modified in place.
+        self.assertEqual(seq, [1])
+
+        x = Index()
+        x *= 'a'
+        self.assertEqual(x, 'aa')
 
     def testCustomMethods1(self):
 
@@ -94,6 +101,10 @@ class AugAssignTest(unittest.TestCase):
         class aug_test3(aug_test):
             def __iadd__(self, val):
                 return aug_test3(self.val + val)
+
+        class aug_test4(aug_test3):
+            """Blocks inheritance, and fallback to __add__"""
+            __iadd__ = None
 
         x = aug_test(1)
         y = x
@@ -117,6 +128,10 @@ class AugAssignTest(unittest.TestCase):
         self.assertIsInstance(x, aug_test3)
         self.assertTrue(y is not x)
         self.assertEqual(x.val, 13)
+
+        x = aug_test4(4)
+        with self.assertRaises(TypeError):
+            x += 10
 
 
     def testCustomMethods2(test_self):
@@ -147,12 +162,12 @@ class AugAssignTest(unittest.TestCase):
                 output.append("__imul__ called")
                 return self
 
-            def __div__(self, val):
-                output.append("__div__ called")
-            def __rdiv__(self, val):
-                output.append("__rdiv__ called")
-            def __idiv__(self, val):
-                output.append("__idiv__ called")
+            def __matmul__(self, val):
+                output.append("__matmul__ called")
+            def __rmatmul__(self, val):
+                output.append("__rmatmul__ called")
+            def __imatmul__(self, val):
+                output.append("__imatmul__ called")
                 return self
 
             def __floordiv__(self, val):
@@ -167,6 +182,9 @@ class AugAssignTest(unittest.TestCase):
 
             def __truediv__(self, val):
                 output.append("__truediv__ called")
+                return self
+            def __rtruediv__(self, val):
+                output.append("__rtruediv__ called")
                 return self
             def __itruediv__(self, val):
                 output.append("__itruediv__ called")
@@ -241,16 +259,13 @@ class AugAssignTest(unittest.TestCase):
         1 * x
         x *= 1
 
-        if 1/2 == 0:
-            x / 1
-            1 / x
-            x /= 1
-        else:
-            # True division is in effect, so "/" doesn't map to __div__ etc;
-            # but the canned expected-output file requires that those get called.
-            x.__div__(1)
-            x.__rdiv__(1)
-            x.__idiv__(1)
+        x @ 1
+        1 @ x
+        x @= 1
+
+        x / 1
+        1 / x
+        x /= 1
 
         x // 1
         1 // x
@@ -294,9 +309,12 @@ __isub__ called
 __mul__ called
 __rmul__ called
 __imul__ called
-__div__ called
-__rdiv__ called
-__idiv__ called
+__matmul__ called
+__rmatmul__ called
+__imatmul__ called
+__truediv__ called
+__rtruediv__ called
+__itruediv__ called
 __floordiv__ called
 __rfloordiv__ called
 __ifloordiv__ called
@@ -323,9 +341,5 @@ __rlshift__ called
 __ilshift__ called
 '''.splitlines())
 
-def test_main():
-    with check_py3k_warnings(("classic int division", DeprecationWarning)):
-        run_unittest(AugAssignTest)
-
 if __name__ == '__main__':
-    test_main()
+    unittest.main()

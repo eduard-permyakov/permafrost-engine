@@ -1,13 +1,9 @@
-:mod:`tabnanny` --- Detection of ambiguous indentation
-======================================================
+:mod:`!tabnanny` --- Detection of ambiguous indentation
+=======================================================
 
 .. module:: tabnanny
-   :synopsis: Tool for detecting white space related problems in Python source files in a
-              directory tree.
-.. moduleauthor:: Tim Peters <tim_one@users.sourceforge.net>
-.. sectionauthor:: Peter Funk <pf@artcom-gmbh.de>
-
-.. rudimentary documentation based on module comments
+   :synopsis: Tool for detecting white space related problems in Python
+              source files in a directory tree.
 
 **Source code:** :source:`Lib/tabnanny.py`
 
@@ -27,9 +23,9 @@ described below.
 
    If *file_or_dir* is a directory and not a symbolic link, then recursively
    descend the directory tree named by *file_or_dir*, checking all :file:`.py`
-   files along the way.  If *file_or_dir* is an ordinary Python source file, it is
-   checked for whitespace related problems.  The diagnostic messages are written to
-   standard output using the print statement.
+   files along the way.  If *file_or_dir* is an ordinary Python source file, it
+   is checked for whitespace related problems.  The diagnostic messages are
+   written to standard output using the :func:`print` function.
 
 
 .. data:: verbose

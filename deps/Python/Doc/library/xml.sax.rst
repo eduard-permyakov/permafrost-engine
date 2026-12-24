@@ -1,56 +1,81 @@
-
-:mod:`xml.sax` --- Support for SAX2 parsers
-===========================================
+:mod:`!xml.sax` --- Support for SAX2 parsers
+============================================
 
 .. module:: xml.sax
    :synopsis: Package containing SAX2 base classes and convenience functions.
-.. moduleauthor:: Lars Marius Garshol <larsga@garshol.priv.no>
-.. sectionauthor:: Fred L. Drake, Jr. <fdrake@acm.org>
-.. sectionauthor:: Martin v. Löwis <martin@v.loewis.de>
 
+**Source code:** :source:`Lib/xml/sax/__init__.py`
 
-.. versionadded:: 2.0
+--------------
 
-The :mod:`xml.sax` package provides a number of modules which implement the
+The :mod:`!xml.sax` package provides a number of modules which implement the
 Simple API for XML (SAX) interface for Python.  The package itself provides the
 SAX exceptions and the convenience functions which will be most used by users of
 the SAX API.
 
 
-.. warning::
+.. note::
 
-   The :mod:`xml.sax` module is not secure against maliciously
-   constructed data.  If you need to parse untrusted or unauthenticated data see
-   :ref:`xml-vulnerabilities`.
+   If you need to parse untrusted or unauthenticated data, see
+   :ref:`xml-security`.
+
+.. versionchanged:: 3.7.1
+
+   The SAX parser no longer processes general external entities by default
+   to increase security. Before, the parser created network connections
+   to fetch remote files or loaded local files from the file
+   system for DTD and entities. The feature can be enabled again with method
+   :meth:`~xml.sax.xmlreader.XMLReader.setFeature` on the parser object
+   and argument :data:`~xml.sax.handler.feature_external_ges`.
+
+The convenience functions and data are:
 
 
-The convenience functions are:
-
-
-.. function:: make_parser([parser_list])
+.. function:: make_parser(parser_list=())
 
    Create and return a SAX :class:`~xml.sax.xmlreader.XMLReader` object.  The
    first parser found will
-   be used.  If *parser_list* is provided, it must be a list of strings which
+   be used.  If *parser_list* is provided, it must be an iterable of strings which
    name modules that have a function named :func:`create_parser`.  Modules listed
    in *parser_list* will be used before modules in the default list of parsers.
 
+   .. versionchanged:: 3.8
+      The *parser_list* argument can be any iterable, not just a list.
 
-.. function:: parse(filename_or_stream, handler[, error_handler])
+
+.. function:: parse(filename_or_stream, handler, errorHandler=handler.ErrorHandler())
 
    Create a SAX parser and use it to parse a document.  The document, passed in as
-   *filename_or_stream*, can be a filename or a file object.  The *handler*
+   *filename_or_stream*, can be a system identifier (a string identifying the
+   input source -- typically a file name or a URL),
+   a :term:`path-like <path-like object>` object, or a file object.
+   A system identifier which does not refer to an existing file
+   is opened with :func:`urllib.request.urlopen`.
+   The *handler*
    parameter needs to be a SAX :class:`~handler.ContentHandler` instance.  If
-   *error_handler* is given, it must be a SAX :class:`~handler.ErrorHandler`
+   *errorHandler* is given, it must be a SAX :class:`~handler.ErrorHandler`
    instance; if
    omitted,  :exc:`SAXParseException` will be raised on all errors.  There is no
    return value; all work must be done by the *handler* passed in.
 
 
-.. function:: parseString(string, handler[, error_handler])
+.. function:: parseString(string, handler, errorHandler=handler.ErrorHandler())
 
    Similar to :func:`parse`, but parses from a buffer *string* received as a
-   parameter.
+   parameter.  *string* must be a :class:`str` instance or a
+   :term:`bytes-like object`.
+
+   .. versionchanged:: 3.5
+      Added support of :class:`str` instances.
+
+
+.. data:: default_parser_list
+
+   The list of the names of modules which are tried by :func:`make_parser`
+   after the modules named in its *parser_list* argument.
+   It contains ``'xml.sax.expatreader'``, or, if the
+   :envvar:`!PY_SAX_PARSER` environment variable is set and the environment
+   is not ignored, the comma-separated list of module names taken from it.
 
 A typical SAX application uses three kinds of objects: readers, handlers and
 input sources.  "Reader" in this context is another term for parser, i.e. some
@@ -74,13 +99,13 @@ module :mod:`xml.sax.xmlreader`.  The handler interfaces are defined in
 :mod:`xml.sax.handler`.  For convenience,
 :class:`~xml.sax.xmlreader.InputSource` (which is often
 instantiated directly) and the handler classes are also available from
-:mod:`xml.sax`.  These interfaces are described below.
+:mod:`!xml.sax`.  These interfaces are described below.
 
-In addition to these classes, :mod:`xml.sax` provides the following exception
+In addition to these classes, :mod:`!xml.sax` provides the following exception
 classes.
 
 
-.. exception:: SAXException(msg[, exception])
+.. exception:: SAXException(msg, exception=None)
 
    Encapsulate an XML error or warning.  This class can contain basic error or
    warning information from either the XML parser or the application: it can be
@@ -107,7 +132,7 @@ classes.
    :class:`SAXException` interface.
 
 
-.. exception:: SAXNotRecognizedException(msg[, exception])
+.. exception:: SAXNotRecognizedException(msg, exception=None)
 
    Subclass of :exc:`SAXException` raised when a SAX
    :class:`~xml.sax.xmlreader.XMLReader` is
@@ -115,13 +140,21 @@ classes.
    extensions may use this class for similar purposes.
 
 
-.. exception:: SAXNotSupportedException(msg[, exception])
+.. exception:: SAXNotSupportedException(msg, exception=None)
 
    Subclass of :exc:`SAXException` raised when a SAX
    :class:`~xml.sax.xmlreader.XMLReader` is asked to
    enable a feature that is not supported, or to set a property to a value that the
    implementation does not support.  SAX applications and extensions may use this
    class for similar purposes.
+
+
+.. exception:: SAXReaderNotAvailable(msg, exception=None)
+
+   Subclass of :exc:`SAXNotSupportedException` raised when no parser is
+   available.  A parser module raises it when it is imported or during
+   parsing if the parser it provides cannot be used, and :func:`make_parser`
+   raises it if no module from the tried ones provides a usable parser.
 
 
 .. seealso::

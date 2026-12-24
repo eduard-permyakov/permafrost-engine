@@ -1,1677 +1,500 @@
 /*
-
-  Reference Cycle Garbage Collection
-  ==================================
-
-  Neil Schemenauer <nas@arctrix.com>
-
-  Based on a post on the python-dev list.  Ideas from Guido van Rossum,
-  Eric Tiedemann, and various others.
-
-  http://www.arctrix.com/nas/python/gc/
-  http://www.python.org/pipermail/python-dev/2000-March/003869.html
-  http://www.python.org/pipermail/python-dev/2000-March/004010.html
-  http://www.python.org/pipermail/python-dev/2000-March/004022.html
-
-  For a highlevel view of the collection process, read the collect
-  function.
-
-*/
+ * Python interface to the garbage collector.
+ *
+ * See Python/gc.c for the implementation of the garbage collector.
+ */
 
 #include "Python.h"
-#include "frameobject.h"        /* for PyFrame_ClearFreeList */
+#include "pycore_gc.h"
+#include "pycore_object.h"      // _PyObject_IS_GC()
+#include "pycore_pystate.h"     // _PyInterpreterState_GET()
 
-/* Get an object's GC head */
-#define AS_GC(o) ((PyGC_Head *)(o)-1)
+typedef struct _gc_runtime_state GCState;
 
-/* Get the object given the GC head */
-#define FROM_GC(g) ((PyObject *)(((PyGC_Head *)g)+1))
-
-/*** Global GC state ***/
-
-struct gc_generation {
-    PyGC_Head head;
-    int threshold; /* collection threshold */
-    int count; /* count of allocations or collections of younger
-                  generations */
-};
-
-#define NUM_GENERATIONS 3
-#define GEN_HEAD(n) (&generations[n].head)
-
-/* linked lists of container objects */
-static struct gc_generation generations[NUM_GENERATIONS] = {
-    /* PyGC_Head,                               threshold,      count */
-    {{{GEN_HEAD(0), GEN_HEAD(0), 0}},           700,            0},
-    {{{GEN_HEAD(1), GEN_HEAD(1), 0}},           10,             0},
-    {{{GEN_HEAD(2), GEN_HEAD(2), 0}},           10,             0},
-};
-
-PyGC_Head *_PyGC_generation0 = GEN_HEAD(0);
-
-static int enabled = 1; /* automatic collection enabled? */
-
-/* Permafrost Engine: when set, allocations do not collect; the embedder calls
- * PyGC_CollectDue at points of its choosing instead
- */
-static int deferred = 0;
-
-/* true if we are currently running the collector */
-static int collecting = 0;
-
-/* list of uncollectable objects */
-static PyObject *garbage = NULL;
-
-/* Python string to use if unhandled exception occurs */
-static PyObject *gc_str = NULL;
-
-/* Python string used to look for __del__ attribute. */
-static PyObject *delstr = NULL;
-
-/* This is the number of objects who survived the last full collection. It
-   approximates the number of long lived objects tracked by the GC.
-
-   (by "full collection", we mean a collection of the oldest generation).
-*/
-static Py_ssize_t long_lived_total = 0;
-
-/* This is the number of objects who survived all "non-full" collections,
-   and are awaiting to undergo a full collection for the first time.
-
-*/
-static Py_ssize_t long_lived_pending = 0;
-
-/*
-   NOTE: about the counting of long-lived objects.
-
-   To limit the cost of garbage collection, there are two strategies;
-     - make each collection faster, e.g. by scanning fewer objects
-     - do less collections
-   This heuristic is about the latter strategy.
-
-   In addition to the various configurable thresholds, we only trigger a
-   full collection if the ratio
-    long_lived_pending / long_lived_total
-   is above a given value (hardwired to 25%).
-
-   The reason is that, while "non-full" collections (i.e., collections of
-   the young and middle generations) will always examine roughly the same
-   number of objects -- determined by the aforementioned thresholds --,
-   the cost of a full collection is proportional to the total number of
-   long-lived objects, which is virtually unbounded.
-
-   Indeed, it has been remarked that doing a full collection every
-   <constant number> of object creations entails a dramatic performance
-   degradation in workloads which consist in creating and storing lots of
-   long-lived objects (e.g. building a large list of GC-tracked objects would
-   show quadratic performance, instead of linear as expected: see issue #4074).
-
-   Using the above ratio, instead, yields amortized linear performance in
-   the total number of objects (the effect of which can be summarized
-   thusly: "each full garbage collection is more and more costly as the
-   number of objects grows, but we do fewer and fewer of them").
-
-   This heuristic was suggested by Martin von Löwis on python-dev in
-   June 2008. His original analysis and proposal can be found at:
-    http://mail.python.org/pipermail/python-dev/2008-June/080579.html
-*/
-
-/*
-   NOTE: about untracking of mutable objects.
-
-   Certain types of container cannot participate in a reference cycle, and
-   so do not need to be tracked by the garbage collector. Untracking these
-   objects reduces the cost of garbage collections. However, determining
-   which objects may be untracked is not free, and the costs must be
-   weighed against the benefits for garbage collection.
-
-   There are two possible strategies for when to untrack a container:
-
-   i) When the container is created.
-   ii) When the container is examined by the garbage collector.
-
-   Tuples containing only immutable objects (integers, strings etc, and
-   recursively, tuples of immutable objects) do not need to be tracked.
-   The interpreter creates a large number of tuples, many of which will
-   not survive until garbage collection. It is therefore not worthwhile
-   to untrack eligible tuples at creation time.
-
-   Instead, all tuples except the empty tuple are tracked when created.
-   During garbage collection it is determined whether any surviving tuples
-   can be untracked. A tuple can be untracked if all of its contents are
-   already not tracked. Tuples are examined for untracking in all garbage
-   collection cycles. It may take more than one cycle to untrack a tuple.
-
-   Dictionaries containing only immutable objects also do not need to be
-   tracked. Dictionaries are untracked when created. If a tracked item is
-   inserted into a dictionary (either as a key or value), the dictionary
-   becomes tracked. During a full garbage collection (all generations),
-   the collector will untrack any dictionaries whose contents are not
-   tracked.
-
-   The module provides the python function is_tracked(obj), which returns
-   the CURRENT tracking status of the object. Subsequent garbage
-   collections may change the tracking status of the object.
-
-   Untracking of certain containers was introduced in issue #4688, and
-   the algorithm was refined in response to issue #14775.
-*/
-
-/* set for debugging information */
-#define DEBUG_STATS             (1<<0) /* print collection statistics */
-#define DEBUG_COLLECTABLE       (1<<1) /* print collectable objects */
-#define DEBUG_UNCOLLECTABLE     (1<<2) /* print uncollectable objects */
-#define DEBUG_INSTANCES         (1<<3) /* print instances */
-#define DEBUG_OBJECTS           (1<<4) /* print other objects */
-#define DEBUG_SAVEALL           (1<<5) /* save all garbage in gc.garbage */
-#define DEBUG_LEAK              DEBUG_COLLECTABLE | \
-                DEBUG_UNCOLLECTABLE | \
-                DEBUG_INSTANCES | \
-                DEBUG_OBJECTS | \
-                DEBUG_SAVEALL
-static int debug;
-static PyObject *tmod = NULL;
-
-/*--------------------------------------------------------------------------
-gc_refs values.
-
-Between collections, every gc'ed object has one of two gc_refs values:
-
-GC_UNTRACKED
-    The initial state; objects returned by PyObject_GC_Malloc are in this
-    state.  The object doesn't live in any generation list, and its
-    tp_traverse slot must not be called.
-
-GC_REACHABLE
-    The object lives in some generation list, and its tp_traverse is safe to
-    call.  An object transitions to GC_REACHABLE when PyObject_GC_Track
-    is called.
-
-During a collection, gc_refs can temporarily take on other states:
-
->= 0
-    At the start of a collection, update_refs() copies the true refcount
-    to gc_refs, for each object in the generation being collected.
-    subtract_refs() then adjusts gc_refs so that it equals the number of
-    times an object is referenced directly from outside the generation
-    being collected.
-    gc_refs remains >= 0 throughout these steps.
-
-GC_TENTATIVELY_UNREACHABLE
-    move_unreachable() then moves objects not reachable (whether directly or
-    indirectly) from outside the generation into an "unreachable" set.
-    Objects that are found to be reachable have gc_refs set to GC_REACHABLE
-    again.  Objects that are found to be unreachable have gc_refs set to
-    GC_TENTATIVELY_UNREACHABLE.  It's "tentatively" because the pass doing
-    this can't be sure until it ends, and GC_TENTATIVELY_UNREACHABLE may
-    transition back to GC_REACHABLE.
-
-    Only objects with GC_TENTATIVELY_UNREACHABLE still set are candidates
-    for collection.  If it's decided not to collect such an object (e.g.,
-    it has a __del__ method), its gc_refs is restored to GC_REACHABLE again.
-----------------------------------------------------------------------------
-*/
-#define GC_UNTRACKED                    _PyGC_REFS_UNTRACKED
-#define GC_REACHABLE                    _PyGC_REFS_REACHABLE
-#define GC_TENTATIVELY_UNREACHABLE      _PyGC_REFS_TENTATIVELY_UNREACHABLE
-
-#define IS_TRACKED(o) ((AS_GC(o))->gc.gc_refs != GC_UNTRACKED)
-#define IS_REACHABLE(o) ((AS_GC(o))->gc.gc_refs == GC_REACHABLE)
-#define IS_TENTATIVELY_UNREACHABLE(o) ( \
-    (AS_GC(o))->gc.gc_refs == GC_TENTATIVELY_UNREACHABLE)
-
-/*** list functions ***/
-
-static void
-gc_list_init(PyGC_Head *list)
+static GCState *
+get_gc_state(void)
 {
-    list->gc.gc_prev = list;
-    list->gc.gc_next = list;
+    PyInterpreterState *interp = _PyInterpreterState_GET();
+    return &interp->gc;
 }
+
+/*[clinic input]
+module gc
+[clinic start generated code]*/
+/*[clinic end generated code: output=da39a3ee5e6b4b0d input=b5c9690ecc842d79]*/
+#include "clinic/gcmodule.c.h"
+
+/*[clinic input]
+gc.enable
+
+Enable automatic garbage collection.
+[clinic start generated code]*/
+
+static PyObject *
+gc_enable_impl(PyObject *module)
+/*[clinic end generated code: output=45a427e9dce9155c input=81ac4940ca579707]*/
+{
+    PyGC_Enable();
+    Py_RETURN_NONE;
+}
+
+/*[clinic input]
+gc.disable
+
+Disable automatic garbage collection.
+[clinic start generated code]*/
+
+static PyObject *
+gc_disable_impl(PyObject *module)
+/*[clinic end generated code: output=97d1030f7aa9d279 input=8c2e5a14e800d83b]*/
+{
+    PyGC_Disable();
+    Py_RETURN_NONE;
+}
+
+/*[clinic input]
+gc.isenabled -> bool
+
+Returns true if automatic garbage collection is enabled.
+[clinic start generated code]*/
 
 static int
-gc_list_is_empty(PyGC_Head *list)
+gc_isenabled_impl(PyObject *module)
+/*[clinic end generated code: output=1874298331c49130 input=30005e0422373b31]*/
 {
-    return (list->gc.gc_next == list);
+    return PyGC_IsEnabled();
 }
 
-#if 0
-/* This became unused after gc_list_move() was introduced. */
-/* Append `node` to `list`. */
-static void
-gc_list_append(PyGC_Head *node, PyGC_Head *list)
+/*[clinic input]
+gc.collect -> Py_ssize_t
+
+    generation: int(c_default="NUM_GENERATIONS - 1") = 2
+
+Run the garbage collector.
+
+With no arguments, run a full collection.  The optional argument
+may be an integer specifying which generation to collect.  A ValueError
+is raised if the generation number is invalid.
+
+The number of unreachable objects is returned.
+[clinic start generated code]*/
+
+static Py_ssize_t
+gc_collect_impl(PyObject *module, int generation)
+/*[clinic end generated code: output=b697e633043233c7 input=40720128b682d879]*/
 {
-    node->gc.gc_next = list;
-    node->gc.gc_prev = list->gc.gc_prev;
-    node->gc.gc_prev->gc.gc_next = node;
-    list->gc.gc_prev = node;
+    PyThreadState *tstate = _PyThreadState_GET();
+
+    if (generation < 0 || generation >= NUM_GENERATIONS) {
+        _PyErr_SetString(tstate, PyExc_ValueError, "invalid generation");
+        return -1;
+    }
+
+    return _PyGC_Collect(tstate, generation, _Py_GC_REASON_MANUAL);
 }
+
+/*[clinic input]
+gc.set_debug
+
+    flags: int
+        An integer that can have the following bits turned on:
+          DEBUG_STATS - Print statistics during collection.
+          DEBUG_COLLECTABLE - Print collectable objects found.
+          DEBUG_UNCOLLECTABLE - Print unreachable but uncollectable objects
+            found.
+          DEBUG_SAVEALL - Save objects to gc.garbage rather than freeing them.
+          DEBUG_LEAK - Debug leaking programs (everything but STATS).
+    /
+
+Set the garbage collection debugging flags.
+
+Debugging information is written to sys.stderr.
+[clinic start generated code]*/
+
+static PyObject *
+gc_set_debug_impl(PyObject *module, int flags)
+/*[clinic end generated code: output=7c8366575486b228 input=5e5ce15e84fbed15]*/
+{
+    GCState *gcstate = get_gc_state();
+    gcstate->debug = flags;
+    Py_RETURN_NONE;
+}
+
+/*[clinic input]
+gc.get_debug -> int
+
+Get the garbage collection debugging flags.
+[clinic start generated code]*/
+
+static int
+gc_get_debug_impl(PyObject *module)
+/*[clinic end generated code: output=91242f3506cd1e50 input=91a101e1c3b98366]*/
+{
+    GCState *gcstate = get_gc_state();
+    return gcstate->debug;
+}
+
+/*[clinic input]
+gc.set_threshold
+
+    threshold0: int
+    [
+    threshold1: int
+    [
+    threshold2: int
+    ]
+    ]
+    /
+
+Set the collection thresholds (the collection frequency).
+
+Setting 'threshold0' to zero disables collection.
+[clinic start generated code]*/
+
+static PyObject *
+gc_set_threshold_impl(PyObject *module, int threshold0, int group_right_1,
+                      int threshold1, int group_right_2, int threshold2)
+/*[clinic end generated code: output=2e3c7c7dd59060f3 input=0d9612db50984eec]*/
+{
+    GCState *gcstate = get_gc_state();
+
+#ifndef Py_GIL_DISABLED
+    gcstate->generations[0].threshold = threshold0;
+    if (group_right_1) {
+        gcstate->generations[1].threshold = threshold1;
+    }
+    if (group_right_2) {
+        gcstate->generations[2].threshold = threshold2;
+    }
+#else
+    PyInterpreterState *interp = _PyInterpreterState_GET();
+    _PyEval_StopTheWorld(interp);
+    gcstate->young.threshold = threshold0;
+    if (group_right_1) {
+        gcstate->old[0].threshold = threshold1;
+    }
+    if (group_right_2) {
+        gcstate->old[1].threshold = threshold2;
+    }
+    _PyEval_StartTheWorld(interp);
+#endif
+    Py_RETURN_NONE;
+}
+
+/*[clinic input]
+gc.get_threshold
+
+Return the current collection thresholds.
+[clinic start generated code]*/
+
+static PyObject *
+gc_get_threshold_impl(PyObject *module)
+/*[clinic end generated code: output=7902bc9f41ecbbd8 input=286d79918034d6e6]*/
+{
+    GCState *gcstate = get_gc_state();
+#ifndef Py_GIL_DISABLED
+    return Py_BuildValue("(iii)",
+                         gcstate->generations[0].threshold,
+                         gcstate->generations[1].threshold,
+                         gcstate->generations[2].threshold);
+#else
+    return Py_BuildValue("(iii)",
+                         gcstate->young.threshold,
+                         gcstate->old[0].threshold,
+                         gcstate->old[1].threshold);
+#endif
+}
+
+/*[clinic input]
+gc.get_count
+
+Return a three-tuple of the current collection counts.
+[clinic start generated code]*/
+
+static PyObject *
+gc_get_count_impl(PyObject *module)
+/*[clinic end generated code: output=354012e67b16398f input=a392794a08251751]*/
+{
+    GCState *gcstate = get_gc_state();
+
+#ifdef Py_GIL_DISABLED
+    _PyThreadStateImpl *tstate = (_PyThreadStateImpl *)_PyThreadState_GET();
+    struct _gc_thread_state *gc = &tstate->gc;
+
+    // Don't flush: record_allocation() checks the threshold only when it fills.
+    int young = _Py_atomic_load_int_relaxed(&gcstate->young.count);
+    young += (int)gc->alloc_count;
+    if (young < 0) {
+        young = 0;
+    }
 #endif
 
-/* Remove `node` from the gc list it's currently in. */
-static void
-gc_list_remove(PyGC_Head *node)
-{
-    node->gc.gc_prev->gc.gc_next = node->gc.gc_next;
-    node->gc.gc_next->gc.gc_prev = node->gc.gc_prev;
-    node->gc.gc_next = NULL; /* object is not currently tracked */
-}
-
-/* Move `node` from the gc list it's currently in (which is not explicitly
- * named here) to the end of `list`.  This is semantically the same as
- * gc_list_remove(node) followed by gc_list_append(node, list).
- */
-static void
-gc_list_move(PyGC_Head *node, PyGC_Head *list)
-{
-    PyGC_Head *new_prev;
-    PyGC_Head *current_prev = node->gc.gc_prev;
-    PyGC_Head *current_next = node->gc.gc_next;
-    /* Unlink from current list. */
-    current_prev->gc.gc_next = current_next;
-    current_next->gc.gc_prev = current_prev;
-    /* Relink at end of new list. */
-    new_prev = node->gc.gc_prev = list->gc.gc_prev;
-    new_prev->gc.gc_next = list->gc.gc_prev = node;
-    node->gc.gc_next = list;
-}
-
-/* append list `from` onto list `to`; `from` becomes an empty list */
-static void
-gc_list_merge(PyGC_Head *from, PyGC_Head *to)
-{
-    PyGC_Head *tail;
-    assert(from != to);
-    if (!gc_list_is_empty(from)) {
-        tail = to->gc.gc_prev;
-        tail->gc.gc_next = from->gc.gc_next;
-        tail->gc.gc_next->gc.gc_prev = tail;
-        to->gc.gc_prev = from->gc.gc_prev;
-        to->gc.gc_prev->gc.gc_next = to;
-    }
-    gc_list_init(from);
-}
-
-static Py_ssize_t
-gc_list_size(PyGC_Head *list)
-{
-    PyGC_Head *gc;
-    Py_ssize_t n = 0;
-    for (gc = list->gc.gc_next; gc != list; gc = gc->gc.gc_next) {
-        n++;
-    }
-    return n;
-}
-
-/* Append objects in a GC list to a Python list.
- * Return 0 if all OK, < 0 if error (out of memory for list).
- */
-static int
-append_objects(PyObject *py_list, PyGC_Head *gc_list)
-{
-    PyGC_Head *gc;
-    for (gc = gc_list->gc.gc_next; gc != gc_list; gc = gc->gc.gc_next) {
-        PyObject *op = FROM_GC(gc);
-        if (op != py_list) {
-            if (PyList_Append(py_list, op)) {
-                return -1; /* exception */
-            }
-        }
-    }
-    return 0;
-}
-
-/*** end of list stuff ***/
-
-
-/* Set all gc_refs = ob_refcnt.  After this, gc_refs is > 0 for all objects
- * in containers, and is GC_REACHABLE for all tracked gc objects not in
- * containers.
- */
-static void
-update_refs(PyGC_Head *containers)
-{
-    PyGC_Head *gc = containers->gc.gc_next;
-    for (; gc != containers; gc = gc->gc.gc_next) {
-        assert(gc->gc.gc_refs == GC_REACHABLE);
-        gc->gc.gc_refs = Py_REFCNT(FROM_GC(gc));
-        /* Python's cyclic gc should never see an incoming refcount
-         * of 0:  if something decref'ed to 0, it should have been
-         * deallocated immediately at that time.
-         * Possible cause (if the assert triggers):  a tp_dealloc
-         * routine left a gc-aware object tracked during its teardown
-         * phase, and did something-- or allowed something to happen --
-         * that called back into Python.  gc can trigger then, and may
-         * see the still-tracked dying object.  Before this assert
-         * was added, such mistakes went on to allow gc to try to
-         * delete the object again.  In a debug build, that caused
-         * a mysterious segfault, when _Py_ForgetReference tried
-         * to remove the object from the doubly-linked list of all
-         * objects a second time.  In a release build, an actual
-         * double deallocation occurred, which leads to corruption
-         * of the allocator's internal bookkeeping pointers.  That's
-         * so serious that maybe this should be a release-build
-         * check instead of an assert?
-         */
-        assert(gc->gc.gc_refs != 0);
-    }
-}
-
-/* A traversal callback for subtract_refs. */
-static int
-visit_decref(PyObject *op, void *data)
-{
-    assert(op != NULL);
-    if (PyObject_IS_GC(op)) {
-        PyGC_Head *gc = AS_GC(op);
-        /* We're only interested in gc_refs for objects in the
-         * generation being collected, which can be recognized
-         * because only they have positive gc_refs.
-         */
-        assert(gc->gc.gc_refs != 0); /* else refcount was too small */
-        if (gc->gc.gc_refs > 0)
-            gc->gc.gc_refs--;
-    }
-    return 0;
-}
-
-/* Subtract internal references from gc_refs.  After this, gc_refs is >= 0
- * for all objects in containers, and is GC_REACHABLE for all tracked gc
- * objects not in containers.  The ones with gc_refs > 0 are directly
- * reachable from outside containers, and so can't be collected.
- */
-static void
-subtract_refs(PyGC_Head *containers)
-{
-    traverseproc traverse;
-    PyGC_Head *gc = containers->gc.gc_next;
-    for (; gc != containers; gc=gc->gc.gc_next) {
-        traverse = Py_TYPE(FROM_GC(gc))->tp_traverse;
-        (void) traverse(FROM_GC(gc),
-                       (visitproc)visit_decref,
-                       NULL);
-    }
-}
-
-/* A traversal callback for move_unreachable. */
-static int
-visit_reachable(PyObject *op, PyGC_Head *reachable)
-{
-    if (PyObject_IS_GC(op)) {
-        PyGC_Head *gc = AS_GC(op);
-        const Py_ssize_t gc_refs = gc->gc.gc_refs;
-
-        if (gc_refs == 0) {
-            /* This is in move_unreachable's 'young' list, but
-             * the traversal hasn't yet gotten to it.  All
-             * we need to do is tell move_unreachable that it's
-             * reachable.
-             */
-            gc->gc.gc_refs = 1;
-        }
-        else if (gc_refs == GC_TENTATIVELY_UNREACHABLE) {
-            /* This had gc_refs = 0 when move_unreachable got
-             * to it, but turns out it's reachable after all.
-             * Move it back to move_unreachable's 'young' list,
-             * and move_unreachable will eventually get to it
-             * again.
-             */
-            gc_list_move(gc, reachable);
-            gc->gc.gc_refs = 1;
-        }
-        /* Else there's nothing to do.
-         * If gc_refs > 0, it must be in move_unreachable's 'young'
-         * list, and move_unreachable will eventually get to it.
-         * If gc_refs == GC_REACHABLE, it's either in some other
-         * generation so we don't care about it, or move_unreachable
-         * already dealt with it.
-         * If gc_refs == GC_UNTRACKED, it must be ignored.
-         */
-         else {
-            assert(gc_refs > 0
-                   || gc_refs == GC_REACHABLE
-                   || gc_refs == GC_UNTRACKED);
-         }
-    }
-    return 0;
-}
-
-/* Move the unreachable objects from young to unreachable.  After this,
- * all objects in young have gc_refs = GC_REACHABLE, and all objects in
- * unreachable have gc_refs = GC_TENTATIVELY_UNREACHABLE.  All tracked
- * gc objects not in young or unreachable still have gc_refs = GC_REACHABLE.
- * All objects in young after this are directly or indirectly reachable
- * from outside the original young; and all objects in unreachable are
- * not.
- */
-static void
-move_unreachable(PyGC_Head *young, PyGC_Head *unreachable)
-{
-    PyGC_Head *gc = young->gc.gc_next;
-
-    /* Invariants:  all objects "to the left" of us in young have gc_refs
-     * = GC_REACHABLE, and are indeed reachable (directly or indirectly)
-     * from outside the young list as it was at entry.  All other objects
-     * from the original young "to the left" of us are in unreachable now,
-     * and have gc_refs = GC_TENTATIVELY_UNREACHABLE.  All objects to the
-     * left of us in 'young' now have been scanned, and no objects here
-     * or to the right have been scanned yet.
-     */
-
-    while (gc != young) {
-        PyGC_Head *next;
-
-        if (gc->gc.gc_refs) {
-            /* gc is definitely reachable from outside the
-             * original 'young'.  Mark it as such, and traverse
-             * its pointers to find any other objects that may
-             * be directly reachable from it.  Note that the
-             * call to tp_traverse may append objects to young,
-             * so we have to wait until it returns to determine
-             * the next object to visit.
-             */
-            PyObject *op = FROM_GC(gc);
-            traverseproc traverse = Py_TYPE(op)->tp_traverse;
-            assert(gc->gc.gc_refs > 0);
-            gc->gc.gc_refs = GC_REACHABLE;
-            (void) traverse(op,
-                            (visitproc)visit_reachable,
-                            (void *)young);
-            next = gc->gc.gc_next;
-            if (PyTuple_CheckExact(op)) {
-                _PyTuple_MaybeUntrack(op);
-            }
-        }
-        else {
-            /* This *may* be unreachable.  To make progress,
-             * assume it is.  gc isn't directly reachable from
-             * any object we've already traversed, but may be
-             * reachable from an object we haven't gotten to yet.
-             * visit_reachable will eventually move gc back into
-             * young if that's so, and we'll see it again.
-             */
-            next = gc->gc.gc_next;
-            gc_list_move(gc, unreachable);
-            gc->gc.gc_refs = GC_TENTATIVELY_UNREACHABLE;
-        }
-        gc = next;
-    }
-}
-
-/*** Permafrost Engine: a full collection's passes made in parallel ***/
-
-/* The embedder's loop over ranges, set for the collections it may help with */
-static PyGC_ParallelFor parallel_for = NULL;
-
-/* Below this many objects the plain passes are as quick */
-#define PARALLEL_LEAST      20000
-/* Objects to a range */
-#define PARALLEL_CHUNK      1024
-/* A range's stack of objects reached but not looked into, half of which is
- * handed to the next round when it is full
- */
-#define MARK_STACK          1024
-#define MARK_BLOCK          (MARK_STACK / 2)
-
-#define REFS_LOAD(g)        __atomic_load_n(&(g)->gc.gc_refs, __ATOMIC_RELAXED)
-#define REFS_SWAP(g, v)     __atomic_exchange_n(&(g)->gc.gc_refs, (v), __ATOMIC_RELAXED)
-
-struct par_block {
-    struct par_block *next;
-    int n;
-    PyGC_Head *objs[MARK_BLOCK];
-};
-
-struct par_collect {
-    PyGC_Head **objs;
-    Py_ssize_t nobjs;
-    /* Per range, whether any of it was not reached or may be untracked */
-    char *look;
-    struct par_block *blocks;       /* handed over by the round under way */
-    struct par_block **round;       /* those the round takes up */
-    int failed;
-};
-
-struct par_marker {
-    struct par_collect *pc;
-    int n;
-    PyGC_Head *stack[MARK_STACK];
-};
-
-/* The list walked from both its ends at once, by two that take each object by
- * setting its count, until they meet
- */
-struct par_gather {
-    PyGC_Head *list;
-    PyGC_Head **objs;       /* room for cap from the front, then cap from the back */
-    Py_ssize_t cap;
-    Py_ssize_t n[2];
-    int full[2];
-};
-
-static void
-par_gather_from(int begin, int end, void *arg)
-{
-    struct par_gather *pg = arg;
-    int side;
-    for (side = begin; side <= end; side++) {
-        PyGC_Head **out = pg->objs + side * pg->cap;
-        PyGC_Head *gc = pg->list;
-        Py_ssize_t n = 0;
-        while ((gc = side ? gc->gc.gc_prev : gc->gc.gc_next) != pg->list) {
-            if (n == pg->cap) {
-                pg->full[side] = 1;
-                break;
-            }
-            if (REFS_LOAD(gc) >= 0
-                || REFS_SWAP(gc, Py_REFCNT(FROM_GC(gc))) >= 0)
-                break;
-            out[n++] = gc;
-        }
-        pg->n[side] = n;
-    }
-}
-
-/* Sets the list's gc_refs as update_refs does and fills objs with its objects
- * in order. Returns how many there are, or -1, with the list as it was, when
- * there may be more than cap. objs has room for twice as many.
- */
-static Py_ssize_t
-par_gather(PyGC_Head *list, PyGC_Head **objs, Py_ssize_t cap)
-{
-    struct par_gather pg = { list, objs, cap, {0, 0}, {0, 0} };
-    Py_ssize_t i;
-    parallel_for(par_gather_from, &pg, 2, 1);
-    if (pg.full[0] || pg.full[1] || pg.n[0] + pg.n[1] > cap) {
-        for (i = 0; i < pg.n[0]; i++)
-            objs[i]->gc.gc_refs = GC_REACHABLE;
-        for (i = 0; i < pg.n[1]; i++)
-            objs[cap + i]->gc.gc_refs = GC_REACHABLE;
-        return -1;
-    }
-    for (i = 0; i < pg.n[1]; i++)
-        objs[pg.n[0] + i] = objs[cap + pg.n[1] - 1 - i];
-    return pg.n[0] + pg.n[1];
-}
-
-static int
-par_visit_decref(PyObject *op, void *data)
-{
-    if (PyObject_IS_GC(op)) {
-        PyGC_Head *gc = AS_GC(op);
-        /* Never below zero for the objects collected, so the sign tells them */
-        if (REFS_LOAD(gc) > 0)
-            __atomic_fetch_sub(&gc->gc.gc_refs, 1, __ATOMIC_RELAXED);
-    }
-    return 0;
-}
-
-static void
-par_subtract_refs(int begin, int end, void *arg)
-{
-    struct par_collect *pc = arg;
-    int i;
-    for (i = begin; i <= end; i++) {
-        PyObject *op = FROM_GC(pc->objs[i]);
-        (void) Py_TYPE(op)->tp_traverse(op, (visitproc)par_visit_decref, NULL);
-    }
-}
-
-static void
-par_hand_over(struct par_marker *m)
-{
-    struct par_block *b = malloc(sizeof(struct par_block));
-    if (b == NULL) {
-        __atomic_store_n(&m->pc->failed, 1, __ATOMIC_RELAXED);
-        m->n -= MARK_BLOCK;
-        return;
-    }
-    b->n = MARK_BLOCK;
-    memcpy(b->objs, m->stack, sizeof(b->objs));
-    memmove(m->stack, m->stack + MARK_BLOCK,
-            (m->n - MARK_BLOCK) * sizeof(m->stack[0]));
-    m->n -= MARK_BLOCK;
-    b->next = __atomic_load_n(&m->pc->blocks, __ATOMIC_RELAXED);
-    while (!__atomic_compare_exchange_n(&m->pc->blocks, &b->next, b, 1,
-                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-        ;
-}
-
-static int
-par_visit_reachable(PyObject *op, void *data)
-{
-    struct par_marker *m = data;
-    if (PyObject_IS_GC(op)) {
-        PyGC_Head *gc = AS_GC(op);
-        /* Whoever takes the count away looks into the object */
-        if (REFS_LOAD(gc) >= 0 && REFS_SWAP(gc, GC_REACHABLE) >= 0) {
-            if (m->n == MARK_STACK)
-                par_hand_over(m);
-            m->stack[m->n++] = gc;
-        }
-    }
-    return 0;
-}
-
-static void
-par_mark_from(struct par_marker *m)
-{
-    while (m->n > 0) {
-        PyObject *op = FROM_GC(m->stack[--m->n]);
-        (void) Py_TYPE(op)->tp_traverse(op, (visitproc)par_visit_reachable, m);
-    }
-}
-
-static void
-par_mark_roots(int begin, int end, void *arg)
-{
-    struct par_marker m;
-    int i;
-    m.pc = arg;
-    m.n = 0;
-    for (i = begin; i <= end; i++) {
-        PyGC_Head *gc = m.pc->objs[i];
-        if (REFS_LOAD(gc) > 0 && REFS_SWAP(gc, GC_REACHABLE) > 0) {
-            m.stack[m.n++] = gc;
-            par_mark_from(&m);
-        }
-    }
-}
-
-static void
-par_mark_blocks(int begin, int end, void *arg)
-{
-    struct par_marker m;
-    int i;
-    m.pc = arg;
-    for (i = begin; i <= end; i++) {
-        struct par_block *b = m.pc->round[i];
-        m.n = b->n;
-        memcpy(m.stack, b->objs, b->n * sizeof(b->objs[0]));
-        free(b);
-        par_mark_from(&m);
-    }
-}
-
-/* Whether the serial pass has something to do with the object. The untracking
- * calls look for themselves: one missed or taken in vain does no harm.
- */
-static int
-par_wants_look(PyGC_Head *gc)
-{
-    PyObject *op = FROM_GC(gc);
-    Py_ssize_t i;
-    if (gc->gc.gc_refs != GC_REACHABLE)
-        return 1;
-    if (PyTuple_CheckExact(op)) {
-        for (i = 0; i < Py_SIZE(op); i++) {
-            PyObject *elt = PyTuple_GET_ITEM(op, i);
-            if (elt == NULL || _PyObject_GC_MAY_BE_TRACKED(elt))
-                return 0;
-        }
-        return 1;
-    }
-    if (PyDict_CheckExact(op)) {
-        PyDictObject *mp = (PyDictObject *)op;
-        for (i = 0; i <= mp->ma_mask; i++) {
-            PyDictEntry *ep = &mp->ma_table[i];
-            if (ep->me_value != NULL
-                && (_PyObject_GC_MAY_BE_TRACKED(ep->me_value)
-                    || _PyObject_GC_MAY_BE_TRACKED(ep->me_key)))
-                return 0;
-        }
-        return 1;
-    }
-    return 0;
-}
-
-static void
-par_find_looks(int begin, int end, void *arg)
-{
-    struct par_collect *pc = arg;
-    int i;
-    for (i = begin; i <= end; i++)
-        pc->look[i] = par_wants_look(pc->objs[i]);
-}
-
-/* Does for the oldest generation what update_refs, subtract_refs,
- * move_unreachable and untrack_dicts do, with the same objects found
- * unreachable: those are moved in the order of the list, so that nothing
- * depends on how the work was shared. Returns how many are left in young, or
- * -1, with young as it was, when it did nothing.
- */
-static Py_ssize_t
-parallel_move_unreachable(PyGC_Head *young, PyGC_Head *unreachable)
-{
-    static Py_ssize_t cap = 0;
-    static PyGC_Head **objs = NULL;
-    struct par_collect pc;
-    Py_ssize_t i, left;
-
-    if (parallel_for == NULL || long_lived_total < PARALLEL_LEAST)
-        return -1;
-    /* The last full collection's count and all since, with room to spare */
-    while ((pc.nobjs = objs ? par_gather(young, objs, cap) : -1) < 0) {
-        Py_ssize_t want = cap ? cap * 2 : long_lived_total * 2;
-        PyGC_Head **grown = want < INT_MAX / 2
-            ? realloc(objs, want * 2 * sizeof(*objs)) : NULL;
-        if (grown == NULL)
-            return -1;
-        objs = grown;
-        cap = want;
-    }
-    pc.objs = objs;
-    pc.blocks = NULL;
-    pc.failed = 0;
-    pc.look = malloc(pc.nobjs + 1);
-    if (pc.look == NULL)
-        return -1;
-
-    parallel_for(par_subtract_refs, &pc, pc.nobjs, PARALLEL_CHUNK);
-    parallel_for(par_mark_roots, &pc, pc.nobjs, PARALLEL_CHUNK);
-    while (pc.blocks != NULL && !pc.failed) {
-        struct par_block *b;
-        int n = 0;
-        for (b = pc.blocks; b != NULL; b = b->next)
-            n++;
-        pc.round = malloc(n * sizeof(*pc.round));
-        if (pc.round == NULL)
-            break;
-        n = 0;
-        for (b = pc.blocks; b != NULL; b = b->next)
-            pc.round[n++] = b;
-        pc.blocks = NULL;
-        parallel_for(par_mark_blocks, &pc, n, 1);
-        free(pc.round);
-    }
-    if (pc.failed || pc.blocks != NULL) {
-        /* Out of memory: the plain passes make it from the start */
-        while (pc.blocks != NULL) {
-            struct par_block *b = pc.blocks;
-            pc.blocks = b->next;
-            free(b);
-        }
-        for (i = 0; i < pc.nobjs; i++)
-            objs[i]->gc.gc_refs = GC_REACHABLE;
-        free(pc.look);
-        return -1;
-    }
-    parallel_for(par_find_looks, &pc, pc.nobjs, PARALLEL_CHUNK);
-
-    left = pc.nobjs;
-    for (i = 0; i < pc.nobjs; i++) {
-        PyGC_Head *gc;
-        if (!pc.look[i])
-            continue;
-        gc = objs[i];
-        if (gc->gc.gc_refs != GC_REACHABLE) {
-            gc_list_move(gc, unreachable);
-            gc->gc.gc_refs = GC_TENTATIVELY_UNREACHABLE;
-            left--;
-            continue;
-        }
-        _PyTuple_MaybeUntrack(FROM_GC(gc));
-        _PyDict_MaybeUntrack(FROM_GC(gc));
-        if (gc->gc.gc_refs == GC_UNTRACKED)
-            left--;
-    }
-    free(pc.look);
-    return left;
-}
-
-/* Return true if object has a finalization method.
- * CAUTION:  An instance of an old-style class has to be checked for a
- *__del__ method, and earlier versions of this used to call PyObject_HasAttr,
- * which in turn could call the class's __getattr__ hook (if any).  That
- * could invoke arbitrary Python code, mutating the object graph in arbitrary
- * ways, and that was the source of some excruciatingly subtle bugs.
- */
-static int
-has_finalizer(PyObject *op)
-{
-    if (PyInstance_Check(op)) {
-        assert(delstr != NULL);
-        return _PyInstance_Lookup(op, delstr) != NULL;
-    }
-    else if (PyType_HasFeature(op->ob_type, Py_TPFLAGS_HEAPTYPE))
-        return op->ob_type->tp_del != NULL;
-    else if (PyGen_CheckExact(op))
-        return PyGen_NeedsFinalizing((PyGenObject *)op);
-    else
-        return 0;
-}
-
-/* Try to untrack all currently tracked dictionaries */
-static void
-untrack_dicts(PyGC_Head *head)
-{
-    PyGC_Head *next, *gc = head->gc.gc_next;
-    while (gc != head) {
-        PyObject *op = FROM_GC(gc);
-        next = gc->gc.gc_next;
-        if (PyDict_CheckExact(op))
-            _PyDict_MaybeUntrack(op);
-        gc = next;
-    }
-}
-
-/* Move the objects in unreachable with __del__ methods into `finalizers`.
- * Objects moved into `finalizers` have gc_refs set to GC_REACHABLE; the
- * objects remaining in unreachable are left at GC_TENTATIVELY_UNREACHABLE.
- */
-static void
-move_finalizers(PyGC_Head *unreachable, PyGC_Head *finalizers)
-{
-    PyGC_Head *gc;
-    PyGC_Head *next;
-
-    /* March over unreachable.  Move objects with finalizers into
-     * `finalizers`.
-     */
-    for (gc = unreachable->gc.gc_next; gc != unreachable; gc = next) {
-        PyObject *op = FROM_GC(gc);
-
-        assert(IS_TENTATIVELY_UNREACHABLE(op));
-        next = gc->gc.gc_next;
-
-        if (has_finalizer(op)) {
-            gc_list_move(gc, finalizers);
-            gc->gc.gc_refs = GC_REACHABLE;
-        }
-    }
-}
-
-/* A traversal callback for move_finalizer_reachable. */
-static int
-visit_move(PyObject *op, PyGC_Head *tolist)
-{
-    if (PyObject_IS_GC(op)) {
-        if (IS_TENTATIVELY_UNREACHABLE(op)) {
-            PyGC_Head *gc = AS_GC(op);
-            gc_list_move(gc, tolist);
-            gc->gc.gc_refs = GC_REACHABLE;
-        }
-    }
-    return 0;
-}
-
-/* Move objects that are reachable from finalizers, from the unreachable set
- * into finalizers set.
- */
-static void
-move_finalizer_reachable(PyGC_Head *finalizers)
-{
-    traverseproc traverse;
-    PyGC_Head *gc = finalizers->gc.gc_next;
-    for (; gc != finalizers; gc = gc->gc.gc_next) {
-        /* Note that the finalizers list may grow during this. */
-        traverse = Py_TYPE(FROM_GC(gc))->tp_traverse;
-        (void) traverse(FROM_GC(gc),
-                        (visitproc)visit_move,
-                        (void *)finalizers);
-    }
-}
-
-/* Clear all weakrefs to unreachable objects, and if such a weakref has a
- * callback, invoke it if necessary.  Note that it's possible for such
- * weakrefs to be outside the unreachable set -- indeed, those are precisely
- * the weakrefs whose callbacks must be invoked.  See gc_weakref.txt for
- * overview & some details.  Some weakrefs with callbacks may be reclaimed
- * directly by this routine; the number reclaimed is the return value.  Other
- * weakrefs with callbacks may be moved into the `old` generation.  Objects
- * moved into `old` have gc_refs set to GC_REACHABLE; the objects remaining in
- * unreachable are left at GC_TENTATIVELY_UNREACHABLE.  When this returns,
- * no object in `unreachable` is weakly referenced anymore.
- */
-static int
-handle_weakrefs(PyGC_Head *unreachable, PyGC_Head *old)
-{
-    PyGC_Head *gc;
-    PyObject *op;               /* generally FROM_GC(gc) */
-    PyWeakReference *wr;        /* generally a cast of op */
-    PyGC_Head wrcb_to_call;     /* weakrefs with callbacks to call */
-    PyGC_Head *next;
-    int num_freed = 0;
-
-    gc_list_init(&wrcb_to_call);
-
-    /* Clear all weakrefs to the objects in unreachable.  If such a weakref
-     * also has a callback, move it into `wrcb_to_call` if the callback
-     * needs to be invoked.  Note that we cannot invoke any callbacks until
-     * all weakrefs to unreachable objects are cleared, lest the callback
-     * resurrect an unreachable object via a still-active weakref.  We
-     * make another pass over wrcb_to_call, invoking callbacks, after this
-     * pass completes.
-     */
-    for (gc = unreachable->gc.gc_next; gc != unreachable; gc = next) {
-        PyWeakReference **wrlist;
-
-        op = FROM_GC(gc);
-        assert(IS_TENTATIVELY_UNREACHABLE(op));
-        next = gc->gc.gc_next;
-
-        if (! PyType_SUPPORTS_WEAKREFS(Py_TYPE(op)))
-            continue;
-
-        /* It supports weakrefs.  Does it have any? */
-        wrlist = (PyWeakReference **)
-                                PyObject_GET_WEAKREFS_LISTPTR(op);
-
-        /* `op` may have some weakrefs.  March over the list, clear
-         * all the weakrefs, and move the weakrefs with callbacks
-         * that must be called into wrcb_to_call.
-         */
-        for (wr = *wrlist; wr != NULL; wr = *wrlist) {
-            PyGC_Head *wrasgc;                  /* AS_GC(wr) */
-
-            /* _PyWeakref_ClearRef clears the weakref but leaves
-             * the callback pointer intact.  Obscure:  it also
-             * changes *wrlist.
-             */
-            assert(wr->wr_object == op);
-            _PyWeakref_ClearRef(wr);
-            assert(wr->wr_object == Py_None);
-            if (wr->wr_callback == NULL)
-                continue;                       /* no callback */
-
-    /* Headache time.  `op` is going away, and is weakly referenced by
-     * `wr`, which has a callback.  Should the callback be invoked?  If wr
-     * is also trash, no:
-     *
-     * 1. There's no need to call it.  The object and the weakref are
-     *    both going away, so it's legitimate to pretend the weakref is
-     *    going away first.  The user has to ensure a weakref outlives its
-     *    referent if they want a guarantee that the wr callback will get
-     *    invoked.
-     *
-     * 2. It may be catastrophic to call it.  If the callback is also in
-     *    cyclic trash (CT), then although the CT is unreachable from
-     *    outside the current generation, CT may be reachable from the
-     *    callback.  Then the callback could resurrect insane objects.
-     *
-     * Since the callback is never needed and may be unsafe in this case,
-     * wr is simply left in the unreachable set.  Note that because we
-     * already called _PyWeakref_ClearRef(wr), its callback will never
-     * trigger.
-     *
-     * OTOH, if wr isn't part of CT, we should invoke the callback:  the
-     * weakref outlived the trash.  Note that since wr isn't CT in this
-     * case, its callback can't be CT either -- wr acted as an external
-     * root to this generation, and therefore its callback did too.  So
-     * nothing in CT is reachable from the callback either, so it's hard
-     * to imagine how calling it later could create a problem for us.  wr
-     * is moved to wrcb_to_call in this case.
-     */
-            if (IS_TENTATIVELY_UNREACHABLE(wr))
-                continue;
-            assert(IS_REACHABLE(wr));
-
-            /* Create a new reference so that wr can't go away
-             * before we can process it again.
-             */
-            Py_INCREF(wr);
-
-            /* Move wr to wrcb_to_call, for the next pass. */
-            wrasgc = AS_GC(wr);
-            assert(wrasgc != next); /* wrasgc is reachable, but
-                                       next isn't, so they can't
-                                       be the same */
-            gc_list_move(wrasgc, &wrcb_to_call);
-        }
-    }
-
-    /* Invoke the callbacks we decided to honor.  It's safe to invoke them
-     * because they can't reference unreachable objects.
-     */
-    while (! gc_list_is_empty(&wrcb_to_call)) {
-        PyObject *temp;
-        PyObject *callback;
-
-        gc = wrcb_to_call.gc.gc_next;
-        op = FROM_GC(gc);
-        assert(IS_REACHABLE(op));
-        assert(PyWeakref_Check(op));
-        wr = (PyWeakReference *)op;
-        callback = wr->wr_callback;
-        assert(callback != NULL);
-
-        /* copy-paste of weakrefobject.c's handle_callback() */
-        temp = PyObject_CallFunctionObjArgs(callback, wr, NULL);
-        if (temp == NULL)
-            PyErr_WriteUnraisable(callback);
-        else
-            Py_DECREF(temp);
-
-        /* Give up the reference we created in the first pass.  When
-         * op's refcount hits 0 (which it may or may not do right now),
-         * op's tp_dealloc will decref op->wr_callback too.  Note
-         * that the refcount probably will hit 0 now, and because this
-         * weakref was reachable to begin with, gc didn't already
-         * add it to its count of freed objects.  Example:  a reachable
-         * weak value dict maps some key to this reachable weakref.
-         * The callback removes this key->weakref mapping from the
-         * dict, leaving no other references to the weakref (excepting
-         * ours).
-         */
-        Py_DECREF(op);
-        if (wrcb_to_call.gc.gc_next == gc) {
-            /* object is still alive -- move it */
-            gc_list_move(gc, old);
-        }
-        else
-            ++num_freed;
-    }
-
-    return num_freed;
-}
-
-static void
-debug_instance(char *msg, PyInstanceObject *inst)
-{
-    char *cname;
-    /* simple version of instance_repr */
-    PyObject *classname = inst->in_class->cl_name;
-    if (classname != NULL && PyString_Check(classname))
-        cname = PyString_AsString(classname);
-    else
-        cname = "?";
-    PySys_WriteStderr("gc: %.100s <%.100s instance at %p>\n",
-                      msg, cname, inst);
-}
-
-static void
-debug_cycle(char *msg, PyObject *op)
-{
-    if ((debug & DEBUG_INSTANCES) && PyInstance_Check(op)) {
-        debug_instance(msg, (PyInstanceObject *)op);
-    }
-    else if (debug & DEBUG_OBJECTS) {
-        PySys_WriteStderr("gc: %.100s <%.100s %p>\n",
-                          msg, Py_TYPE(op)->tp_name, op);
-    }
-}
-
-/* Handle uncollectable garbage (cycles with finalizers, and stuff reachable
- * only from such cycles).
- * If DEBUG_SAVEALL, all objects in finalizers are appended to the module
- * garbage list (a Python list), else only the objects in finalizers with
- * __del__ methods are appended to garbage.  All objects in finalizers are
- * merged into the old list regardless.
- */
-static void
-handle_finalizers(PyGC_Head *finalizers, PyGC_Head *old)
-{
-    PyGC_Head *gc = finalizers->gc.gc_next;
-
-    if (garbage == NULL) {
-        garbage = PyList_New(0);
-        if (garbage == NULL)
-            Py_FatalError("gc couldn't create gc.garbage list");
-    }
-    for (; gc != finalizers; gc = gc->gc.gc_next) {
-        PyObject *op = FROM_GC(gc);
-
-        if ((debug & DEBUG_SAVEALL) || has_finalizer(op)) {
-            if (PyList_Append(garbage, op) < 0)
-                break;
-        }
-    }
-
-    gc_list_merge(finalizers, old);
-}
-
-/* Break reference cycles by clearing the containers involved.  This is
- * tricky business as the lists can be changing and we don't know which
- * objects may be freed.  It is possible I screwed something up here.
- */
-static void
-delete_garbage(PyGC_Head *collectable, PyGC_Head *old)
-{
-    inquiry clear;
-
-    while (!gc_list_is_empty(collectable)) {
-        PyGC_Head *gc = collectable->gc.gc_next;
-        PyObject *op = FROM_GC(gc);
-
-        assert(IS_TENTATIVELY_UNREACHABLE(op));
-        if (debug & DEBUG_SAVEALL) {
-            PyList_Append(garbage, op);
-        }
-        else {
-            if ((clear = Py_TYPE(op)->tp_clear) != NULL) {
-                Py_INCREF(op);
-                clear(op);
-                Py_DECREF(op);
-            }
-        }
-        if (collectable->gc.gc_next == gc) {
-            /* object is still alive, move it, it may die later */
-            gc_list_move(gc, old);
-            gc->gc.gc_refs = GC_REACHABLE;
-        }
-    }
-}
-
-/* Clear all free lists
- * All free lists are cleared during the collection of the highest generation.
- * Allocated items in the free list may keep a pymalloc arena occupied.
- * Clearing the free lists may give back memory to the OS earlier.
- */
-static void
-clear_freelists(void)
-{
-    (void)PyMethod_ClearFreeList();
-    (void)PyFrame_ClearFreeList();
-    (void)PyCFunction_ClearFreeList();
-    (void)PyTuple_ClearFreeList();
-#ifdef Py_USING_UNICODE
-    (void)PyUnicode_ClearFreeList();
+#ifndef Py_GIL_DISABLED
+    return Py_BuildValue("(iii)",
+                         gcstate->generations[0].count,
+                         gcstate->generations[1].count,
+                         gcstate->generations[2].count);
+#else
+    return Py_BuildValue("(iii)",
+                         young,
+                         gcstate->old[0].count,
+                         gcstate->old[1].count);
 #endif
-    (void)PyInt_ClearFreeList();
-    (void)PyFloat_ClearFreeList();
 }
 
-static double
-get_time(void)
-{
-    double result = 0;
-    if (tmod != NULL) {
-        PyObject *f = PyObject_CallMethod(tmod, "time", NULL);
-        if (f == NULL) {
-            PyErr_Clear();
-        }
-        else {
-            if (PyFloat_Check(f))
-                result = PyFloat_AsDouble(f);
-            Py_DECREF(f);
-        }
-    }
-    return result;
-}
+/*[clinic input]
+gc.get_referrers
 
-/* This is the main function.  Read this to understand how the
- * collection process works. */
-static Py_ssize_t
-collect(int generation)
-{
-    Py_ssize_t left; /* objects the parallel passes left in young, or -1 */
-    int i;
-    Py_ssize_t m = 0; /* # objects collected */
-    Py_ssize_t n = 0; /* # unreachable objects that couldn't be collected */
-    PyGC_Head *young; /* the generation we are examining */
-    PyGC_Head *old; /* next older generation */
-    PyGC_Head unreachable; /* non-problematic unreachable trash */
-    PyGC_Head finalizers;  /* objects with, & reachable from, __del__ */
-    PyGC_Head *gc;
-    double t1 = 0.0;
+    *objs: tuple
 
-    if (delstr == NULL) {
-        delstr = PyString_InternFromString("__del__");
-        if (delstr == NULL)
-            Py_FatalError("gc couldn't allocate \"__del__\"");
-    }
-
-    if (debug & DEBUG_STATS) {
-        PySys_WriteStderr("gc: collecting generation %d...\n",
-                          generation);
-        PySys_WriteStderr("gc: objects in each generation:");
-        for (i = 0; i < NUM_GENERATIONS; i++)
-            PySys_WriteStderr(" %" PY_FORMAT_SIZE_T "d",
-                              gc_list_size(GEN_HEAD(i)));
-        t1 = get_time();
-        PySys_WriteStderr("\n");
-    }
-
-    /* update collection and allocation counters */
-    if (generation+1 < NUM_GENERATIONS)
-        generations[generation+1].count += 1;
-    for (i = 0; i <= generation; i++)
-        generations[i].count = 0;
-
-    /* merge younger generations with one we are currently collecting */
-    for (i = 0; i < generation; i++) {
-        gc_list_merge(GEN_HEAD(i), GEN_HEAD(generation));
-    }
-
-    /* handy references */
-    young = GEN_HEAD(generation);
-    if (generation < NUM_GENERATIONS-1)
-        old = GEN_HEAD(generation+1);
-    else
-        old = young;
-
-    /* Using ob_refcnt and gc_refs, calculate which objects in the
-     * container set are reachable from outside the set (i.e., have a
-     * refcount greater than 0 when all the references within the
-     * set are taken into account).
-     */
-    gc_list_init(&unreachable);
-    left = -1;
-    if (generation == NUM_GENERATIONS - 1)
-        left = parallel_move_unreachable(young, &unreachable);
-    if (left < 0) {
-        update_refs(young);
-        subtract_refs(young);
-
-        /* Leave everything reachable from outside young in young, and move
-         * everything else (in young) to unreachable.
-         * NOTE:  This used to move the reachable objects into a reachable
-         * set instead.  But most things usually turn out to be reachable,
-         * so it's more efficient to move the unreachable things.
-         */
-        move_unreachable(young, &unreachable);
-    }
-
-    /* Move reachable objects to next generation. */
-    if (young != old) {
-        if (generation == NUM_GENERATIONS - 2) {
-            long_lived_pending += gc_list_size(young);
-        }
-        gc_list_merge(young, old);
-    }
-    else {
-        /* We only untrack dicts in full collections, to avoid quadratic
-           dict build-up. See issue #14775. */
-        if (left < 0)
-            untrack_dicts(young);
-        long_lived_pending = 0;
-        long_lived_total = left < 0 ? gc_list_size(young) : left;
-    }
-
-    /* All objects in unreachable are trash, but objects reachable from
-     * finalizers can't safely be deleted.  Python programmers should take
-     * care not to create such things.  For Python, finalizers means
-     * instance objects with __del__ methods.  Weakrefs with callbacks
-     * can also call arbitrary Python code but they will be dealt with by
-     * handle_weakrefs().
-     */
-    gc_list_init(&finalizers);
-    move_finalizers(&unreachable, &finalizers);
-    /* finalizers contains the unreachable objects with a finalizer;
-     * unreachable objects reachable *from* those are also uncollectable,
-     * and we move those into the finalizers list too.
-     */
-    move_finalizer_reachable(&finalizers);
-
-    /* Collect statistics on collectable objects found and print
-     * debugging information.
-     */
-    for (gc = unreachable.gc.gc_next; gc != &unreachable;
-                    gc = gc->gc.gc_next) {
-        m++;
-        if (debug & DEBUG_COLLECTABLE) {
-            debug_cycle("collectable", FROM_GC(gc));
-        }
-    }
-
-    /* Clear weakrefs and invoke callbacks as necessary. */
-    m += handle_weakrefs(&unreachable, old);
-
-    /* Call tp_clear on objects in the unreachable set.  This will cause
-     * the reference cycles to be broken.  It may also cause some objects
-     * in finalizers to be freed.
-     */
-    delete_garbage(&unreachable, old);
-
-    /* Collect statistics on uncollectable objects found and print
-     * debugging information. */
-    for (gc = finalizers.gc.gc_next;
-         gc != &finalizers;
-         gc = gc->gc.gc_next) {
-        n++;
-        if (debug & DEBUG_UNCOLLECTABLE)
-            debug_cycle("uncollectable", FROM_GC(gc));
-    }
-    if (debug & DEBUG_STATS) {
-        double t2 = get_time();
-        if (m == 0 && n == 0)
-            PySys_WriteStderr("gc: done");
-        else
-            PySys_WriteStderr(
-                "gc: done, "
-                "%" PY_FORMAT_SIZE_T "d unreachable, "
-                "%" PY_FORMAT_SIZE_T "d uncollectable",
-                n+m, n);
-        if (t1 && t2) {
-            PySys_WriteStderr(", %.4fs elapsed", t2-t1);
-        }
-        PySys_WriteStderr(".\n");
-    }
-
-    /* Append instances in the uncollectable set to a Python
-     * reachable list of garbage.  The programmer has to deal with
-     * this if they insist on creating this type of structure.
-     */
-    handle_finalizers(&finalizers, old);
-
-    /* Clear free list only during the collection of the highest
-     * generation */
-    if (generation == NUM_GENERATIONS-1) {
-        clear_freelists();
-    }
-
-    if (PyErr_Occurred()) {
-        if (gc_str == NULL)
-            gc_str = PyString_FromString("garbage collection");
-        PyErr_WriteUnraisable(gc_str);
-        Py_FatalError("unexpected exception during garbage collection");
-    }
-    return n+m;
-}
-
-static Py_ssize_t
-collect_generations(void)
-{
-    int i;
-    Py_ssize_t n = 0;
-
-    /* Find the oldest generation (highest numbered) where the count
-     * exceeds the threshold.  Objects in the that generation and
-     * generations younger than it will be collected. */
-    for (i = NUM_GENERATIONS-1; i >= 0; i--) {
-        if (generations[i].count > generations[i].threshold) {
-            /* Avoid quadratic performance degradation in number
-               of tracked objects. See comments at the beginning
-               of this file, and issue #4074.
-            */
-            if (i == NUM_GENERATIONS - 1
-                && long_lived_pending < long_lived_total / 4)
-                continue;
-            n = collect(i);
-            break;
-        }
-    }
-    return n;
-}
-
-PyDoc_STRVAR(gc_enable__doc__,
-"enable() -> None\n"
-"\n"
-"Enable automatic garbage collection.\n");
+Return the list of objects that directly refer to any of 'objs'.
+[clinic start generated code]*/
 
 static PyObject *
-gc_enable(PyObject *self, PyObject *noargs)
+gc_get_referrers_impl(PyObject *module, PyObject *objs)
+/*[clinic end generated code: output=929d6dff26f609b9 input=9102be7ebee69ee3]*/
 {
-    enabled = 1;
-    Py_INCREF(Py_None);
-    return Py_None;
-}
-
-PyDoc_STRVAR(gc_disable__doc__,
-"disable() -> None\n"
-"\n"
-"Disable automatic garbage collection.\n");
-
-static PyObject *
-gc_disable(PyObject *self, PyObject *noargs)
-{
-    enabled = 0;
-    Py_INCREF(Py_None);
-    return Py_None;
-}
-
-PyDoc_STRVAR(gc_isenabled__doc__,
-"isenabled() -> status\n"
-"\n"
-"Returns true if automatic garbage collection is enabled.\n");
-
-static PyObject *
-gc_isenabled(PyObject *self, PyObject *noargs)
-{
-    return PyBool_FromLong((long)enabled);
-}
-
-PyDoc_STRVAR(gc_collect__doc__,
-"collect([generation]) -> n\n"
-"\n"
-"With no arguments, run a full collection.  The optional argument\n"
-"may be an integer specifying which generation to collect.  A ValueError\n"
-"is raised if the generation number is invalid.\n\n"
-"The number of unreachable objects is returned.\n");
-
-static PyObject *
-gc_collect(PyObject *self, PyObject *args, PyObject *kws)
-{
-    static char *keywords[] = {"generation", NULL};
-    int genarg = NUM_GENERATIONS - 1;
-    Py_ssize_t n;
-
-    if (!PyArg_ParseTupleAndKeywords(args, kws, "|i", keywords, &genarg))
-        return NULL;
-
-    else if (genarg < 0 || genarg >= NUM_GENERATIONS) {
-        PyErr_SetString(PyExc_ValueError, "invalid generation");
+    if (PySys_Audit("gc.get_referrers", "(O)", objs) < 0) {
         return NULL;
     }
 
-    if (collecting)
-        n = 0; /* already collecting, don't do anything */
-    else {
-        collecting = 1;
-        n = collect(genarg);
-        collecting = 0;
-    }
-
-    return PyInt_FromSsize_t(n);
-}
-
-PyDoc_STRVAR(gc_set_debug__doc__,
-"set_debug(flags) -> None\n"
-"\n"
-"Set the garbage collection debugging flags. Debugging information is\n"
-"written to sys.stderr.\n"
-"\n"
-"flags is an integer and can have the following bits turned on:\n"
-"\n"
-"  DEBUG_STATS - Print statistics during collection.\n"
-"  DEBUG_COLLECTABLE - Print collectable objects found.\n"
-"  DEBUG_UNCOLLECTABLE - Print unreachable but uncollectable objects found.\n"
-"  DEBUG_INSTANCES - Print instance objects.\n"
-"  DEBUG_OBJECTS - Print objects other than instances.\n"
-"  DEBUG_SAVEALL - Save objects to gc.garbage rather than freeing them.\n"
-"  DEBUG_LEAK - Debug leaking programs (everything but STATS).\n");
-
-static PyObject *
-gc_set_debug(PyObject *self, PyObject *args)
-{
-    if (!PyArg_ParseTuple(args, "i:set_debug", &debug))
-        return NULL;
-
-    Py_INCREF(Py_None);
-    return Py_None;
-}
-
-PyDoc_STRVAR(gc_get_debug__doc__,
-"get_debug() -> flags\n"
-"\n"
-"Get the garbage collection debugging flags.\n");
-
-static PyObject *
-gc_get_debug(PyObject *self, PyObject *noargs)
-{
-    return Py_BuildValue("i", debug);
-}
-
-PyDoc_STRVAR(gc_set_thresh__doc__,
-"set_threshold(threshold0, [threshold1, threshold2]) -> None\n"
-"\n"
-"Sets the collection thresholds.  Setting threshold0 to zero disables\n"
-"collection.\n");
-
-static PyObject *
-gc_set_thresh(PyObject *self, PyObject *args)
-{
-    int i;
-    if (!PyArg_ParseTuple(args, "i|ii:set_threshold",
-                          &generations[0].threshold,
-                          &generations[1].threshold,
-                          &generations[2].threshold))
-        return NULL;
-    for (i = 2; i < NUM_GENERATIONS; i++) {
-        /* generations higher than 2 get the same threshold */
-        generations[i].threshold = generations[2].threshold;
-    }
-
-    Py_INCREF(Py_None);
-    return Py_None;
-}
-
-PyDoc_STRVAR(gc_get_thresh__doc__,
-"get_threshold() -> (threshold0, threshold1, threshold2)\n"
-"\n"
-"Return the current collection thresholds\n");
-
-static PyObject *
-gc_get_thresh(PyObject *self, PyObject *noargs)
-{
-    return Py_BuildValue("(iii)",
-                         generations[0].threshold,
-                         generations[1].threshold,
-                         generations[2].threshold);
-}
-
-PyDoc_STRVAR(gc_get_count__doc__,
-"get_count() -> (count0, count1, count2)\n"
-"\n"
-"Return the current collection counts\n");
-
-static PyObject *
-gc_get_count(PyObject *self, PyObject *noargs)
-{
-    return Py_BuildValue("(iii)",
-                         generations[0].count,
-                         generations[1].count,
-                         generations[2].count);
-}
-
-static int
-referrersvisit(PyObject* obj, PyObject *objs)
-{
-    Py_ssize_t i;
-    for (i = 0; i < PyTuple_GET_SIZE(objs); i++)
-        if (PyTuple_GET_ITEM(objs, i) == obj)
-            return 1;
-    return 0;
-}
-
-static int
-gc_referrers_for(PyObject *objs, PyGC_Head *list, PyObject *resultlist)
-{
-    PyGC_Head *gc;
-    PyObject *obj;
-    traverseproc traverse;
-    for (gc = list->gc.gc_next; gc != list; gc = gc->gc.gc_next) {
-        obj = FROM_GC(gc);
-        traverse = Py_TYPE(obj)->tp_traverse;
-        if (obj == objs || obj == resultlist)
-            continue;
-        if (traverse(obj, (visitproc)referrersvisit, objs)) {
-            if (PyList_Append(resultlist, obj) < 0)
-                return 0; /* error */
-        }
-    }
-    return 1; /* no error */
-}
-
-PyDoc_STRVAR(gc_get_referrers__doc__,
-"get_referrers(*objs) -> list\n\
-Return the list of objects that directly refer to any of objs.");
-
-static PyObject *
-gc_get_referrers(PyObject *self, PyObject *args)
-{
-    int i;
-    PyObject *result = PyList_New(0);
-    if (!result) return NULL;
-
-    for (i = 0; i < NUM_GENERATIONS; i++) {
-        if (!(gc_referrers_for(args, GEN_HEAD(i), result))) {
-            Py_DECREF(result);
-            return NULL;
-        }
-    }
-    return result;
+    PyInterpreterState *interp = _PyInterpreterState_GET();
+    return _PyGC_GetReferrers(interp, objs);
 }
 
 /* Append obj to list; return true if error (out of memory), false if OK. */
 static int
-referentsvisit(PyObject *obj, PyObject *list)
+referentsvisit(PyObject *obj, void *arg)
 {
+    PyObject *list = arg;
     return PyList_Append(list, obj) < 0;
 }
 
-PyDoc_STRVAR(gc_get_referents__doc__,
-"get_referents(*objs) -> list\n\
-Return the list of objects that are directly referred to by objs.");
+static int
+append_referrents(PyObject *result, PyObject *args)
+{
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(args); i++) {
+        PyObject *obj = PyTuple_GET_ITEM(args, i);
+        if (!_PyObject_IS_GC(obj)) {
+            continue;
+        }
+
+        traverseproc traverse = Py_TYPE(obj)->tp_traverse;
+        if (!traverse) {
+            continue;
+        }
+        if (traverse(obj, referentsvisit, result)) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/*[clinic input]
+gc.get_referents
+
+    *objs: tuple
+
+Return the list of objects that are directly referred to by 'objs'.
+[clinic start generated code]*/
 
 static PyObject *
-gc_get_referents(PyObject *self, PyObject *args)
+gc_get_referents_impl(PyObject *module, PyObject *objs)
+/*[clinic end generated code: output=6dfde40cd1588e1d input=55c078a6d0248fe0]*/
 {
-    Py_ssize_t i;
+    if (PySys_Audit("gc.get_referents", "(O)", objs) < 0) {
+        return NULL;
+    }
+    PyInterpreterState *interp = _PyInterpreterState_GET();
     PyObject *result = PyList_New(0);
 
-    if (result == NULL)
+    if (result == NULL) {
         return NULL;
-
-    for (i = 0; i < PyTuple_GET_SIZE(args); i++) {
-        traverseproc traverse;
-        PyObject *obj = PyTuple_GET_ITEM(args, i);
-
-        if (! PyObject_IS_GC(obj))
-            continue;
-        traverse = Py_TYPE(obj)->tp_traverse;
-        if (! traverse)
-            continue;
-        if (traverse(obj, (visitproc)referentsvisit, result)) {
-            Py_DECREF(result);
-            return NULL;
-        }
     }
+
+    // NOTE: stop the world is a no-op in default build
+    _PyEval_StopTheWorld(interp);
+    int err = append_referrents(result, objs);
+    _PyEval_StartTheWorld(interp);
+
+    if (err < 0) {
+        Py_CLEAR(result);
+    }
+
     return result;
 }
 
-PyDoc_STRVAR(gc_get_objects__doc__,
-"get_objects() -> [...]\n"
-"\n"
-"Return a list of objects tracked by the collector (excluding the list\n"
-"returned).\n");
+/*[clinic input]
+@permit_long_summary
+gc.get_objects
+    generation: Py_ssize_t(accept={int, NoneType}, c_default="-1") = None
+        Generation to extract the objects from.
+
+Return a list of objects tracked by the collector (excluding the list returned).
+
+If generation is not None, return only the objects tracked by the
+collector that are in that generation.
+[clinic start generated code]*/
 
 static PyObject *
-gc_get_objects(PyObject *self, PyObject *noargs)
+gc_get_objects_impl(PyObject *module, Py_ssize_t generation)
+/*[clinic end generated code: output=48b35fea4ba6cb0e input=89bca0d4a64e0135]*/
+{
+    if (PySys_Audit("gc.get_objects", "n", generation) < 0) {
+        return NULL;
+    }
+
+    if (generation >= NUM_GENERATIONS) {
+        return PyErr_Format(PyExc_ValueError,
+                            "generation parameter must be less than the number of "
+                            "available generations (%i)",
+                            NUM_GENERATIONS);
+    }
+
+    if (generation < -1) {
+        PyErr_SetString(PyExc_ValueError,
+                        "generation parameter cannot be negative");
+        return NULL;
+    }
+
+    PyInterpreterState *interp = _PyInterpreterState_GET();
+    return _PyGC_GetObjects(interp, (int)generation);
+}
+
+/*[clinic input]
+gc.get_stats
+
+Return a list of dictionaries containing per-generation statistics.
+[clinic start generated code]*/
+
+static PyObject *
+gc_get_stats_impl(PyObject *module)
+/*[clinic end generated code: output=a8ab1d8a5d26f3ab input=1ef4ed9d17b1a470]*/
 {
     int i;
-    PyObject* result;
+    struct gc_generation_stats stats[NUM_GENERATIONS], *st;
 
-    result = PyList_New(0);
+    /* To get consistent values despite allocations while constructing
+       the result list, we use a snapshot of the running stats. */
+    GCState *gcstate = get_gc_state();
+    stats[0] = gcstate->generation_stats->young.items[gcstate->generation_stats->young.index];
+    stats[1] = gcstate->generation_stats->old[0].items[gcstate->generation_stats->old[0].index];
+    stats[2] = gcstate->generation_stats->old[1].items[gcstate->generation_stats->old[1].index];
+
+    PyObject *result = PyList_New(0);
     if (result == NULL)
         return NULL;
+
     for (i = 0; i < NUM_GENERATIONS; i++) {
-        if (append_objects(result, GEN_HEAD(i))) {
-            Py_DECREF(result);
-            return NULL;
+        PyObject *dict;
+        st = &stats[i];
+        dict = Py_BuildValue("{snsnsnsnsd}",
+                             "collections", st->collections,
+                             "collected", st->collected,
+                             "uncollectable", st->uncollectable,
+                             "candidates", st->candidates,
+                             "duration", st->duration
+                            );
+        if (dict == NULL)
+            goto error;
+        if (PyList_Append(result, dict)) {
+            Py_DECREF(dict);
+            goto error;
         }
+        Py_DECREF(dict);
     }
     return result;
+
+error:
+    Py_XDECREF(result);
+    return NULL;
 }
 
-PyDoc_STRVAR(gc_is_tracked__doc__,
-"is_tracked(obj) -> bool\n"
-"\n"
-"Returns true if the object is tracked by the garbage collector.\n"
-"Simple atomic objects will return false.\n"
-);
+
+/*[clinic input]
+gc.is_tracked -> bool
+
+    obj: object
+    /
+
+Returns true if the object is tracked by the garbage collector.
+
+Simple atomic objects will return false.
+[clinic start generated code]*/
+
+static int
+gc_is_tracked_impl(PyObject *module, PyObject *obj)
+/*[clinic end generated code: output=91c8d086b7f47a33 input=423b98ec680c3126]*/
+{
+    return PyObject_GC_IsTracked(obj);
+}
+
+/*[clinic input]
+gc.is_finalized -> bool
+
+    obj: object
+    /
+
+Returns true if the object has been already finalized by the GC.
+[clinic start generated code]*/
+
+static int
+gc_is_finalized_impl(PyObject *module, PyObject *obj)
+/*[clinic end generated code: output=401ff5d6fc660429 input=ca4d111c8f8c4e3a]*/
+{
+    return PyObject_GC_IsFinalized(obj);
+}
+
+/*[clinic input]
+@permit_long_summary
+gc.freeze
+
+Freeze all current tracked objects and ignore them for future collections.
+
+This can be used before a POSIX fork() call to make the gc copy-on-write
+friendly.
+Note: collection before a POSIX fork() call may free pages for future
+allocation which can cause copy-on-write.
+[clinic start generated code]*/
 
 static PyObject *
-gc_is_tracked(PyObject *self, PyObject *obj)
+gc_freeze_impl(PyObject *module)
+/*[clinic end generated code: output=502159d9cdc4c139 input=02674706fc9c0de6]*/
 {
-    PyObject *result;
+    PyInterpreterState *interp = _PyInterpreterState_GET();
+    _PyGC_Freeze(interp);
+    Py_RETURN_NONE;
+}
 
-    if (PyObject_IS_GC(obj) && IS_TRACKED(obj))
-        result = Py_True;
-    else
-        result = Py_False;
-    Py_INCREF(result);
-    return result;
+/*[clinic input]
+gc.unfreeze
+
+Unfreeze all objects in the permanent generation.
+
+Put all objects in the permanent generation back into oldest generation.
+[clinic start generated code]*/
+
+static PyObject *
+gc_unfreeze_impl(PyObject *module)
+/*[clinic end generated code: output=1c15f2043b25e169 input=2dd52b170f4cef6c]*/
+{
+    PyInterpreterState *interp = _PyInterpreterState_GET();
+    _PyGC_Unfreeze(interp);
+    Py_RETURN_NONE;
+}
+
+/*[clinic input]
+gc.get_freeze_count -> Py_ssize_t
+
+Return the number of objects in the permanent generation.
+[clinic start generated code]*/
+
+static Py_ssize_t
+gc_get_freeze_count_impl(PyObject *module)
+/*[clinic end generated code: output=61cbd9f43aa032e1 input=45ffbc65cfe2a6ed]*/
+{
+    PyInterpreterState *interp = _PyInterpreterState_GET();
+    return _PyGC_GetFreezeCount(interp);
 }
 
 
@@ -1683,297 +506,87 @@ PyDoc_STRVAR(gc__doc__,
 "isenabled() -- Returns true if automatic collection is enabled.\n"
 "collect() -- Do a full collection right now.\n"
 "get_count() -- Return the current collection counts.\n"
+"get_stats() -- Return list of dictionaries containing per-generation stats.\n"
 "set_debug() -- Set debugging flags.\n"
 "get_debug() -- Get debugging flags.\n"
 "set_threshold() -- Set the collection thresholds.\n"
-"get_threshold() -- Return the current the collection thresholds.\n"
+"get_threshold() -- Return the current collection thresholds.\n"
 "get_objects() -- Return a list of all objects tracked by the collector.\n"
 "is_tracked() -- Returns true if a given object is tracked.\n"
+"is_finalized() -- Returns true if a given object has been already finalized.\n"
 "get_referrers() -- Return the list of objects that refer to an object.\n"
-"get_referents() -- Return the list of objects that an object refers to.\n");
+"get_referents() -- Return the list of objects that an object refers to.\n"
+"freeze() -- Freeze all tracked objects and ignore them for future collections.\n"
+"unfreeze() -- Unfreeze all objects in the permanent generation.\n"
+"get_freeze_count() -- Return the number of objects in the permanent generation.\n");
 
 static PyMethodDef GcMethods[] = {
-    {"enable",             gc_enable,     METH_NOARGS,  gc_enable__doc__},
-    {"disable",            gc_disable,    METH_NOARGS,  gc_disable__doc__},
-    {"isenabled",          gc_isenabled,  METH_NOARGS,  gc_isenabled__doc__},
-    {"set_debug",          gc_set_debug,  METH_VARARGS, gc_set_debug__doc__},
-    {"get_debug",          gc_get_debug,  METH_NOARGS,  gc_get_debug__doc__},
-    {"get_count",          gc_get_count,  METH_NOARGS,  gc_get_count__doc__},
-    {"set_threshold",  gc_set_thresh, METH_VARARGS, gc_set_thresh__doc__},
-    {"get_threshold",  gc_get_thresh, METH_NOARGS,  gc_get_thresh__doc__},
-    {"collect",            (PyCFunction)gc_collect,
-        METH_VARARGS | METH_KEYWORDS,           gc_collect__doc__},
-    {"get_objects",    gc_get_objects,METH_NOARGS,  gc_get_objects__doc__},
-    {"is_tracked",     gc_is_tracked, METH_O,       gc_is_tracked__doc__},
-    {"get_referrers",  gc_get_referrers, METH_VARARGS,
-        gc_get_referrers__doc__},
-    {"get_referents",  gc_get_referents, METH_VARARGS,
-        gc_get_referents__doc__},
+    GC_ENABLE_METHODDEF
+    GC_DISABLE_METHODDEF
+    GC_ISENABLED_METHODDEF
+    GC_SET_DEBUG_METHODDEF
+    GC_GET_DEBUG_METHODDEF
+    GC_GET_COUNT_METHODDEF
+    GC_SET_THRESHOLD_METHODDEF
+    GC_GET_THRESHOLD_METHODDEF
+    GC_COLLECT_METHODDEF
+    GC_GET_OBJECTS_METHODDEF
+    GC_GET_STATS_METHODDEF
+    GC_IS_TRACKED_METHODDEF
+    GC_IS_FINALIZED_METHODDEF
+    GC_GET_REFERRERS_METHODDEF
+    GC_GET_REFERENTS_METHODDEF
+    GC_FREEZE_METHODDEF
+    GC_UNFREEZE_METHODDEF
+    GC_GET_FREEZE_COUNT_METHODDEF
     {NULL,      NULL}           /* Sentinel */
 };
 
-PyMODINIT_FUNC
-initgc(void)
+static int
+gcmodule_exec(PyObject *module)
 {
-    PyObject *m;
+    GCState *gcstate = get_gc_state();
 
-    m = Py_InitModule4("gc",
-                          GcMethods,
-                          gc__doc__,
-                          NULL,
-                          PYTHON_API_VERSION);
-    if (m == NULL)
-        return;
-
-    if (garbage == NULL) {
-        garbage = PyList_New(0);
-        if (garbage == NULL)
-            return;
+    /* garbage and callbacks are initialized by _PyGC_Init() early in
+     * interpreter lifecycle. */
+    assert(gcstate->garbage != NULL);
+    if (PyModule_AddObjectRef(module, "garbage", gcstate->garbage) < 0) {
+        return -1;
     }
-    Py_INCREF(garbage);
-    if (PyModule_AddObject(m, "garbage", garbage) < 0)
-        return;
-
-    /* Importing can't be done in collect() because collect()
-     * can be called via PyGC_Collect() in Py_Finalize().
-     * This wouldn't be a problem, except that <initialized> is
-     * reset to 0 before calling collect which trips up
-     * the import and triggers an assertion.
-     */
-    if (tmod == NULL) {
-        tmod = PyImport_ImportModuleNoBlock("time");
-        if (tmod == NULL)
-            PyErr_Clear();
+    assert(gcstate->callbacks != NULL);
+    if (PyModule_AddObjectRef(module, "callbacks", gcstate->callbacks) < 0) {
+        return -1;
     }
 
-#define ADD_INT(NAME) if (PyModule_AddIntConstant(m, #NAME, NAME) < 0) return
+#define ADD_INT(NAME) if (PyModule_AddIntConstant(module, #NAME, _PyGC_ ## NAME) < 0) { return -1; }
     ADD_INT(DEBUG_STATS);
     ADD_INT(DEBUG_COLLECTABLE);
     ADD_INT(DEBUG_UNCOLLECTABLE);
-    ADD_INT(DEBUG_INSTANCES);
-    ADD_INT(DEBUG_OBJECTS);
     ADD_INT(DEBUG_SAVEALL);
     ADD_INT(DEBUG_LEAK);
 #undef ADD_INT
+    return 0;
 }
 
-void
-PyGC_SetParallelFor(PyGC_ParallelFor func)
+static PyModuleDef_Slot gcmodule_slots[] = {
+    _Py_ABI_SLOT,
+    {Py_mod_exec, gcmodule_exec},
+    {Py_mod_multiple_interpreters, Py_MOD_PER_INTERPRETER_GIL_SUPPORTED},
+    {Py_mod_gil, Py_MOD_GIL_NOT_USED},
+    {0, NULL}
+};
+
+static struct PyModuleDef gcmodule = {
+    PyModuleDef_HEAD_INIT,
+    .m_name = "gc",
+    .m_doc = gc__doc__,
+    .m_size = 0,  // per interpreter state, see: get_gc_state()
+    .m_methods = GcMethods,
+    .m_slots = gcmodule_slots
+};
+
+PyMODINIT_FUNC
+PyInit_gc(void)
 {
-    parallel_for = func;
-}
-
-void
-PyGC_SetDeferred(int on)
-{
-    deferred = on;
-}
-
-/* The collection an allocation would have made by now, if any is due */
-Py_ssize_t
-PyGC_CollectDue(void)
-{
-    Py_ssize_t n = 0;
-
-    if (generations[0].count > generations[0].threshold &&
-        enabled &&
-        generations[0].threshold &&
-        !collecting) {
-        PyObject *exc, *value, *tb;
-        collecting = 1;
-        PyErr_Fetch(&exc, &value, &tb);
-        n = collect_generations();
-        PyErr_Restore(exc, value, tb);
-        collecting = 0;
-    }
-    return n;
-}
-
-/* The collections of the middle generation between two scheduled full ones:
- * doubled after each full one up to the most, so that full collections grow
- * rare as the heap grows, by a count that no allocation moves
- */
-#define SCHEDULED_FULL_LEAST 10
-#define SCHEDULED_FULL_MOST 640
-static int scheduled_full_interval = SCHEDULED_FULL_LEAST;
-
-void
-PyGC_ResetSchedule(void)
-{
-    scheduled_full_interval = SCHEDULED_FULL_LEAST;
-}
-
-/* A collection at a point the embedder chose, however few were allocated
- * since the last: the older generations come due by the collections alone
- */
-Py_ssize_t
-PyGC_CollectScheduled(void)
-{
-    Py_ssize_t n = 0;
-    int generation = 0;
-
-    if (generations[NUM_GENERATIONS-1].count > scheduled_full_interval) {
-        generation = NUM_GENERATIONS - 1;
-        if (scheduled_full_interval < SCHEDULED_FULL_MOST)
-            scheduled_full_interval *= 2;
-    }
-    else if (generations[1].count > generations[1].threshold) {
-        generation = 1;
-    }
-    if (enabled && !collecting) {
-        PyObject *exc, *value, *tb;
-        collecting = 1;
-        PyErr_Fetch(&exc, &value, &tb);
-        n = collect(generation);
-        PyErr_Restore(exc, value, tb);
-        collecting = 0;
-    }
-    return n;
-}
-
-/* API to invoke gc.collect() from C */
-Py_ssize_t
-PyGC_Collect(void)
-{
-    Py_ssize_t n;
-
-    if (collecting)
-        n = 0; /* already collecting, don't do anything */
-    else {
-        PyObject *exc, *value, *tb;
-        collecting = 1;
-        PyErr_Fetch(&exc, &value, &tb);
-        n = collect(NUM_GENERATIONS - 1);
-        PyErr_Restore(exc, value, tb);
-        collecting = 0;
-    }
-
-    return n;
-}
-
-/* for debugging */
-void
-_PyGC_Dump(PyGC_Head *g)
-{
-    _PyObject_Dump(FROM_GC(g));
-}
-
-/* extension modules might be compiled with GC support so these
-   functions must always be available */
-
-#undef PyObject_GC_Track
-#undef PyObject_GC_UnTrack
-#undef PyObject_GC_Del
-#undef _PyObject_GC_Malloc
-
-void
-PyObject_GC_Track(void *op)
-{
-    _PyObject_GC_TRACK(op);
-}
-
-/* for binary compatibility with 2.2 */
-void
-_PyObject_GC_Track(PyObject *op)
-{
-    PyObject_GC_Track(op);
-}
-
-void
-PyObject_GC_UnTrack(void *op)
-{
-    /* Obscure:  the Py_TRASHCAN mechanism requires that we be able to
-     * call PyObject_GC_UnTrack twice on an object.
-     */
-    if (IS_TRACKED(op))
-        _PyObject_GC_UNTRACK(op);
-}
-
-/* for binary compatibility with 2.2 */
-void
-_PyObject_GC_UnTrack(PyObject *op)
-{
-    PyObject_GC_UnTrack(op);
-}
-
-PyObject *
-_PyObject_GC_Malloc(size_t basicsize)
-{
-    PyObject *op;
-    PyGC_Head *g;
-    if (basicsize > PY_SSIZE_T_MAX - sizeof(PyGC_Head))
-        return PyErr_NoMemory();
-    g = (PyGC_Head *)PyObject_MALLOC(
-        sizeof(PyGC_Head) + basicsize);
-    if (g == NULL)
-        return PyErr_NoMemory();
-    g->gc.gc_refs = GC_UNTRACKED;
-    generations[0].count++; /* number of allocated GC objects */
-    if (generations[0].count > generations[0].threshold &&
-        enabled &&
-        !deferred &&
-        generations[0].threshold &&
-        !collecting &&
-        !PyErr_Occurred()) {
-        collecting = 1;
-        collect_generations();
-        collecting = 0;
-    }
-    op = FROM_GC(g);
-    return op;
-}
-
-PyObject *
-_PyObject_GC_New(PyTypeObject *tp)
-{
-    PyObject *op = _PyObject_GC_Malloc(_PyObject_SIZE(tp));
-    if (op != NULL)
-        op = PyObject_INIT(op, tp);
-    return op;
-}
-
-PyVarObject *
-_PyObject_GC_NewVar(PyTypeObject *tp, Py_ssize_t nitems)
-{
-    const size_t size = _PyObject_VAR_SIZE(tp, nitems);
-    PyVarObject *op = (PyVarObject *) _PyObject_GC_Malloc(size);
-    if (op != NULL)
-        op = PyObject_INIT_VAR(op, tp, nitems);
-    return op;
-}
-
-PyVarObject *
-_PyObject_GC_Resize(PyVarObject *op, Py_ssize_t nitems)
-{
-    const size_t basicsize = _PyObject_VAR_SIZE(Py_TYPE(op), nitems);
-    PyGC_Head *g = AS_GC(op);
-    assert(!IS_TRACKED(op));
-    if (basicsize > PY_SSIZE_T_MAX - sizeof(PyGC_Head))
-        return (PyVarObject *)PyErr_NoMemory();
-    g = (PyGC_Head *)PyObject_REALLOC(g,  sizeof(PyGC_Head) + basicsize);
-    if (g == NULL)
-        return (PyVarObject *)PyErr_NoMemory();
-    op = (PyVarObject *) FROM_GC(g);
-    Py_SIZE(op) = nitems;
-    return op;
-}
-
-void
-PyObject_GC_Del(void *op)
-{
-    PyGC_Head *g = AS_GC(op);
-    if (IS_TRACKED(op))
-        gc_list_remove(g);
-    if (generations[0].count > 0) {
-        generations[0].count--;
-    }
-    PyObject_FREE(g);
-}
-
-/* for binary compatibility with 2.2 */
-#undef _PyObject_GC_Del
-void
-_PyObject_GC_Del(PyObject *op)
-{
-    PyObject_GC_Del(op);
+    return PyModuleDef_Init(&gcmodule);
 }

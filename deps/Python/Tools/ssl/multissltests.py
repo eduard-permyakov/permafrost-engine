@@ -1,12 +1,12 @@
 #!./python
-"""Run Python tests against multiple installations of OpenSSL and LibreSSL
+"""Run Python tests against multiple installations of cryptography libraries
 
 The script
 
-  (1) downloads OpenSSL / LibreSSL tar bundle
+  (1) downloads the tar bundle
   (2) extracts it to ./src
-  (3) compiles OpenSSL / LibreSSL
-  (4) installs OpenSSL / LibreSSL into ../multissl/$LIB/$VERSION/
+  (3) compiles the relevant library
+  (4) installs that library into ../multissl/$LIB/$VERSION/
   (5) forces a recompilation of Python modules using the
       header and library files from ../multissl/$LIB/$VERSION/
   (6) runs Python's test suite
@@ -18,48 +18,46 @@ The script uses LD_RUN_PATH, LD_LIBRARY_PATH, CPPFLAGS and LDFLAGS to bend
 search paths for header files and shared libraries. It's known to work on
 Linux with GCC and clang.
 
-Please keep this script compatible with Python 2.7, and 3.4 to 3.7.
-
 (c) 2013-2017 Christian Heimes <christian@python.org>
 """
-from __future__ import print_function
-
 import argparse
-from datetime import datetime
+import datetime as dt
 import logging
 import os
-try:
-    from urllib.request import urlopen
-except ImportError:
-    from urllib2 import urlopen
-import subprocess
+import re
 import shutil
+import subprocess
 import sys
 import tarfile
-
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 log = logging.getLogger("multissl")
 
 OPENSSL_OLD_VERSIONS = [
-     "1.0.1u",
-     "1.0.2o",
+    "1.1.1w",
+    "3.0.22",
+    "3.1.8",
+    "3.2.6",
+    "3.3.7",
+    "3.4.8",
+    "3.6.5",
 ]
 
 OPENSSL_RECENT_VERSIONS = [
-     "1.0.2p",
-     "1.1.0i",
-     "1.1.1",
+    "3.5.10",
+    "4.0.4",
+    # See make_ssl_data.py for notes on adding a new version.
 ]
 
 LIBRESSL_OLD_VERSIONS = [
-    "2.3.10",
-    "2.4.5",
 ]
 
 LIBRESSL_RECENT_VERSIONS = [
-    "2.5.5",
-    "2.6.5",
-    "2.7.4",
+]
+
+AWSLC_RECENT_VERSIONS = [
+    "5.15.0",
 ]
 
 # store files in ../multissl
@@ -71,9 +69,8 @@ MULTISSL_DIR = os.path.abspath(os.path.join(PYTHONROOT, '..', 'multissl'))
 parser = argparse.ArgumentParser(
     prog='multissl',
     description=(
-        "Run CPython tests with multiple OpenSSL and LibreSSL "
-        "versions."
-    )
+        "Run CPython tests with multiple cryptography libraries/versions."
+    ),
 )
 parser.add_argument(
     '--debug',
@@ -83,25 +80,39 @@ parser.add_argument(
 parser.add_argument(
     '--disable-ancient',
     action='store_true',
-    help="Don't test OpenSSL < 1.0.2 and LibreSSL < 2.5.3.",
+    help="Don't test OpenSSL and LibreSSL versions without upstream support",
 )
 parser.add_argument(
     '--openssl',
     nargs='+',
     default=(),
     help=(
-        "OpenSSL versions, defaults to '{}' (ancient: '{}') if no "
+        f"OpenSSL versions, defaults to '{OPENSSL_RECENT_VERSIONS}' "
+        f"(ancient: '{OPENSSL_OLD_VERSIONS}') if no "
         "OpenSSL and LibreSSL versions are given."
-    ).format(OPENSSL_RECENT_VERSIONS, OPENSSL_OLD_VERSIONS)
+    )
 )
 parser.add_argument(
     '--libressl',
     nargs='+',
     default=(),
     help=(
-        "LibreSSL versions, defaults to '{}' (ancient: '{}') if no "
+        f"LibreSSL versions, defaults to '{LIBRESSL_RECENT_VERSIONS}' "
+        f"(ancient: '{LIBRESSL_OLD_VERSIONS}') if no "
         "OpenSSL and LibreSSL versions are given."
-    ).format(LIBRESSL_RECENT_VERSIONS, LIBRESSL_OLD_VERSIONS)
+    )
+)
+parser.add_argument(
+    '--aws-lc',
+    # Soft-deprecated alias
+    '--awslc',
+    dest='awslc',
+    nargs='+',
+    default=(),
+    help=(
+        f"AWS-LC versions, defaults to '{AWSLC_RECENT_VERSIONS}' "
+        f"if no crypto library versions are given."
+    )
 )
 parser.add_argument(
     '--tests',
@@ -112,7 +123,7 @@ parser.add_argument(
 parser.add_argument(
     '--base-directory',
     default=MULTISSL_DIR,
-    help="Base directory for OpenSSL / LibreSSL sources and builds."
+    help="Base directory for crypto library sources and builds."
 )
 parser.add_argument(
     '--no-network',
@@ -125,12 +136,16 @@ parser.add_argument(
     choices=['library', 'modules', 'tests'],
     default='tests',
     help=(
-        "Which steps to perform. 'library' downloads and compiles OpenSSL "
-        "or LibreSSL. 'module' also compiles Python modules. 'tests' builds "
+        "Which steps to perform. 'library' downloads and compiles a crypto"
+        "library. 'module' also compiles Python modules. 'tests' builds "
         "all and runs the test suite."
     )
 )
-
+parser.add_argument(
+    '--system',
+    default='',
+    help="Override the automatic system type detection."
+)
 parser.add_argument(
     '--force',
     action='store_true',
@@ -143,16 +158,30 @@ parser.add_argument(
     dest='keep_sources',
     help="Keep original sources for debugging."
 )
+parser.add_argument(
+    '--tsan',
+    action='store_true',
+    dest='tsan',
+    help="Build with thread sanitizer. (Disables fips in OpenSSL 3.x)."
+)
 
-class AbstractBuilder(object):
+
+class AbstractBuilder:
     library = None
-    url_template = None
+    url_templates = None
     src_template = None
     build_template = None
+    depend_target = None
     install_target = 'install'
+    if hasattr(os, 'process_cpu_count'):
+        jobs = os.process_cpu_count()
+    else:
+        jobs = os.cpu_count()
 
-    module_files = ("Modules/_ssl.c",
-                    "Modules/_hashopenssl.c")
+    module_files = (
+        os.path.join(PYTHONROOT, "Modules/_ssl.c"),
+        os.path.join(PYTHONROOT, "Modules/_hashopenssl.c"),
+    )
     module_libs = ("_ssl", "_hashlib")
 
     def __init__(self, version, args):
@@ -169,9 +198,10 @@ class AbstractBuilder(object):
         # build directory (removed after install)
         self.build_dir = os.path.join(
             self.src_dir, self.build_template.format(version))
+        self.system = args.system
 
     def __str__(self):
-        return "<{0.__class__.__name__} for {0.version}>".format(self)
+        return f"<{self.__class__.__name__} for {self.version}>"
 
     def __eq__(self, other):
         if not isinstance(other, AbstractBuilder):
@@ -183,6 +213,11 @@ class AbstractBuilder(object):
 
     def __hash__(self):
         return hash((self.library, self.version))
+
+    @property
+    def short_version(self):
+        """Short version for OpenSSL download URL"""
+        return None
 
     @property
     def openssl_cli(self):
@@ -221,28 +256,38 @@ class AbstractBuilder(object):
         return os.path.isfile(self.src_file)
 
     def _subprocess_call(self, cmd, env=None, **kwargs):
-        log.debug("Call '{}'".format(" ".join(cmd)))
+        log.debug(f"Call '{' '.join(cmd)}'")
         return subprocess.check_call(cmd, env=env, **kwargs)
 
     def _subprocess_output(self, cmd, env=None, **kwargs):
-        log.debug("Call '{}'".format(" ".join(cmd)))
+        log.debug(f"Call '{' '.join(cmd)}'")
         if env is None:
             env = os.environ.copy()
             env["LD_LIBRARY_PATH"] = self.lib_dir
-        out = subprocess.check_output(cmd, env=env, **kwargs)
-        return out.strip().decode("utf-8")
+        out = subprocess.check_output(cmd, env=env, text=True, **kwargs)
+        return out.strip()
 
     def _download_src(self):
         """Download sources"""
-        src_dir = os.path.dirname(self.src_file)
-        if not os.path.isdir(src_dir):
-            os.makedirs(src_dir)
-        url = self.url_template.format(self.version)
-        log.info("Downloading from {}".format(url))
-        req = urlopen(url)
-        # KISS, read all, write all
-        data = req.read()
-        log.info("Storing {}".format(self.src_file))
+        os.makedirs(os.path.dirname(self.src_file), exist_ok=True)
+        data = None
+        for url_template in self.url_templates:
+            url = url_template.format(v=self.version, s=self.short_version)
+            log.info(f"Downloading from {url}")
+            try:
+                with urlopen(url) as req:
+                    # KISS, read all, write all
+                    data = req.read()
+            except HTTPError as e:
+                log.error(
+                    f"Download from {url} has from failed: {e}"
+                )
+            else:
+                log.info(f"Successfully downloaded from {url}")
+                break
+        if data is None:
+            raise ValueError("All download URLs have failed")
+        log.info(f"Storing {self.src_file}")
         with open(self.src_file, "wb") as f:
             f.write(data)
 
@@ -253,43 +298,55 @@ class AbstractBuilder(object):
             shutil.rmtree(self.build_dir)
         os.makedirs(self.build_dir)
 
-        tf = tarfile.open(self.src_file)
         name = self.build_template.format(self.version)
         base = name + '/'
-        # force extraction into build dir
-        members = tf.getmembers()
-        for member in list(members):
-            if member.name == name:
-                members.remove(member)
-            elif not member.name.startswith(base):
-                raise ValueError(member.name, base)
-            member.name = member.name[len(base):].lstrip('/')
-        log.info("Unpacking files to {}".format(self.build_dir))
-        tf.extractall(self.build_dir, members)
+        with tarfile.open(self.src_file) as tf:
+            # force extraction into build dir
+            members = tf.getmembers()
+            for member in list(members):
+                if member.name == name:
+                    members.remove(member)
+                elif not member.name.startswith(base):
+                    raise ValueError(member.name, base)
+                member.name = member.name[len(base):].lstrip('/')
+            log.info(f"Unpacking files to {self.build_dir}")
+            tf.extractall(self.build_dir, members, filter='data')
 
-    def _build_src(self):
+    def _build_src(self, config_args=()):
         """Now build openssl"""
-        log.info("Running build in {}".format(self.build_dir))
+        log.info(f"Running build in {self.build_dir}")
         cwd = self.build_dir
+        if self.args.tsan:
+            config_args += ("-fsanitize=thread",)
         cmd = [
-            "./config",
+            "./config", *config_args,
             "shared", "--debug",
-            "--prefix={}".format(self.install_dir)
+            f"--prefix={self.install_dir}"
         ]
+        # cmd.extend(["no-deprecated", "--api=1.1.0"])
         env = os.environ.copy()
         # set rpath
         env["LD_RUN_PATH"] = self.lib_dir
-        self._subprocess_call(cmd, cwd=cwd)
-        # Old OpenSSL versions do not support parallel builds.
-        self._subprocess_call(["make", "-j1"], cwd=cwd)
+        if self.system:
+            env['SYSTEM'] = self.system
+        self._subprocess_call(cmd, cwd=cwd, env=env)
+        if self.depend_target:
+            self._subprocess_call(
+                ["make", "-j1", self.depend_target], cwd=cwd, env=env
+            )
+        self._subprocess_call(["make", f"-j{self.jobs}"], cwd=cwd, env=env)
 
     def _make_install(self):
         self._subprocess_call(
             ["make", "-j1", self.install_target],
             cwd=self.build_dir
         )
+        self._post_install()
         if not self.args.keep_sources:
             shutil.rmtree(self.build_dir)
+
+    def _post_install(self):
+        pass
 
     def install(self):
         log.info(self.openssl_cli)
@@ -297,19 +354,19 @@ class AbstractBuilder(object):
             if not self.has_src:
                 self._download_src()
             else:
-                log.debug("Already has src {}".format(self.src_file))
+                log.debug(f"Already has src {self.src_file}")
             self._unpack_src()
             self._build_src()
             self._make_install()
         else:
-            log.info("Already has installation {}".format(self.install_dir))
+            log.info(f"Already has installation {self.install_dir}")
         # validate installation
         version = self.openssl_version
         if self.version not in version:
             raise ValueError(version)
 
     def recompile_pymods(self):
-        log.warning("Using build from {}".format(self.build_dir))
+        log.warning(f"Using build from {self.build_dir}")
         # force a rebuild of all modules that use OpenSSL APIs
         for fname in self.module_files:
             os.utime(fname, None)
@@ -321,13 +378,13 @@ class AbstractBuilder(object):
 
         # overwrite header and library search paths
         env = os.environ.copy()
-        env["CPPFLAGS"] = "-I{}".format(self.include_dir)
-        env["LDFLAGS"] = "-L{}".format(self.lib_dir)
+        env["CPPFLAGS"] = f"-I{self.include_dir}"
+        env["LDFLAGS"] = f"-L{self.lib_dir}"
         # set rpath
         env["LD_RUN_PATH"] = self.lib_dir
 
         log.info("Rebuilding Python modules")
-        cmd = [sys.executable, "setup.py", "build"]
+        cmd = ["make", "sharedmods", "checksharedmods"]
         self._subprocess_call(cmd, env=env)
         self.check_imports()
 
@@ -342,9 +399,11 @@ class AbstractBuilder(object):
 
     def run_python_tests(self, tests, network=True):
         if not tests:
-            cmd = [sys.executable, 'Lib/test/ssltests.py', '-j0']
-        elif sys.version_info < (3, 3):
-            cmd = [sys.executable, '-m', 'test.regrtest']
+            cmd = [
+                sys.executable,
+                os.path.join(PYTHONROOT, 'Lib/test/ssltests.py'),
+                '-j0'
+            ]
         else:
             cmd = [sys.executable, '-m', 'test', '-j0']
         if network:
@@ -356,19 +415,91 @@ class AbstractBuilder(object):
 
 class BuildOpenSSL(AbstractBuilder):
     library = "OpenSSL"
-    url_template = "https://www.openssl.org/source/openssl-{}.tar.gz"
+    url_templates = (
+        "https://github.com/openssl/openssl/releases/download/openssl-{v}/openssl-{v}.tar.gz",
+        "https://www.openssl.org/source/openssl-{v}.tar.gz",
+        "https://www.openssl.org/source/old/{s}/openssl-{v}.tar.gz"
+    )
     src_template = "openssl-{}.tar.gz"
     build_template = "openssl-{}"
     # only install software, skip docs
     install_target = 'install_sw'
+    depend_target = 'depend'
+
+    def _post_install(self):
+        if self.version.startswith("3."):
+            self._post_install_3xx()
+        elif self.version.startswith("4."):
+            self._post_install_4xx()
+
+    def _build_src(self, config_args=()):
+        if self.version.startswith(("3.", "4.")):
+            config_args += ("enable-fips",)
+        super()._build_src(config_args)
+
+    def _post_install_3xx(self):
+        # create ssl/ subdir with example configs
+        # Install FIPS module
+        self._subprocess_call(
+            ["make", "-j1", "install_ssldirs", "install_fips"],
+            cwd=self.build_dir
+        )
+        if not os.path.isdir(self.lib_dir):
+            # 3.0.0-beta2 uses lib64 on 64 bit platforms
+            lib64 = self.lib_dir + "64"
+            os.symlink(lib64, self.lib_dir)
+
+    def _post_install_4xx(self):
+        self._post_install_3xx()
+
+    @property
+    def short_version(self):
+        """Short version for OpenSSL download URL"""
+        mo = re.search(r"^(\d+)\.(\d+)\.(\d+)", self.version)
+        parsed = tuple(int(m) for m in mo.groups())
+        if parsed < (1, 0, 0):
+            return "0.9.x"
+        if parsed >= (3, 0, 0):
+            # OpenSSL 3.0.0 -> /old/3.0/
+            parsed = parsed[:2]
+        return ".".join(str(i) for i in parsed)
 
 
 class BuildLibreSSL(AbstractBuilder):
     library = "LibreSSL"
-    url_template = (
-        "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-{}.tar.gz")
+    url_templates = (
+        "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-{v}.tar.gz",
+    )
     src_template = "libressl-{}.tar.gz"
     build_template = "libressl-{}"
+
+
+class BuildAWSLC(AbstractBuilder):
+    library = "AWS-LC"
+    url_templates = (
+        "https://github.com/aws/aws-lc/archive/refs/tags/v{v}.tar.gz",
+    )
+    src_template = "aws-lc-{}.tar.gz"
+    build_template = "aws-lc-{}"
+
+    def _build_src(self, config_args=()):
+        cwd = self.build_dir
+        log.info(f"Running build in {cwd}")
+        env = os.environ.copy()
+        env["LD_RUN_PATH"] = self.lib_dir # set rpath
+        if self.system:
+            env['SYSTEM'] = self.system
+        cmd = [
+            "cmake",
+            "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+            f"-DCMAKE_PREFIX_PATH={self.install_dir}",
+            f"-DCMAKE_INSTALL_PREFIX={self.install_dir}",
+            "-DBUILD_SHARED_LIBS=ON",
+            "-DBUILD_TESTING=OFF",
+            "-DFIPS=OFF",
+        ]
+        self._subprocess_call(cmd, cwd=cwd, env=env)
+        self._subprocess_call(["make", f"-j{self.jobs}"], cwd=cwd, env=env)
 
 
 def configure_make():
@@ -385,9 +516,10 @@ def configure_make():
 
 def main():
     args = parser.parse_args()
-    if not args.openssl and not args.libressl:
+    if not args.openssl and not args.libressl and not args.awslc:
         args.openssl = list(OPENSSL_RECENT_VERSIONS)
         args.libressl = list(LIBRESSL_RECENT_VERSIONS)
+        args.awslc = list(AWSLC_RECENT_VERSIONS)
         if not args.disable_ancient:
             args.openssl.extend(OPENSSL_OLD_VERSIONS)
             args.libressl.extend(LIBRESSL_OLD_VERSIONS)
@@ -397,40 +529,32 @@ def main():
         format="*** %(levelname)s %(message)s"
     )
 
-    start = datetime.now()
+    start = dt.datetime.now()
 
     if args.steps in {'modules', 'tests'}:
-        for name in ['setup.py', 'Modules/_ssl.c']:
+        for name in ['Makefile.pre.in', 'Modules/_ssl.c']:
             if not os.path.isfile(os.path.join(PYTHONROOT, name)):
                 parser.error(
-                    "Must be executed with ./python from CPython build dir"
+                    "Must be executed from CPython build dir"
                 )
         if not os.path.samefile('python', sys.executable):
             parser.error(
-            "Must be executed with ./python from CPython build dir"
-        )
-
+                "Must be executed with ./python from CPython build dir"
+            )
         # check for configure and run make
         configure_make()
 
     # download and register builder
     builds = []
-
-    for version in args.openssl:
-        build = BuildOpenSSL(
-            version,
-            args
-        )
-        build.install()
-        builds.append(build)
-
-    for version in args.libressl:
-        build = BuildLibreSSL(
-            version,
-            args
-        )
-        build.install()
-        builds.append(build)
+    for build_class, versions in [
+        (BuildOpenSSL, args.openssl),
+        (BuildLibreSSL, args.libressl),
+        (BuildAWSLC, args.awslc),
+    ]:
+        for version in versions:
+            build = build_class(version, args)
+            build.install()
+            builds.append(build)
 
     if args.steps in {'modules', 'tests'}:
         for build in builds:
@@ -444,13 +568,10 @@ def main():
                     )
             except Exception as e:
                 log.exception("%s failed", build)
-                print("{} failed: {}".format(build, e), file=sys.stderr)
+                print(f"{build} failed: {e}", file=sys.stderr)
                 sys.exit(2)
 
-    log.info("\n{} finished in {}".format(
-            args.steps.capitalize(),
-            datetime.now() - start
-        ))
+    log.info(f"\n{args.steps.capitalize()} finished in {dt.datetime.now() - start}")
     print('Python: ', sys.version)
     if args.steps == 'tests':
         if args.tests:
@@ -458,9 +579,9 @@ def main():
         else:
             print('Executed all SSL tests.')
 
-    print('OpenSSL / LibreSSL versions:')
+    print('OpenSSL / LibreSSL / AWS-LC versions:')
     for build in builds:
-        print("    * {0.library} {0.version}".format(build))
+        print(f"    * {build.library} {build.version}")
 
 
 if __name__ == "__main__":
