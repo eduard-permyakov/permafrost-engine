@@ -41,6 +41,7 @@
 #include <frameobject.h>
 
 #include "py_error.h"
+#include "py_compat.h"
 #include "../ui/public/ui.h"
 #include "../lib/public/pf_nuklear.h"
 #include "../lib/public/pf_string.h"
@@ -84,7 +85,7 @@ static int s_parse_syntax_error(PyObject *err, PyObject **message, const char **
         *filename = NULL;
     }
     else {
-        *filename = PyString_AsString(v);
+        *filename = PyUnicode_AsUTF8(v);
         Py_DECREF(v);
         if (!*filename)
             goto finally;
@@ -93,7 +94,7 @@ static int s_parse_syntax_error(PyObject *err, PyObject **message, const char **
     v = PyObject_GetAttrString(err, "lineno");
     if (!v)
         goto finally;
-    hold = PyInt_AsLong(v);
+    hold = S_AsLong(v);
     Py_DECREF(v);
     if (hold < 0 && PyErr_Occurred())
         goto finally;
@@ -106,7 +107,7 @@ static int s_parse_syntax_error(PyObject *err, PyObject **message, const char **
         *offset = -1;
         Py_DECREF(v);
     } else {
-        hold = PyInt_AsLong(v);
+        hold = S_AsLong(v);
         Py_DECREF(v);
         if (hold < 0 && PyErr_Occurred())
             goto finally;
@@ -121,7 +122,7 @@ static int s_parse_syntax_error(PyObject *err, PyObject **message, const char **
         *text = NULL;
     }
     else {
-        *text = PyString_AsString(v);
+        *text = PyUnicode_AsUTF8(v);
         Py_DECREF(v);
         if (!*text)
             goto finally;
@@ -170,6 +171,32 @@ static void s_print_err_text(int offset, const char *text, size_t maxout, char o
     pf_strlcat(out, "^\n", maxout);
 }
 
+/* fgets with a DOS line end read as a plain one */
+static char *s_fgets_line(char *buff, int size, FILE *file)
+{
+    char *ret = fgets(buff, size, file);
+    if(!ret)
+        return NULL;
+    size_t len = strlen(ret);
+    if(len >= 2 && ret[len - 2] == '\r' && ret[len - 1] == '\n') {
+        ret[len - 2] = '\n';
+        ret[len - 1] = '\0';
+    }
+    return ret;
+}
+
+/* Where in the source a traceback's frame stood */
+static void s_tb_location(PyTracebackObject *tb, size_t maxout, char file[],
+                          char func[], int *lineno)
+{
+    PyCodeObject *code = PyFrame_GetCode(tb->tb_frame);
+    pf_strlcpy(file, S_StrOr(code->co_filename, "?"), maxout);
+    pf_strlcpy(func, S_StrOr(code->co_name, "?"), maxout);
+    /* tb_lineno is only worked out when the attribute is read */
+    *lineno = PyCode_Addr2Line(code, tb->tb_lasti);
+    Py_DECREF(code);
+}
+
 bool s_print_source_line(const char *filename, int lineno, int indent,
                         size_t maxout, char out[])
 {
@@ -184,7 +211,7 @@ bool s_print_source_line(const char *filename, int lineno, int indent,
 
     if (filename == NULL)
         return false;
-    xfp = fopen(filename, "r" PY_STDIOTEXTMODE);
+    xfp = fopen(filename, "r");
     if (xfp == NULL) {
         /* Search tail of filename in sys.path before giving up */
         PyObject *path;
@@ -204,18 +231,19 @@ bool s_print_source_line(const char *filename, int lineno, int indent,
                     PyErr_Clear();
                     break;
                 }
-                if (PyString_Check(v)) {
-                    size_t len;
-                    len = PyString_GET_SIZE(v);
+                if (S_IsStr(v)) {
+                    Py_ssize_t size;
+                    const char *entry = PyUnicode_AsUTF8AndSize(v, &size);
+                    size_t len = size;
                     if (len + 1 + taillen >= MAXPATHLEN)
                         continue; /* Too long */
-                    strcpy(namebuf, PyString_AsString(v));
+                    strcpy(namebuf, entry);
                     if (strlen(namebuf) != len)
                         continue; /* v contains '\0' */
                     if (len > 0 && namebuf[len-1] != SEP)
                         namebuf[len++] = SEP;
                     strcpy(namebuf+len, tail);
-                    xfp = fopen(namebuf, "r" PY_STDIOTEXTMODE);
+                    xfp = fopen(namebuf, "r");
                     if (xfp != NULL) {
                         break;
                     }
@@ -231,7 +259,7 @@ bool s_print_source_line(const char *filename, int lineno, int indent,
         char* pLastChar = &linebuf[sizeof(linebuf)-2];
         do {
             *pLastChar = '\0';
-            if (Py_UniversalNewlineFgets(linebuf, sizeof linebuf, xfp, NULL) == NULL)
+            if (s_fgets_line(linebuf, sizeof linebuf, xfp) == NULL)
                 break;
             /* fgets read *something*; if it didn't get as
                far as pLastChar, it must have found a newline
@@ -282,7 +310,7 @@ void S_Error_Print(struct py_err_ctx *err_ctx)
     }else{
         PyObject *repr = PyObject_Str(err_ctx->type);
         if(repr) {
-            pf_strlcpy(buff, PyString_AS_STRING(repr), sizeof(buff));
+            pf_strlcpy(buff, S_StrOr(repr, "?"), sizeof(buff));
             Py_DECREF(repr);
         }
     }
@@ -290,9 +318,10 @@ void S_Error_Print(struct py_err_ctx *err_ctx)
     if(err_ctx->value) {
         PyObject *repr = PyObject_Str(err_ctx->value);
         if(repr) {
-            if(strlen(PyString_AS_STRING(repr))) {
+            const char *str = S_StrOr(repr, "?");
+            if(strlen(str)) {
                 pf_strlcat(buff, ": ", sizeof(buff));
-                pf_strlcat(buff, PyString_AS_STRING(repr), sizeof(buff));
+                pf_strlcat(buff, str, sizeof(buff));
             }
             Py_DECREF(repr);
         }
@@ -307,12 +336,13 @@ void S_Error_Print(struct py_err_ctx *err_ctx)
     int frame = 0;
     for(; tb != NULL && frame < 128; tb = tb->tb_next, frame++) {
 
-        const char *file = PyString_AsString(tb->tb_frame->f_code->co_filename);
-        const char *func = PyString_AsString(tb->tb_frame->f_code->co_name);
-        fprintf(stderr, "[python]   File \"%s\", line %d, in %s\n", file, tb->tb_lineno, func);
+        char file[512], func[512];
+        int lineno;
+        s_tb_location(tb, sizeof(file), file, func, &lineno);
+        fprintf(stderr, "[python]   File \"%s\", line %d, in %s\n", file, lineno, func);
 
         char linebuff[512] = "";
-        s_print_source_line(file, tb->tb_lineno, 4, sizeof(linebuff), linebuff);
+        s_print_source_line(file, lineno, 4, sizeof(linebuff), linebuff);
         size_t len = strlen(linebuff);
         if(len > 0 && linebuff[len - 1] == '\n')
             linebuff[len - 1] = '\0';
@@ -366,7 +396,7 @@ void S_Error_Update(struct py_err_ctx *err_ctx)
         }else{
             repr = PyObject_Str(err_ctx->type);
             if(repr) {
-                pf_strlcpy(buff, PyString_AS_STRING(repr), sizeof(buff));
+                pf_strlcpy(buff, S_StrOr(repr, "?"), sizeof(buff));
             }
             Py_XDECREF(repr);
         }
@@ -385,9 +415,10 @@ void S_Error_Update(struct py_err_ctx *err_ctx)
                 repr = PyObject_Str(err_ctx->value);
             }
 
-            if(repr && strlen(PyString_AS_STRING(repr))) {
+            const char *str = S_StrOr(repr, "");
+            if(strlen(str)) {
                 pf_strlcat(buff, ": ", sizeof(buff));
-                pf_strlcat(buff, PyString_AS_STRING(repr), sizeof(buff));
+                pf_strlcat(buff, str, sizeof(buff));
             }
             Py_XDECREF(repr);
         }
@@ -444,16 +475,18 @@ void S_Error_Update(struct py_err_ctx *err_ctx)
             while (tb != NULL) {
                 if (depth <= 128) {
 
+                    char file[512], func[512];
+                    int line;
+                    s_tb_location(tb, sizeof(file), file, func, &line);
+
                     char filebuff[512] = "";
-                    pf_snprintf(filebuff, sizeof(filebuff), "  [%02ld] %s: %d", depth,
-                        PyString_AsString(tb->tb_frame->f_code->co_filename), tb->tb_lineno);
+                    pf_snprintf(filebuff, sizeof(filebuff), "  [%02ld] %s: %d", depth, file, line);
                     nk_layout_row_dynamic(ctx, 18, 1);
                     nk_label_colored(ctx, filebuff, NK_TEXT_ALIGN_LEFT | NK_TEXT_ALIGN_MIDDLE, 
                         nk_rgb(255, 255, 0));
 
                     char linebuff[512] = "";
-                    s_print_source_line(PyString_AsString(tb->tb_frame->f_code->co_filename), tb->tb_lineno, 4, 
-                        sizeof(linebuff), linebuff);
+                    s_print_source_line(file, line, 4, sizeof(linebuff), linebuff);
                     size_t len = strlen(linebuff);
                     linebuff[len > 0 ? len-1 : 0] = '\0'; /* trim newline */
 
