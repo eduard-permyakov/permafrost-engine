@@ -558,8 +558,8 @@
     <ClCompile Include="..\src\render\gl_haze.c">
       <Filter>Source Files\render</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\watchdog.c">
-      <Filter>Source Files</Filter>
+    <ClCompile Include="..\src\perf\watchdog.c">
+      <Filter>Source Files\perf</Filter>
     </ClCompile>
     <ClCompile Include="..\src\game\script_view.c">
       <Filter>Source Files\game</Filter>
@@ -1034,8 +1034,8 @@
     <ClInclude Include="..\src\script\script_thread.h">
       <Filter>Header Files\script</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\watchdog.h">
-      <Filter>Header Files</Filter>
+    <ClInclude Include="..\src\perf\public\watchdog.h">
+      <Filter>Header Files\perf</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

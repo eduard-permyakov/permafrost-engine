@@ -37,8 +37,8 @@
 #define _GNU_SOURCE
 #endif
 
-#include "watchdog.h"
-#include "lib/public/lockfree.h"
+#include "public/watchdog.h"
+#include "../lib/public/lockfree.h"
 
 #include <stdint.h>
 

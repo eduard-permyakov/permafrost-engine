@@ -159,7 +159,7 @@
     <ClCompile Include="..\src\map\borders.c" />
     <ClCompile Include="..\src\render\gl_borders.c" />
     <ClCompile Include="..\src\render\gl_haze.c" />
-    <ClCompile Include="..\src\watchdog.c" />
+    <ClCompile Include="..\src\perf\watchdog.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\anim\anim_ctx.h" />
@@ -316,7 +316,7 @@
     <ClInclude Include="..\src\lib\public\pose_curve.h" />
     <ClInclude Include="..\src\render\gl_haze.h" />
     <ClInclude Include="..\src\script\script_thread.h" />
-    <ClInclude Include="..\src\watchdog.h" />
+    <ClInclude Include="..\src\perf\public\watchdog.h" />
   </ItemGroup>
   <ItemGroup>
     <MASM Include="..\src\sched\context_switch.asm">
