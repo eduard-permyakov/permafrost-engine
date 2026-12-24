@@ -36,11 +36,12 @@
 #define MEM_FILE_SYS MEM_SYS_SCRIPT
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_TASK
 
+#define PY_SSIZE_T_CLEAN
 #include <Python.h> /* Must be first */
-#include <frameobject.h>
-#include <opcode.h>
 
 #include "py_task.h"
+#include "py_frame.h"
+#include "py_compat.h"
 #include "script_thread.h"
 #include "py_prof.h"
 #include "py_pickle.h"
@@ -68,8 +69,10 @@
 #define PF_REALLOC(_p, _n)  PF_REALLOC_TAGGED((_p), (_n), MEM_SYS_SCRIPT, MEM_SUB_SCRIPT_TASK)
 
 
-#define CALL_FLAG_VAR   1
-#define CALL_FLAG_KW    2
+/* What of a task's C stack Python may use: a little less than the scheduler's
+ * BIG_STACK_SZ, for what is on it before the task begins
+ */
+#define PYTASK_STACK_SZ (7 * 1024 * 1024 + 512 * 1024)
 /* The kinds of task named when they become the frame's */
 #define MAX_NAMED_CLASS_SWITCHES (128)
 #define MAX(a, b)       ((a) > (b) ? (a) : (b))
@@ -94,6 +97,8 @@ struct pyrequest{
         PYREQ_SLEEP,
         PYREQ_REGISTER,
         PYREQ_WHOIS,
+        PYREQ_GIVE_WAY,
+        PYREQ_COUNT
     }type;
 };
 
@@ -111,16 +116,15 @@ typedef struct {
         PYTASK_STATE_FINISHED,
     }state;
     struct pyrequest req;
-    size_t stack_depth;
-    /* The callers whose stacks are shown to the pickler while it runs */
-    PyFrameObject **exposed;
-    size_t nexposed;
-    size_t exposed_cap;
+    /* Its part of the script thread's state: the frames, exceptions, stacks */
+    struct py_stack *stack;
+    /* The frames a load gave it, until it first runs */
+    PyObject *loaded;
     /* The task's frames refer to it, so it is pickled again from within its
-     * own pickle: only the outermost exposes and hides the callers
+     * own pickle: the outermost makes the list of them, which all then name
      */
+    PyObject *captured;
     int pickle_nesting;
-    PyThreadState *ts;
     const char *regname;
     uint32_t sleep_elapsed;
     /* The game's clock when the sleep under way began, less what was slept of
@@ -137,6 +141,7 @@ typedef struct {
      */
     uint64_t block_seq;
     uint64_t create_seq;
+    /* Kept for the scripts that ask for it: the interpreter needs a big one */
     bool small_stack;
     bool realtime;
     /* The engine's own task: it runs while the game is paused and is not saved */
@@ -171,8 +176,10 @@ static size_t pytask_started_order(struct started_task **out);
 static PyTaskObject *pytask_lookup_started(struct started_task st);
 static PyObject *PyTask_call(PyTaskObject *self, PyObject *args, PyObject *kwargs);
 static PyObject *PyTask_getattro(PyTaskObject *self, PyObject *name);
+static void      pytask_req_clear(PyTaskObject *task);
 
 static PyObject *PyTask_new(PyTypeObject *type, PyObject *args, PyObject *kwds);
+static int       PyTask_init(PyObject *self, PyObject *args, PyObject *kwds);
 static void      PyTask_dealloc(PyTaskObject *self);
 
 static PyObject *PyTask_pickle(PyTaskObject *self, PyObject *args, PyObject *kwargs);
@@ -197,6 +204,7 @@ static int       compare_create_seq(const void *a, const void *b);
 static size_t    pytask_sorted(PyTaskObject ***out, int (*compare)(const void*, const void*));
 static int       pytask_awaited_event(const PyTaskObject *task);
 static bool      pytask_frame_bound(const PyTaskObject *task);
+static bool      pytask_blocks(PyObject *func);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -217,54 +225,54 @@ static PyGetSetDef PyTask_getset[] = {
 
 static PyMethodDef PyTask_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyTask_pickle, METH_KEYWORDS,
-    "Serialize a Permafrost Engine task object to a string."},
+    (PyCFunction)(void*)PyTask_pickle, METH_VARARGS | METH_KEYWORDS,
+    "Serialize a Permafrost Engine task object to bytes."},
 
     {"__unpickle__", 
-    (PyCFunction)PyTask_unpickle, METH_VARARGS | METH_KEYWORDS | METH_CLASS,
-    "Create a new pf.Task instance from a string earlier returned from a __pickle__ method."
+    (PyCFunction)(void*)PyTask_unpickle, METH_VARARGS | METH_KEYWORDS | METH_CLASS,
+    "Create a new pf.Task instance from the bytes earlier returned from a __pickle__ method."
     "Returns a tuple of the new instance and the number of bytes consumed from the stream."},
 
     {"run", 
-    (PyCFunction)PyTask_run, METH_NOARGS,
+    (PyCFunction)(void*)PyTask_run, METH_NOARGS,
     "Start the task, invoking its' __run__ method in a fiber context."},
 
     {"wait", 
-    (PyCFunction)PyTask_wait, METH_VARARGS,
+    (PyCFunction)(void*)PyTask_wait, METH_VARARGS,
     "Block until the completion of another pf.Task instance."},
 
     {"yield_", 
-    (PyCFunction)PyTask_yield, METH_NOARGS,
+    (PyCFunction)(void*)PyTask_yield, METH_NOARGS,
     "Yield to the scheduler, allowing other tasks to run. The task may be suspended until "
     "the next frame. Yielding periodically is a means to make sure that long-running tasks "
     "don't exceed the frame's time budget."},
 
     {"send", 
-    (PyCFunction)PyTask_send, METH_VARARGS,
+    (PyCFunction)(void*)PyTask_send, METH_VARARGS,
     "Send a message to another pf.Task instance, becoming blocked until it replies."},
 
     {"receive", 
-    (PyCFunction)PyTask_receive, METH_NOARGS,
+    (PyCFunction)(void*)PyTask_receive, METH_NOARGS,
     "Become blocked, waiting until a message is received from the specified task."},
 
     {"reply", 
-    (PyCFunction)PyTask_reply, METH_VARARGS,
+    (PyCFunction)(void*)PyTask_reply, METH_VARARGS,
     "Respond to a sent message from another task, unblocking it."},
 
     {"await_event", 
-    (PyCFunction)PyTask_await_event, METH_VARARGS,
+    (PyCFunction)(void*)PyTask_await_event, METH_VARARGS,
     "Become blocked unitl a particular event takes place."},
 
     {"sleep", 
-    (PyCFunction)PyTask_sleep, METH_VARARGS,
+    (PyCFunction)(void*)PyTask_sleep, METH_VARARGS,
     "Become blocked for a period of time specified in milliseconds."},
 
     {"register", 
-    (PyCFunction)PyTask_register, METH_VARARGS,
+    (PyCFunction)(void*)PyTask_register, METH_VARARGS,
     "Register this task for a specific name."},
 
     {"who_is", 
-    (PyCFunction)PyTask_who_is, METH_VARARGS | METH_KEYWORDS,
+    (PyCFunction)(void*)PyTask_who_is, METH_VARARGS | METH_KEYWORDS,
     "Look up a task for a specific name"},
 
     {NULL}  /* Sentinel */
@@ -272,54 +280,27 @@ static PyMethodDef PyTask_methods[] = {
 
 PyTypeObject PyTask_type = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    "pf.Task",               /* tp_name */
-    sizeof(PyTaskObject),    /* tp_basicsize */
-    0,                         /* tp_itemsize */
-    (destructor)PyTask_dealloc,/* tp_dealloc */
-    0,                         /* tp_print */
-    0,                         /* tp_getattr */
-    0,                         /* tp_setattr */
-    0,                         /* tp_reserved */
-    0,                         /* tp_repr */
-    0,                         /* tp_as_number */
-    0,                         /* tp_as_sequence */
-    0,                         /* tp_as_mapping */
-    0,                         /* tp_hash  */
-    (ternaryfunc)PyTask_call,  /* tp_call */
-    0,                         /* tp_str */
-    (getattrofunc)PyTask_getattro, /* tp_getattro */
-    0,                         /* tp_setattro */
-    0,                         /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VERSION_TAG | Py_TPFLAGS_BASETYPE, /* tp_flags */
-    "Permafrost Engine runnable task.", /* tp_doc */
-    0,                         /* tp_traverse */
-    0,                         /* tp_clear */
-    0,                         /* tp_richcompare */
-    0,                         /* tp_weaklistoffset */
-    0,                         /* tp_iter */
-    0,                         /* tp_iternext */
-    PyTask_methods,            /* tp_methods */
-    0,                         /* tp_members */
-    PyTask_getset,             /* tp_getset */
-    0,                         /* tp_base */
-    0,                         /* tp_dict */
-    0,                         /* tp_descr_get */
-    0,                         /* tp_descr_set */
-    0,                         /* tp_dictoffset */
-    0,                         /* tp_init */
-    0,                         /* tp_alloc */
-    PyTask_new,                /* tp_new */
+    .tp_name = "pf.Task",
+    .tp_basicsize = sizeof(PyTaskObject),
+    .tp_dealloc = (destructor)PyTask_dealloc,
+    .tp_call = (ternaryfunc)PyTask_call,
+    .tp_getattro = (getattrofunc)PyTask_getattro,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_doc = "Permafrost Engine runnable task.",
+    .tp_methods = PyTask_methods,
+    .tp_getset = PyTask_getset,
+    .tp_init = PyTask_init,
+    .tp_new = PyTask_new,
 };
 
-static PyThreadState *s_main_thread_state;
 static khash_t(task) *s_tid_task_map;
 static uint32_t       s_pause_tick;
 static uint64_t       s_nstarted;
-/* Bytecode instructions the tasks' slices ran, from the start, and the
- * running slice's thread state ticks when it began
+/* The work of the tasks' slices from the start, in calls and turns of loops,
+ * and the interpreter's count of it when the running slice began
  */
 static uint64_t       s_work;
-static int            s_slice_ticks;
+static uint64_t       s_slice_start;
 static PyTaskObject  *s_slice_task;
 static uint64_t       s_block_seq;
 static uint64_t       s_create_seq;
@@ -336,42 +317,23 @@ static void clear_stale_error(const char *where, PyObject *what)
 {
     if(!PyErr_Occurred())
         return;
-    PyObject *type, *value, *tb;
-    PyErr_Fetch(&type, &value, &tb);
-    PyObject *vr = value ? PyObject_Repr(value) : NULL;
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *vr = PyObject_Repr(exc);
+    PyErr_Clear();
     PyObject *wr = what ? PyObject_Repr(what) : NULL;
-    fprintf(stderr, "[stale-exc] %s: %s %s left set before %s\n", where,
-        type ? ((PyTypeObject*)type)->tp_name : "?",
-        vr && PyString_Check(vr) ? PyString_AS_STRING(vr) : "?",
-        wr && PyString_Check(wr) ? PyString_AS_STRING(wr) : "?");
+    PyErr_Clear();
+    const char *vstr = vr ? PyUnicode_AsUTF8(vr) : NULL;
+    const char *wstr = wr ? PyUnicode_AsUTF8(wr) : NULL;
+    fprintf(stderr, "[stale-exc] %s: %s left set before %s\n", where, vstr ? vstr : "?", wstr ? wstr : "?");
     Py_XDECREF(vr);
     Py_XDECREF(wr);
-    Py_XDECREF(type);
-    Py_XDECREF(value);
-    Py_XDECREF(tb);
+    Py_DECREF(exc);
     PyErr_Clear();
 }
 
 /*****************************************************************************/
 /* STATIC FUNCTIONS                                                          */
 /*****************************************************************************/
-
-/* Like PyThreadState_New, but don't add it to the circular list managed by the 
- * interpreter core. The returned pointer must be free'd with pytask_ts_delete'. */
-static PyThreadState *pytask_ts_new(PyInterpreterState *interp)
-{
-    PyThreadState *tstate = PF_CALLOC(1, sizeof(PyThreadState));
-    if(tstate) {
-        tstate->interp = interp;
-    }
-    return tstate;
-}
-
-static void pytask_ts_delete(PyThreadState *tstate)
-{
-    PyThreadState_Clear(tstate);
-    PF_FREE(tstate);
-}
 
 static PyObject *pytask_call_method(void *func, PyTaskObject *self, PyObject *args, PyObject *kwargs)
 {
@@ -388,17 +350,20 @@ static uint32_t pytask_schedule(PyTaskObject *task, int prio, task_func_t code,
                                 void *arg, struct future *result, int flags)
 {
     PyObject *repr = PyObject_Repr((PyObject*)task);
+    const char *str = repr ? PyUnicode_AsUTF8(repr) : NULL;
+    if(!str)
+        PyErr_Clear();
     char buff[256];
-    pf_snprintf(buff, sizeof(buff), "%s", PyString_AS_STRING(repr));
+    pf_snprintf(buff, sizeof(buff), "%s", str ? str : Py_TYPE(task)->tp_name);
 
     const char *start = strchr(buff, '<');
     const char *end = strchr(buff, ' ');
-    if(start && end && (end > start)) {
+    if(start && end && (end > start + 1)) {
         size_t len = end - start;
         memmove(buff, start + 1, len - 2);
         buff[len - 2] = '\0';
     }
-    Py_DECREF(repr);
+    Py_XDECREF(repr);
     if(task->create_seq == 0) {
         task->create_seq = ++s_create_seq;
     }
@@ -442,6 +407,11 @@ static PyObject *pytask_resume_request(PyTaskObject *self)
     case PYREQ_WHOIS:
         ret = pytask_call_method(PyTask_who_is, self, args, kwargs);
         break;
+    case PYREQ_GIVE_WAY:
+        ret = PyTask_yield(self);
+        if(ret)
+            Py_SETREF(ret, Py_NewRef(Py_True));
+        break;
     }
 
     Py_XDECREF(args);
@@ -449,71 +419,23 @@ static PyObject *pytask_resume_request(PyTaskObject *self)
     return ret;
 }
 
-static bool pytask_exposed_reserve(PyTaskObject *self, size_t n)
-{
-    if(n <= self->exposed_cap)
-        return true;
-    size_t cap = self->exposed_cap ? self->exposed_cap * 2 : 16;
-    while(cap < n)
-        cap *= 2;
-    PyFrameObject **exposed = PF_REALLOC(self->exposed, cap * sizeof(PyFrameObject*));
-    if(!exposed)
-        return false;
-    self->exposed = exposed;
-    self->exposed_cap = cap;
-    return true;
-}
-
-/* The depth of the evaluation stack of a frame waiting on a call. CPython
- * records it at each call, so it holds for the call the frame waits on when
- * its current instruction is that call. A restored frame keeps its stack top
- * until it runs again.
+/* Counted at calls and backward jumps, so that it does not depend on how the
+ * interpreter has specialised the code
  */
-static size_t pytask_frame_depth(PyFrameObject *frame)
+static uint64_t pytask_slice_work(void)
 {
-    if(frame->f_stacktop)
-        return (size_t)(frame->f_stacktop - frame->f_valuestack);
-    if(frame->f_lasti == frame->f_calllasti)
-        return (size_t)frame->f_calldepth;
-    return 0;
-}
-
-/* While the task is pickled, its callers show the pickler their stacks */
-static void pytask_expose_callers(PyTaskObject *self, bool expose)
-{
-    if(!expose) {
-        for(size_t i = 0; i < self->nexposed; i++)
-            self->exposed[i]->f_stacktop = NULL;
-        self->nexposed = 0;
-        return;
-    }
-    for(PyFrameObject *f = self->ts->frame->f_back; f; f = f->f_back) {
-        if(f->f_stacktop || !pytask_exposed_reserve(self, self->nexposed + 1))
-            continue;
-        f->f_stacktop = f->f_valuestack + pytask_frame_depth(f);
-        self->exposed[self->nexposed++] = f;
-    }
-}
-
-/* The interpreter's ticker counts down every few instructions and the thread
- * state's tick_counter counts its laps; a slice starts the ticker afresh
- */
-static uint64_t pytask_slice_work(PyTaskObject *self)
-{
-    return (uint64_t)(self->ts->tick_counter - s_slice_ticks) * (_Py_CheckInterval + 1)
-         + (uint64_t)(_Py_CheckInterval - _Py_Ticker);
+    return PyEval_GetWorkCount() - s_slice_start;
 }
 
 static void pytask_push_ctx(PyTaskObject *self)
 {
     assert(!ST_OFF_SCRIPT());
-    s_main_thread_state = PyThreadState_Swap(self->ts);
-    _Py_Ticker = _Py_CheckInterval;
-    s_slice_ticks = self->ts->tick_counter;
+    S_Stack_Enter(self->stack);
+    s_slice_start = PyEval_GetWorkCount();
     s_slice_task = self;
     S_View_EnterTask(self->view, self->poll);
     if(PYPROF_ON()) {
-        PyProf_WatchThreadState(self->ts);
+        PyProf_WatchThreadState(PyThreadState_Get());
         PyProf_SliceBegin(self->view && Sched_InViewSlice() ? PYPROF_VIEW_TASK : PYPROF_TASK, 
             (PyObject*)self, NULL);
     }
@@ -523,117 +445,10 @@ static void pytask_pop_ctx(PyTaskObject *self)
 {
     if(PYPROF_ON())
         PyProf_SliceEnd();
-    assert(s_main_thread_state);
-    s_work += pytask_slice_work(self);
+    s_work += pytask_slice_work();
     s_slice_task = NULL;
-    PyThreadState *ts = PyThreadState_Swap(s_main_thread_state);
-    assert(ts == self->ts);
+    S_Stack_Leave(self->stack);
     S_View_LeaveTask();
-}
-
-/* Completes the call 'frame' is waiting on, at its CALL_FUNCTION: the callable
- * and its arguments come off the evaluation stack and 'result' goes on, unless
- * it is NULL for a call that raised. Implementation details from Python/ceval.c
- */
-static bool pytask_frame_return(PyFrameObject *frame, PyObject *result)
-{
-    const unsigned char *bytecode = (unsigned char *)PyString_AS_STRING(frame->f_code->co_code);
-    const int lasti = frame->f_lasti;
-
-    int opcode = bytecode[lasti];
-    if(opcode != CALL_FUNCTION
-    && opcode != CALL_FUNCTION_VAR
-    && opcode != CALL_FUNCTION_KW
-    && opcode != CALL_FUNCTION_VAR_KW)
-        return false;
-
-    PyObject_GC_UnTrack(frame);
-    int oparg = (bytecode[lasti + 2] << 8) + bytecode[lasti + 1];
-    frame->f_lasti += 2;
-
-    int na = oparg & 0xff;
-    int nk = (oparg >> 8) & 0xff;
-    int n = na + 2 * nk;
-
-    if(opcode != CALL_FUNCTION) {
-        int flags = (opcode - CALL_FUNCTION) & 3;
-        if (flags & CALL_FLAG_VAR)
-            n++;
-        if (flags & CALL_FLAG_KW)
-            n++;
-    }
-
-    PyObject **pfunc = (frame->f_stacktop) - n - 1;
-
-    /* Clear the stack of the function object. Also removes
-     * the arguments in case they weren't consumed already.
-     */
-    while((frame->f_stacktop) > pfunc) {
-        PyObject *w = *(--frame->f_stacktop);
-        Py_DECREF(w);
-    }
-    assert(frame->f_stacktop >= frame->f_valuestack);
-
-    if(result) {
-        Py_INCREF(result);
-        *(frame->f_stacktop++) = result;
-    }
-
-    if(!_PyObject_GC_IS_TRACKED((PyObject*)frame))
-        PyObject_GC_Track((PyObject*)frame);
-    return true;
-}
-
-/* EvalFrameEx leaves the thread state on the finished frame's caller, and only
- * runs the one frame. A restored task's callers are frames waiting on their
- * calls: each takes the result, or the exception, of the one it called and
- * runs on, out to __run__. 'done' is the reference held on the frame that
- * finished.
- */
-static PyObject *pytask_resume_callers(PyTaskObject *self, PyFrameObject *done, PyObject *ret)
-{
-    while(true) {
-        PyFrameObject *caller = self->ts->frame;
-        Py_XINCREF(caller);
-        Py_DECREF(done);
-        if(!caller)
-            return ret;
-
-        if(!caller->f_stacktop
-        || (caller->f_code->co_flags & CO_GENERATOR)
-        || !pytask_frame_return(caller, ret)) {
-            /* Saved without its stack, by an older build, or not waiting on
-             * a plain call: the task ends here
-             */
-            fprintf(stderr, "[py-task] %s (line %d) cannot be resumed; the task ends\n",
-                PyString_AS_STRING(caller->f_code->co_name), PyFrame_GetLineNumber(caller));
-            self->ts->frame = NULL;
-            Py_DECREF(caller);
-            return ret;
-        }
-
-        bool raised = (ret == NULL);
-        Py_XDECREF(ret);
-        if(!raised)
-            clear_stale_error("task-resume", (PyObject*)caller->f_code);
-        ret = PyEval_EvalFrameEx(caller, raised);
-        done = caller;
-    }
-}
-
-static bool pytask_handle_abort(PyTaskObject *self, PyObject *req_result, PyObject **out_ret)
-{
-    bool aborted = !req_result && PyErr_Occurred() && PyErr_ExceptionMatches(PyExc_SystemExit);
-    if(!aborted)
-        return false;
-
-    /* EvalFrameEx exits via tstate->frame = f->f_back without DECREF'ing the
-     * previous frame; hold our own reference to release after. */
-    PyFrameObject *fr = self->ts->frame;
-    if(!_PyObject_GC_IS_TRACKED((PyObject*)fr))
-        PyObject_GC_Track((PyObject*)fr);
-    *out_ret = pytask_resume_callers(self, fr, PyEval_EvalFrameEx(fr, 1));
-    return true;
 }
 
 static PyObject *pytask_resume(PyTaskObject *self)
@@ -642,28 +457,27 @@ static PyObject *pytask_resume(PyTaskObject *self)
         Task_Register(self->regname);
     }
 
-    PyObject *req_result = pytask_resume_request(self);
-    assert(self->ts->frame);
+    /* One that is being ended was given the exception for it before it ran */
+    PyObject *ending = PyErr_GetRaisedException();
+    PyObject *loaded = self->loaded;
+    self->loaded = NULL;
+    int status = loaded ? S_Stack_Rebuild(self->stack, loaded) : -1;
+    Py_XDECREF(loaded);
+    if(status < 0) {
+        Py_XDECREF(ending);
+        if(!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "The task was saved without its frames");
+        return NULL;
+    }
 
-    PyObject *ret = NULL;
-    if(pytask_handle_abort(self, req_result, &ret))
-        return ret;
+    if(ending) {
+        pytask_req_clear(self);
+        PyErr_SetRaisedException(ending);
+        return S_Stack_Resume(self->stack, NULL);
+    }
 
-    if(req_result) {
-
-        PyFrameObject *fr = self->ts->frame;
-        bool returned = pytask_frame_return(fr, req_result);
-        assert(returned);
-        (void)returned;
-
-        clear_stale_error("task-resume", (PyObject*)fr->f_code);
-        ret = PyEval_EvalFrameEx(fr, 0);
-        /* EvalFrameEx nulls tstate->frame on exit without DECREF; the owned
-         * reference unpickle (or our task setup) put on it is released once
-         * the callers have taken it.
-         */
-        ret = pytask_resume_callers(self, fr, ret);
-    }else{
+    PyObject *result = pytask_resume_request(self);
+    if(!result && !PyErr_ExceptionMatches(PyExc_SystemExit)) {
         /* We've failed to resume the request. There are a couple of legitimate
          * cases when this can occur: when the task was send-blocked or reply-blocked
          * on another task that has subsequently finished running. Effectively this puts
@@ -672,29 +486,21 @@ static PyObject *pytask_resume(PyTaskObject *self)
          * prevent us from resuming our session.
          */
         PyErr_Clear();
-        Py_CLEAR(self->ts->frame);
+        S_Stack_Drop(self->stack);
+        return NULL;
     }
-    Py_XDECREF(req_result);
-    return ret;
+    if(result)
+        clear_stale_error("task-resume", (PyObject*)self);
+    return S_Stack_Resume(self->stack, result);
 }
 
 static PyObject *pytask_launch(PyTaskObject *self)
 {
     assert(self->state == PYTASK_STATE_NOT_STARTED);
-    assert(!self->ts->frame);
-    assert(self->ts->recursion_depth == 0);
 
     self->state = PYTASK_STATE_RUNNING;
 
-    return PyEval_EvalCodeEx(
-        (PyCodeObject *)PyFunction_GET_CODE(self->runfunc),
-        PyFunction_GET_GLOBALS(self->runfunc),
-        NULL,
-        (PyObject**)&self, 1,
-        NULL, 0,
-        NULL, 0,
-        PyFunction_GET_CLOSURE(self->runfunc)
-    );
+    return PyObject_CallOneArg(self->runfunc, (PyObject*)self);
 }
 
 /* A task of the frame's, as one that shows something is, ends at a time the
@@ -717,6 +523,8 @@ static struct result py_task(void *arg)
     assert(!ST_OFF_SCRIPT());
     ASSERT_IN_CTX(self->tid);
 
+    char *top = __builtin_frame_address(0);
+    S_Stack_SetBounds(self->stack, top - PYTASK_STACK_SZ, PYTASK_STACK_SZ);
     pytask_push_ctx(self);
     PyObject *ret = NULL;
 
@@ -727,12 +535,12 @@ static struct result py_task(void *arg)
     }
 
     if(ret) {
-        PyObject *rval = Py_BuildValue("(OO)", (PyObject*)self, ret);
-        pytask_notify_finished(rval);
+        pytask_notify_finished(Py_BuildValue("(OO)", (PyObject*)self, ret));
         Py_DECREF(ret);
     }else{
-        pytask_notify_finished(Py_BuildValue("(OO)", 
-            (PyObject*)self, self->ts->curexc_type ? self->ts->curexc_type : Py_None));
+        PyObject *exc = PyErr_GetRaisedException();
+        pytask_notify_finished(Py_BuildValue("(OO)", (PyObject*)self, exc ? (PyObject*)Py_TYPE(exc) : Py_None));
+        PyErr_SetRaisedException(exc);
     }
 
     /* Allow catching of the task exceptions for easier debugging. SystemExit
@@ -744,18 +552,18 @@ static struct result py_task(void *arg)
         if(PyErr_ExceptionMatches(PyExc_SystemExit)) {
             PyErr_Clear();
         }else{
-            PyObject *exc_info = Py_BuildValue("OOOO",
-                self,
-                self->ts->curexc_type      ? self->ts->curexc_type      : Py_None,
-                self->ts->curexc_value     ? self->ts->curexc_value     : Py_None,
-                self->ts->curexc_traceback ? self->ts->curexc_traceback : Py_None
-            );
+            PyObject *exc = PyErr_GetRaisedException();
+            PyObject *tb = PyException_GetTraceback(exc);
+            PyObject *exc_info = Py_BuildValue("OOOO", self, (PyObject*)Py_TYPE(exc), exc, tb ? tb : Py_None);
+            Py_XDECREF(tb);
             E_Global_Notify(EVENT_SCRIPT_TASK_EXCEPTION, exc_info, ES_SCRIPT);
+            PyErr_SetRaisedException(exc);
             S_ShowLastError();
         }
     }
 
-    assert(!self->ts->frame);
+    /* While on the task's stack, as freeing what it holds may run Python */
+    Py_CLEAR(self->runfunc);
     pytask_pop_ctx(self);
 
     khiter_t k = kh_get(task, s_tid_task_map, self->tid);
@@ -763,7 +571,6 @@ static struct result py_task(void *arg)
     kh_del(task, s_tid_task_map, k);
 
     self->state = PYTASK_STATE_FINISHED;
-    Py_CLEAR(self->runfunc);
     /* A task that never took a name ends without waiting on the name
      * server, which runs at times the frames decide
      */
@@ -785,14 +592,15 @@ static void pytask_req_set(PyTaskObject *task, PyObject *args, PyObject *kwargs,
 
 static void pytask_req_clear(PyTaskObject *task)
 {
-    Py_XDECREF(task->req.args);
-    Py_XDECREF(task->req.kwargs);
+    struct pyrequest old = task->req;
     task->req = (struct pyrequest){0};
+    Py_XDECREF(old.args);
+    Py_XDECREF(old.kwargs);
 }
 
 static PyObject *PyTask_getattro(PyTaskObject *self, PyObject *name)
 {
-    if(PyString_Check(name) && !strcmp(PyString_AS_STRING(name), "__run__")) {
+    if(PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "__run__") == 0) {
         PyErr_SetString(PyExc_AttributeError, "The __run__ method of the task cannot be accessed directly. "
             "Invoke in in a fiber context with 'run'.");
         return NULL;
@@ -811,7 +619,7 @@ static PyObject *PyTask_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     if(!self)
         goto fail_alloc;
 
-    PyObject *runname = PyString_InternFromString("__run__");
+    PyObject *runname = PyUnicode_InternFromString("__run__");
     if(!runname)
         goto fail_run;
 
@@ -828,16 +636,9 @@ static PyObject *PyTask_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
         goto fail_run;
     }
 
-    /* Create a new PyThreadState for each task. Since we only run it in the 
-     * main thread in a fiber which cannot be pre-empted and yields control at
-     * known boundaries, there is no need to take the GIL before switching to it.
-     */
-    PyInterpreterState *interp = PyThreadState_Get()->interp;
-    self->ts = pytask_ts_new(interp);
-    if(!self->ts) {
-        assert(PyErr_Occurred());
+    self->stack = S_Stack_New();
+    if(!self->stack)
         goto fail_run;
-    }
 
     if(kwds) {
         PyObject *smallstack = PyDict_GetItemString(kwds, "small_stack");
@@ -867,7 +668,6 @@ static PyObject *PyTask_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     self->runfunc = func;
     self->state = PYTASK_STATE_NOT_STARTED;
     self->req = (struct pyrequest){0};
-    self->stack_depth = 0;
     self->regname = NULL;
     self->sleep_elapsed = 0;
     self->sleep_start = 0;
@@ -880,81 +680,80 @@ fail_alloc:
     return NULL;
 }
 
+static int PyTask_init(PyObject *self, PyObject *args, PyObject *kwds)
+{
+    return S_InitNext(&PyTask_type, self, args, kwds);
+}
+
 static void PyTask_dealloc(PyTaskObject *self)
 {
     assert(self->state != PYTASK_STATE_RUNNING);
-    assert(PyThreadState_Get() != self->ts);
 
     Py_CLEAR(self->runfunc);
-    Py_CLEAR(self->ts->curexc_type);
-    Py_CLEAR(self->ts->curexc_value);
-    Py_CLEAR(self->ts->curexc_traceback);
+    Py_CLEAR(self->loaded);
+    pytask_req_clear(self);
 
     PF_FREE(self->regname);
-    PF_FREE(self->exposed);
-    pytask_ts_delete(self->ts);
-    self->ts = NULL;
+    S_Stack_Free(self->stack);
+    self->stack = NULL;
     Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static bool request_takes_args(int type)
+{
+    return type != PYREQ_YIELD && type != PYREQ_RECEIVE && type != PYREQ_GIVE_WAY;
+}
+
+static void *pytask_context(PyObject *capsule)
+{
+    if(!capsule || !PyCapsule_CheckExact(capsule)) {
+        PyErr_SetString(PyExc_TypeError, "Expecting __ctx__ keyword argument with the capsule of a pickling context.");
+        return NULL;
+    }
+    return PyCapsule_GetPointer(capsule, PyCapsule_GetName(capsule));
 }
 
 static PyObject *PyTask_pickle(PyTaskObject *self, PyObject *args, PyObject *kwargs)
 {
     bool status;
     PyObject *ret = NULL;
-    size_t og_refcount = self->ob_refcnt;
 
     assert(self->state >= PYTASK_STATE_NOT_STARTED && self->state <= PYTASK_STATE_FINISHED);
-    assert(self->ts->c_tracefunc == NULL);
 
     static char *kwlist[] = {"__ctx__", NULL};
-    struct py_pickle_ctx *ctx = NULL;
-    int len;
+    PyObject *capsule = NULL;
 
-    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "|s#", kwlist, (char*)&ctx, &len)) {
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "|O", kwlist, &capsule)) {
         assert(PyErr_Occurred());
         return NULL;
     }
-    if(!ctx) {
-        PyErr_SetString(PyExc_TypeError, "Expecting __ctx__ keyword argument with pointer to pickling context.");
+    struct py_pickle_ctx *ctx = pytask_context(capsule);
+    if(!ctx)
         return NULL;
-    }
-    assert(len == sizeof(struct py_pickle_ctx));
 
-    PyObject *state = PyInt_FromLong(self->state);
+    PyObject *state = PyLong_FromLong(self->state);
     CHK_TRUE(state, fail_pickle);
     status = ctx->pickle_obj(ctx->private_ctx, state, ctx->stream);
     ctx->deferred_free(ctx->private_ctx, state);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject **old = NULL;
-    if(self->state == PYTASK_STATE_RUNNING) {
-        assert(self->ts->frame);
-        old = self->ts->frame->f_stacktop;
-        self->stack_depth = pytask_frame_depth(self->ts->frame);
-        self->ts->frame->f_stacktop = self->ts->frame->f_valuestack + self->stack_depth;
-        if(self->pickle_nesting++ == 0)
-            pytask_expose_callers(self, true);
-    }
-
-    PyObject *ts = Py_BuildValue("OiOOOOOOO",
-        self->ts->frame             ? (PyObject*)self->ts->frame    : Py_None,
-        self->ts->recursion_depth,
-        self->ts->curexc_type       ? self->ts->curexc_type         : Py_None,
-        self->ts->curexc_value      ? self->ts->curexc_value        : Py_None,
-        self->ts->curexc_traceback  ? self->ts->curexc_traceback    : Py_None,
-        self->ts->exc_type          ? self->ts->exc_type            : Py_None,
-        self->ts->exc_value         ? self->ts->exc_value           : Py_None,
-        self->ts->exc_traceback     ? self->ts->exc_traceback       : Py_None,
-        self->ts->dict              ? self->ts->dict                : Py_None
-    );
-    CHK_TRUE(ts, fail_pickle);
-    status = ctx->pickle_obj(ctx->private_ctx, ts, ctx->stream);
-    ctx->deferred_free(ctx->private_ctx, ts);
-
-    if(self->state == PYTASK_STATE_RUNNING) {
-        self->ts->frame->f_stacktop = old;
-        if(--self->pickle_nesting == 0)
-            pytask_expose_callers(self, false);
+    if(self->state != PYTASK_STATE_RUNNING) {
+        status = ctx->pickle_obj(ctx->private_ctx, Py_None, ctx->stream);
+    }else{
+        if(!self->req.args && request_takes_args(self->req.type)) {
+            PyErr_Format(PyExc_RuntimeError, "%R cannot be saved while it is stopped in the middle of its slice", self);
+            goto fail_pickle;
+        }
+        if(self->pickle_nesting++ == 0) {
+            self->captured = self->loaded ? Py_NewRef(self->loaded) : PyList_New(0);
+            if(self->captured && !self->loaded && S_Stack_Capture(self->stack, self->captured) < 0)
+                Py_CLEAR(self->captured);
+        }
+        status = self->captured && ctx->pickle_obj(ctx->private_ctx, self->captured, ctx->stream);
+        if(--self->pickle_nesting == 0 && self->captured) {
+            ctx->deferred_free(ctx->private_ctx, self->captured);
+            self->captured = NULL;
+        }
     }
     CHK_TRUE(status, fail_pickle);
 
@@ -975,21 +774,16 @@ static PyObject *PyTask_pickle(PyTaskObject *self, PyObject *args, PyObject *kwa
     if(!self->regname) {
         status = ctx->pickle_obj(ctx->private_ctx, Py_None, ctx->stream);
     }else{
-        PyObject *str = PyString_FromString(self->regname);
+        PyObject *str = PyUnicode_FromString(self->regname);
         CHK_TRUE(str, fail_pickle);
         status = ctx->pickle_obj(ctx->private_ctx, str, ctx->stream);
         ctx->deferred_free(ctx->private_ctx, str);
     }
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *stack_depth = PyInt_FromLong(self->stack_depth);
-    status = ctx->pickle_obj(ctx->private_ctx, stack_depth, ctx->stream);
-    ctx->deferred_free(ctx->private_ctx, stack_depth);
-    CHK_TRUE(status, fail_pickle);
-
     uint32_t slept = (self->req.type == PYREQ_SLEEP) ? G_ClockTicks() - self->sleep_start
                                                      : self->sleep_elapsed;
-    PyObject *sleep_elapsed = PyInt_FromLong(slept);
+    PyObject *sleep_elapsed = PyLong_FromLong(slept);
     status = ctx->pickle_obj(ctx->private_ctx, sleep_elapsed, ctx->stream);
     ctx->deferred_free(ctx->private_ctx, sleep_elapsed);
     CHK_TRUE(status, fail_pickle);
@@ -1008,75 +802,52 @@ static PyObject *PyTask_pickle(PyTaskObject *self, PyObject *args, PyObject *kwa
     ctx->deferred_free(ctx->private_ctx, small_stack);
     CHK_TRUE(status, fail_pickle);
 
-    ret = PyString_FromString("");
+    ret = PyBytes_FromString("");
 fail_pickle:
-    assert(self->ob_refcnt == og_refcount);
     return ret;
 }
 
 static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs)
 {
     PyTaskObject *ret = NULL;
-    Py_ssize_t nread = 0;
-    char *str;
-    int status, slen;
-    char tmp;
-
     static char *kwlist[] = {"str", "__ctx__", NULL};
-    struct py_unpickle_ctx *ctx = NULL;
-    int len;
+    PyObject *str, *capsule = NULL;
 
-    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "s#|s#", kwlist, &str, &slen, &ctx, &len)) {
+    if(!PyArg_ParseTupleAndKeywords(args, kwargs, "S|O", kwlist, &str, &capsule)) {
         assert(PyErr_Occurred());
-        goto fail_args;
-    }
-
-    if(!ctx) {
-        PyErr_SetString(PyExc_TypeError, "Expecting __ctx__ keyword argument with pointer to unpickling context.");
         return NULL;
     }
-    assert(len == sizeof(struct py_unpickle_ctx));
+    struct py_unpickle_ctx *ctx = pytask_context(capsule);
+    if(!ctx)
+        return NULL;
 
-    if(vec_size(ctx->stack) < 8) {
+    if(vec_size(ctx->stack) < 7) {
         PyErr_SetString(PyExc_RuntimeError, "Stack underflow");
-        goto fail_args;
+        return NULL;
     }
 
     PyObject *small_stack = vec_pobj_pop(ctx->stack);
     PyObject *sleep_elapsed = vec_pobj_pop(ctx->stack);
-    PyObject *stack_depth = vec_pobj_pop(ctx->stack);
     PyObject *regname = vec_pobj_pop(ctx->stack);
     PyObject *func = vec_pobj_pop(ctx->stack);
     PyObject *request = vec_pobj_pop(ctx->stack);
-    PyObject *ts = vec_pobj_pop(ctx->stack);
+    PyObject *frames = vec_pobj_pop(ctx->stack);
     PyObject *state = vec_pobj_pop(ctx->stack);
 
-    CHK_TRUE(PyInt_Check(small_stack) || PyTuple_Check(small_stack), fail_unpickle);
-    CHK_TRUE(PyInt_Check(sleep_elapsed), fail_unpickle);
-    CHK_TRUE(PyInt_Check(stack_depth), fail_unpickle);
-    CHK_TRUE(regname == Py_None || PyString_Check(regname), fail_unpickle);
-    CHK_TRUE(PyInt_Check(state), fail_unpickle);
-    CHK_TRUE(PyInt_AS_LONG(state) >= PYTASK_STATE_NOT_STARTED 
-          && PyInt_AS_LONG(state) <= PYTASK_STATE_FINISHED, fail_unpickle);
+    CHK_TRUE(small_stack && sleep_elapsed && regname && func && request && frames && state, fail_unpickle);
+    CHK_TRUE(PyTuple_Check(small_stack), fail_unpickle);
+    CHK_TRUE(PyLong_Check(sleep_elapsed), fail_unpickle);
+    CHK_TRUE(regname == Py_None || PyUnicode_Check(regname), fail_unpickle);
     CHK_TRUE(PyFunction_Check(func) || func == Py_None, fail_unpickle);
+    CHK_TRUE(PyLong_Check(state), fail_unpickle);
 
-    PyObject *frame;
-    int recursion_depth;
-    PyObject *curexc_type, *curexc_value, *curexc_traceback;
-    PyObject *exc_type, *exc_value, *exc_traceback;
-    PyObject *dict;
-
-    if(!PyTuple_Check(ts) || !PyArg_ParseTuple(ts, "OiOOOOOOO", &frame, &recursion_depth,
-        &curexc_type, &curexc_value, &curexc_traceback,
-        &exc_type, &exc_value, &exc_traceback, &dict)) {
-        goto fail_unpickle;
-    }
-
-    if(PyInt_AS_LONG(state) == PYTASK_STATE_RUNNING
-    && (frame == Py_None || recursion_depth == 0)) {
-        goto fail_unpickle;
-    }
-    CHK_TRUE(dict == Py_None || PyDict_Check(dict), fail_unpickle);
+    const long lstate = PyLong_AsLong(state);
+    const uint32_t slept = (uint32_t)PyLong_AsLong(sleep_elapsed);
+    CHK_TRUE(!PyErr_Occurred(), fail_unpickle);
+    CHK_TRUE(lstate >= PYTASK_STATE_NOT_STARTED && lstate <= PYTASK_STATE_FINISHED, fail_unpickle);
+    CHK_TRUE(lstate != PYTASK_STATE_NOT_STARTED || func != Py_None, fail_unpickle);
+    /* What is in the list is checked when the task goes on: it may still be filling */
+    CHK_TRUE(lstate == PYTASK_STATE_RUNNING ? PyList_CheckExact(frames) : frames == Py_None, fail_unpickle);
 
     PyObject *reqargs;
     PyObject *reqkwargs;
@@ -1086,6 +857,10 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
         goto fail_unpickle;
 
     if(reqargs == Py_None && reqkwargs != Py_None)
+        goto fail_unpickle;
+
+    if(reqtype < 0 || reqtype >= PYREQ_COUNT
+    || (lstate == PYTASK_STATE_RUNNING && reqargs == Py_None && request_takes_args(reqtype)))
         goto fail_unpickle;
 
     if(!(reqargs == Py_None || PyTuple_Check(reqargs))
@@ -1098,47 +873,32 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
     if(regname == Py_None) {
         ret->regname = NULL;
     }else{
-        assert(PyString_Check(regname));
-        ret->regname = pf_strdup(PyString_AS_STRING(regname));
+        const char *name = PyUnicode_AsUTF8(regname);
+        ret->regname = name ? pf_strdup(name) : NULL;
     }
 
-    PyInterpreterState *interp = PyThreadState_Get()->interp;
-    ret->ts = pytask_ts_new(interp);
-    if(!ret->ts) {
+    ret->stack = S_Stack_New();
+    if(!ret->stack || PyErr_Occurred()) {
         Py_CLEAR(ret);
         goto fail_unpickle;
     }
-    ret->ts->frame = (frame == Py_None) ? NULL : (Py_INCREF(frame), (PyFrameObject*)frame);
-    ret->ts->recursion_depth = recursion_depth;
-    ret->ts->dict = (dict == Py_None) ? NULL : (Py_INCREF(dict), dict);
-
-    ret->ts->curexc_type = (curexc_type == Py_None) ? NULL : (Py_INCREF(curexc_type), curexc_type);
-    ret->ts->curexc_value = (curexc_value == Py_None) ? NULL : (Py_INCREF(curexc_value), curexc_value);
-    ret->ts->curexc_traceback = (curexc_traceback == Py_None) ? NULL 
-        : (Py_INCREF(curexc_traceback), curexc_traceback);
-
-    ret->ts->exc_type = (exc_type == Py_None) ? NULL : (Py_INCREF(exc_type), exc_type);
-    ret->ts->exc_value = (exc_value == Py_None) ? NULL : (Py_INCREF(exc_value), exc_value);
-    ret->ts->exc_traceback = (exc_traceback == Py_None) ? NULL 
-        : (Py_INCREF(exc_traceback), exc_traceback);
+    ret->loaded = (frames == Py_None) ? NULL : Py_NewRef(frames);
 
     ret->req.args = (reqargs == Py_None) ? NULL : (Py_INCREF(reqargs), reqargs);
     ret->req.kwargs = (reqkwargs == Py_None) ? NULL : (Py_INCREF(reqkwargs), reqkwargs);
     ret->req.type = reqtype;
 
-    ret->state = PyInt_AS_LONG(state);
+    ret->state = lstate;
     ret->runfunc = func == Py_None ? NULL : (Py_INCREF(func), func);
-    ret->sleep_elapsed = PyInt_AS_LONG(sleep_elapsed);
+    ret->sleep_elapsed = slept;
     ret->sleep_start = G_ClockTicks() - ret->sleep_elapsed;
     int word = 0;
     unsigned long long wake = 0, order = 0, block = 0, created = 0;
     unsigned birth = 0;
-    bool has_birth = false;
-    if(PyTuple_Check(small_stack)) {
-        CHK_TRUE(PyArg_ParseTuple(small_stack, "iKK|KKI", &word, &wake, &order, &block, &created, &birth), fail_unpickle);
-        has_birth = (PyTuple_GET_SIZE(small_stack) == 6);
-    }else{
-        word = PyInt_AS_LONG(small_stack);
+    if(!PyArg_ParseTuple(small_stack, "iKKKKI", &word, &wake, &order, &block, &created, &birth)) {
+        ret->state = PYTASK_STATE_NOT_STARTED;
+        Py_CLEAR(ret);
+        goto fail_unpickle;
     }
     ret->small_stack = word & 0x1;
     ret->realtime = (word >> 1) & 0x1;
@@ -1150,13 +910,10 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
     ret->create_seq = created;
     s_block_seq = MAX(s_block_seq, block);
     s_create_seq = MAX(s_create_seq, created);
-    ret->stack_depth = PyInt_AS_LONG(stack_depth);
 
     if(ret->state == PYTASK_STATE_RUNNING) {
 
-        int flags = TASK_MAIN_THREAD_PINNED | TASK_SCRIPT;
-        if(!ret->small_stack)
-            flags |= TASK_BIG_STACK;
+        int flags = TASK_MAIN_THREAD_PINNED | TASK_SCRIPT | TASK_BIG_STACK;
         if(ret->realtime)
             flags |= TASK_REALTIME;
         if(ret->view)
@@ -1170,6 +927,7 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
             PyTaskObject **loaded = PF_REALLOC(s_loaded, cap * sizeof(PyTaskObject*));
             if(!loaded) {
                 PyErr_NoMemory();
+                ret->state = PYTASK_STATE_NOT_STARTED;
                 Py_CLEAR(ret);
                 goto fail_unpickle;
             }
@@ -1177,16 +935,15 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
             s_loaded_cap = cap;
         }
 
-        assert(ret->ts->frame->f_stacktop);
         ret->tid = pytask_schedule(ret, 16, py_task, ret, NULL, flags);
 
         if(ret->tid == NULL_TID) {
             PyErr_SetString(PyExc_RuntimeError, "Unable to start fiber for task.");
+            ret->state = PYTASK_STATE_NOT_STARTED;
             Py_CLEAR(ret);
             goto fail_unpickle;
         }
-        if(has_birth)
-            Sched_SetBirth(ret->tid, birth);
+        Sched_SetBirth(ret->tid, birth);
 
         /* Retain a running task object until it finishes */
         Py_INCREF(ret);
@@ -1199,35 +956,21 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
         s_loaded[s_nloaded++] = ret;
     }
 
-    SDL_RWops *stream = SDL_RWFromConstMem(str, len);
-    if(!stream) {
-        Py_XDECREF(ret);
-        goto fail_unpickle;
-    }
-    nread = SDL_RWseek(stream, 0, RW_SEEK_CUR);
-    SDL_RWclose(stream);
-
 fail_unpickle:
     if(!ret && !PyErr_Occurred()) {
         PyErr_SetString(PyExc_RuntimeError, "Could not unpickle pf.Task instance");
     }
     Py_XDECREF(small_stack);
     Py_XDECREF(sleep_elapsed);
-    Py_XDECREF(stack_depth);
     Py_XDECREF(regname);
     Py_XDECREF(func);
     Py_XDECREF(request);
-    Py_XDECREF(ts);
+    Py_XDECREF(frames);
     Py_XDECREF(state);
-fail_args:
 
-    if(ret) {
-        PyObject *rval = Py_BuildValue("(Oi)", ret, (int)nread);
-        Py_DECREF(ret);
-        return rval;
-    }else{
+    if(!ret)
         return NULL;
-    }
+    return Py_BuildValue("(Ni)", ret, 0);
 }
 
 static PyObject *PyTask_run(PyTaskObject *self)
@@ -1243,9 +986,7 @@ static PyObject *PyTask_run(PyTaskObject *self)
     if(!self->ui_stated && !self->view && Sched_InFrameTask())
         self->ui = true;
 
-    int flags = TASK_MAIN_THREAD_PINNED | TASK_SCRIPT;
-    if(!self->small_stack)
-        flags |= TASK_BIG_STACK;
+    int flags = TASK_MAIN_THREAD_PINNED | TASK_SCRIPT | TASK_BIG_STACK;
     if(self->realtime)
         flags |= TASK_REALTIME;
     if(self->view)
@@ -1305,19 +1046,24 @@ static PyObject *PyTask_wait(PyTaskObject *self, PyObject *args)
 
     PyObject *arg = NULL;
     int source;
-    do{
-        arg = Task_AwaitEvent(EVENT_SCRIPT_TASK_FINISHED, &source);
-        if(arg == NULL)
+    while((arg = Task_AwaitEvent(EVENT_SCRIPT_TASK_FINISHED, &source))) {
+        if(PyTuple_Check(arg) && PyTuple_GET_SIZE(arg) == 2 && PyTuple_GET_ITEM(arg, 0) == task)
             break;
-        if(!PyTuple_Check(arg) || PyTuple_GET_SIZE(arg) != 2)
-            continue;
-    }while(PyTuple_GET_ITEM(arg, 0) != task);
+        /* Freeing it may run Python, which goes by the stack it is on */
+        S_Stack_Enter(self->stack);
+        Py_DECREF(arg);
+        S_Stack_Leave(self->stack);
+    }
 
     pytask_push_ctx(self);
     pytask_req_clear(self);
 
-    if(PyErr_Occurred())
+    if(PyErr_Occurred()) {
+        Py_XDECREF(arg);
         return NULL;
+    }
+    if(!arg)
+        Py_RETURN_NONE;
 
     PyObject *ret = PyTuple_GET_ITEM(arg, 1);
     Py_INCREF(ret);
@@ -1721,7 +1467,7 @@ static PyObject *PyTask_get_completed(PyTaskObject *self, void *closure)
 
 void S_Task_PyRegister(PyObject *module)
 {
-    if(PyType_Ready(&PyTask_type) < 0)
+    if(S_ReadyType(&PyTask_type) < 0)
         return;
     Py_INCREF(&PyTask_type);
     PyModule_AddObject(module, "Task", (PyObject*)&PyTask_type);
@@ -1732,11 +1478,12 @@ bool S_Task_Init(void)
     s_tid_task_map = kh_init(task);
     if(!s_tid_task_map)
         return false;
-    return true;
+    return S_Frame_Init(pytask_blocks);
 }
 
 void S_Task_Shutdown(void)
 {
+    S_Frame_Shutdown();
     kh_destroy(task, s_tid_task_map);
     s_tid_task_map = NULL;
     PF_FREE(s_loaded);
@@ -1813,15 +1560,37 @@ static int pytask_awaited_event(const PyTaskObject *task)
 {
     PyObject *args = task->req.args;
     if(task->req.type != PYREQ_AWAIT_EVENT || !args || !PyTuple_Check(args)
-    || PyTuple_GET_SIZE(args) == 0 || !PyInt_Check(PyTuple_GET_ITEM(args, 0)))
+    || PyTuple_GET_SIZE(args) == 0 || !PyLong_Check(PyTuple_GET_ITEM(args, 0)))
         return -1;
-    return (int)PyInt_AS_LONG(PyTuple_GET_ITEM(args, 0));
+    int overflow;
+    long ret = PyLong_AsLongAndOverflow(PyTuple_GET_ITEM(args, 0), &overflow);
+    return (overflow || ret < 0 || ret > INT_MAX) ? -1 : (int)ret;
 }
 
 static bool pytask_frame_bound(const PyTaskObject *task)
 {
     int event = pytask_awaited_event(task);
     return event >= 0 && !G_Det_EventChained(event);
+}
+
+/* A save can go on with a task that waits in one of these: the request it made is made again */
+static bool pytask_blocks(PyObject *func)
+{
+    if(Py_IS_TYPE(func, &PyMethodDescr_Type))
+        return PyDescr_TYPE(func) == &PyTask_type;
+    if(!PyCFunction_Check(func))
+        return false;
+    PyObject *self = PyCFunction_GET_SELF(func);
+    if(!self)
+        return false;
+    if(PyObject_TypeCheck(self, &PyTask_type))
+        return true;
+    if(!PyModule_Check(self))
+        return false;
+    const char *module = PyModule_GetName(self);
+    const char *name = ((PyCFunctionObject*)func)->m_ml->ml_name;
+    PyErr_Clear();
+    return module && !strcmp(module, "pf") && (!strcmp(name, "give_way") || !strcmp(name, "flush_tasks"));
 }
 
 uint64_t S_Task_DetHash(const char *dump)
@@ -1910,9 +1679,7 @@ void S_Task_KillAll(void)
         for(size_t i = 0; i < ntasks; i++) {
             PyTaskObject *curr = tasks[i];
             if(curr->state == PYTASK_STATE_RUNNING) {
-                PyThreadState *saved = PyThreadState_Swap(curr->ts);
-                PyErr_SetNone(PyExc_SystemExit);
-                PyThreadState_Swap(saved);
+                S_Stack_SetRaised(curr->stack, PyObject_CallNoArgs(PyExc_SystemExit));
                 tids[ntids++] = curr->tid;
             }
         }
@@ -1991,18 +1758,18 @@ uint64_t S_Task_SliceWork(void)
 {
     if(!s_slice_task || Sched_ActiveTID() != s_slice_task->tid)
         return 0;
-    return pytask_slice_work(s_slice_task);
+    return pytask_slice_work();
 }
 
 bool S_Task_GiveWay(uint64_t bound)
 {
     PyTaskObject *self = s_slice_task;
-    if(!self || ST_OFF_SCRIPT() || Sched_ActiveTID() != self->tid || self->state != PYTASK_STATE_RUNNING)
+    if(ST_OFF_SCRIPT() || !self || Sched_ActiveTID() != self->tid || self->state != PYTASK_STATE_RUNNING)
         return false;
-    if(pytask_slice_work(self) < bound)
+    if(pytask_slice_work() < bound)
         return false;
 
-    pytask_req_set(self, NULL, NULL, PYREQ_YIELD);
+    pytask_req_set(self, NULL, NULL, PYREQ_GIVE_WAY);
     pytask_pop_ctx(self);
     Task_Yield();
     pytask_push_ctx(self);
