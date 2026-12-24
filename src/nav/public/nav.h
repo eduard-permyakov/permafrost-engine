@@ -197,7 +197,7 @@ void      N_SetLookAhead(bool on);
 
 /* ------------------------------------------------------------------------
  * Whether paths keep off the ground crowded with others on the move, where
- * there is free ground beside it. Off by default. Each movement tick, those on
+ * there is free ground beside it. On by default. Each movement tick, those on
  * the move on the ground are added when a sample is due, and the tick called.
  * From the main thread.
  * ------------------------------------------------------------------------

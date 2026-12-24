@@ -218,8 +218,8 @@ static bool        s_full_layer[NAV_LAYER_MAX];
 static bool        s_look_ahead = true;
 static bool        s_look_ahead_set = true;
 /* Whether fields keep off crowded ground */
-static bool        s_crowd_spread = false;
-static bool        s_crowd_spread_set = false;
+static bool        s_crowd_spread = true;
+static bool        s_crowd_spread_set = true;
 /* Layers whose portal components are recomputed this update */
 static bool        s_components_dirty[NAV_LAYER_MAX];
 /* Road cells on the live map's 1x1 ground layer */
