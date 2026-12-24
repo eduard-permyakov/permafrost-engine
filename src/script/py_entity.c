@@ -38,6 +38,7 @@
 
 #include <Python.h> /* must be first */
 #include "py_entity.h"
+#include "py_compat.h"
 #include "script_thread.h"
 #include "py_prof.h"
 #include "py_pickle.h"
@@ -297,7 +298,7 @@ static PyMethodDef PyEntity_methods[] = {
     "Get the set of icons displayed over the entity."},
 
     {"__pickle__", 
-    (PyCFunction)PyEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine entity to a string."},
 
     {"__unpickle__", 
@@ -517,7 +518,7 @@ static PyMethodDef PyAnimEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyAnimEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyAnimEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine animated entity to a string."},
 
     {"__unpickle__", 
@@ -638,7 +639,7 @@ static PyMethodDef PyCombatableEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyCombatableEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyCombatableEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -807,7 +808,7 @@ static PyMethodDef PyBuildableEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyBuildableEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyBuildableEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine buildable entity to a string."},
 
     {"__unpickle__", 
@@ -923,7 +924,7 @@ static PyMethodDef PyBuilderEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyBuilderEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyBuilderEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine builder entity to a string."},
 
     {"__unpickle__", 
@@ -995,7 +996,7 @@ static PyMethodDef PyResourceEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyResourceEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyResourceEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -1188,7 +1189,7 @@ static PyMethodDef PyHarvesterEntity_methods[] = {
     "to bring next to the target storage site."},
 
     {"__pickle__", 
-    (PyCFunction)PyHarvesterEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyHarvesterEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -1509,7 +1510,7 @@ static PyMethodDef PyStorageSiteEntity_methods[] = {
     "Sets the target amount of the specified resource that harvesters will aim to store there."},
 
     {"__pickle__", 
-    (PyCFunction)PyStorageSiteEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyStorageSiteEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -1632,7 +1633,7 @@ static PyMethodDef PyMovableEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyMovableEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyMovableEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -1674,7 +1675,7 @@ static PyMethodDef PyWaterEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyWaterEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyWaterEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -1716,7 +1717,7 @@ static PyMethodDef PyAirEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyAirEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyAirEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -1788,7 +1789,7 @@ static PyMethodDef PyGarrisonEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyGarrisonEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyGarrisonEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -1868,7 +1869,7 @@ static PyMethodDef PyGarrisonableEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__", 
-    (PyCFunction)PyGarrisonableEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyGarrisonableEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine combatable entity to a string."},
 
     {"__unpickle__", 
@@ -1911,7 +1912,7 @@ static PyMethodDef PyPopulationContributorEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__",
-    (PyCFunction)PyPopulationContributorEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyPopulationContributorEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine population contributor entity to a string."},
 
     {"__unpickle__",
@@ -1969,7 +1970,7 @@ static PyMethodDef PyPopulationLimitContributorEntity_methods[] = {
     "Calls the next __del__ in the MRO if there is one, otherwise do nothing."},
 
     {"__pickle__",
-    (PyCFunction)PyPopulationLimitContributorEntity_pickle, METH_KEYWORDS,
+    (PyCFunction)PyPopulationLimitContributorEntity_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine population limit contributor entity to a string."},
 
     {"__unpickle__",
@@ -2030,9 +2031,9 @@ static PyObject *vec3_tuple(vec3_t v)
 static PyObject *interned_name(PyObject **slots, size_t nslots, int idx, const char *name)
 {
     if(idx < 0 || idx >= nslots)
-        return PyString_FromString(name);
+        return PyUnicode_FromString(name);
     if(!slots[idx])
-        slots[idx] = PyString_InternFromString(name);
+        slots[idx] = PyUnicode_InternFromString(name);
     Py_XINCREF(slots[idx]);
     return slots[idx];
 }
@@ -2080,6 +2081,34 @@ fail_call_super:
     return ret;
 }
 
+/* A script's class can stand between two engine types in the order of methods,
+ * so what the next one hands back is checked before it is read.
+ */
+static PyObject *s_call_super_pickle(PyObject *type, PyObject *self, PyObject *args, PyObject *kwds)
+{
+    PyObject *ret = s_call_super_method("__pickle__", type, self, args, kwds);
+    if(ret && !PyBytes_Check(ret)) {
+        PyErr_SetString(PyExc_TypeError, "__pickle__ must return bytes.");
+        Py_CLEAR(ret);
+    }
+    return ret;
+}
+
+static PyObject *s_call_super_unpickle(PyObject *type, PyObject *cls, PyObject *args, PyObject *kwds)
+{
+    if(PyTuple_GET_SIZE(args) < 1 || !PyBytes_Check(PyTuple_GET_ITEM(args, 0))) {
+        PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
+        return NULL;
+    }
+    PyObject *ret = s_call_super_method("__unpickle__", type, cls, args, kwds);
+    if(ret && !(PyTuple_Check(ret) && PyTuple_GET_SIZE(ret) == 2 
+    && PyObject_TypeCheck(PyTuple_GET_ITEM(ret, 0), (PyTypeObject*)type))) {
+        PyErr_SetString(PyExc_TypeError, "__unpickle__ must return an instance and a length.");
+        Py_CLEAR(ret);
+    }
+    return ret;
+}
+
 static PyObject *s_super_del(PyObject *self, PyTypeObject *type)
 {
     if(!s_has_super_method("__del__", (PyObject*)type, self))
@@ -2103,7 +2132,7 @@ static int class_formation_priority(PyTypeObject *type)
         PyErr_Clear();
         return 0;
     }
-    int ret = PyInt_Check(attr) ? PyInt_AS_LONG(attr) : 0;
+    int ret = S_IsInt(attr) ? PyLong_AsLong(attr) : 0;
     Py_DECREF(attr);
     return ret;
 }
@@ -2118,8 +2147,8 @@ static uint64_t class_type_id(PyTypeObject *type)
     PyObject *module = PyObject_GetAttrString((PyObject*)type, "__module__");
     if(!module) {
         PyErr_Clear();
-    }else if(PyString_Check(module)) {
-        ret = h64_mix_str(ret, PyString_AS_STRING(module));
+    }else if(S_IsStr(module)) {
+        ret = h64_mix_str(ret, PyUnicode_AsUTF8(module));
     }
     Py_XDECREF(module);
 
@@ -2168,8 +2197,8 @@ static PyObject *pyentity_new(PyTypeObject *type, PyObject *args, PyObject *kwds
     if(kwds) {
         uidobj = PyDict_GetItemString(kwds, "__uid__");
     }
-    if(uidobj && PyInt_Check(uidobj)) {
-        uid = PyInt_AS_LONG(uidobj);
+    if(uidobj && S_IsInt(uidobj)) {
+        uid = PyLong_AsLong(uidobj);
     }else {
         uid = Entity_NewUID();
     }
@@ -2194,8 +2223,8 @@ static PyObject *pyentity_new(PyTypeObject *type, PyObject *args, PyObject *kwds
     bool collision = true;
     if(kwds) {
         PyObject *flags = PyDict_GetItemString(kwds, "__extra_flags__");
-        if(flags && PyInt_Check(flags)) {
-            extra_flags = PyInt_AS_LONG(flags);
+        if(flags && S_IsInt(flags)) {
+            extra_flags = PyLong_AsLong(flags);
             collision = !!(extra_flags & ENTITY_FLAG_COLLISION);
         }
     }
@@ -2298,7 +2327,7 @@ static void PyEntity_dealloc(PyEntityObject *self)
 
 static PyObject *PyEntity_get_uid(PyEntityObject *self, void *closure)
 {
-    return PyInt_FromLong(self->ent);
+    return PyLong_FromLong(self->ent);
 }
 
 /* By its UID, so that a set or a dict of entities is gone through in the same
@@ -2374,7 +2403,7 @@ static PyObject *PyEntity_get_duty(PyEntityObject *self, void *closure)
     PyTuple_SET_ITEM(ret, 0, interned_name(s_duty_kind_names, ARR_SIZE(s_duty_kind_names),
         d.kind, G_Duty_KindName(d.kind)));
     PyTuple_SET_ITEM(ret, 1, target);
-    PyTuple_SET_ITEM(ret, 2, PyString_FromString(d.good));
+    PyTuple_SET_ITEM(ret, 2, PyUnicode_FromString(d.good));
     PyTuple_SET_ITEM(ret, 3, interned_name(s_duty_by_names, ARR_SIZE(s_duty_by_names),
         d.by, G_Duty_ByName(d.by)));
     PyTuple_SET_ITEM(ret, 4, PyBool_FromLong(d.waiting));
@@ -2400,12 +2429,12 @@ static PyObject *PyEntity_get_height(PyEntityObject *self, void *closure)
 
 static int PyEntity_set_name(PyEntityObject *self, PyObject *value, void *closure)
 {
-    if(!PyObject_IsInstance(value, (PyObject*)&PyString_Type)){
+    if(!PyObject_IsInstance(value, (PyObject*)&PyUnicode_Type)){
         PyErr_SetString(PyExc_TypeError, "Argument must be a string.");
         return -1;
     }
 
-    const char *s = pf_strdup(PyString_AsString(value));
+    const char *s = pf_strdup(PyUnicode_AsUTF8(value));
     if(!s) {
         PyErr_NoMemory();
         return -1;
@@ -2553,7 +2582,7 @@ static PyObject *PyEntity_get_pfobj_path(PyEntityObject *self, void *closure)
     strcpy(buff, ent->basedir);
     strcat(buff, "/");
     strcat(buff, ent->filename);
-    PyObject *ret = PyString_FromString(buff);
+    PyObject *ret = PyUnicode_FromString(buff);
     STFREE(buff);
 
     return ret;
@@ -2588,12 +2617,12 @@ static PyObject *PyEntity_get_faction_id(PyEntityObject *self, void *closure)
 
 static int PyEntity_set_faction_id(PyEntityObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "faction_id attribute must be an integer.");
         return -1;
     }
 
-    int faction_id = PyInt_AS_LONG(value);
+    int faction_id = PyLong_AsLong(value);
     uint16_t factions = G_GetFactions(NULL, NULL, NULL);
     if(faction_id < 0 || faction_id >= MAX_FACTIONS || !(factions & (0x1 << faction_id))) {
         PyErr_SetString(PyExc_TypeError, "Invalid faction ID.");
@@ -2639,7 +2668,7 @@ static PyObject *PyEntity_get_tags(PyEntityObject *self, void *closure)
         return NULL;
 
     for(int i = 0; i < ntags; i++) {
-        PyObject *str = PyString_FromString(tags[i]);
+        PyObject *str = PyUnicode_FromString(tags[i]);
         if(!str) {
             Py_DECREF(ret);
             return NULL;
@@ -3028,12 +3057,12 @@ static PyObject *PyEntity_replenish(PyEntityObject *self)
 
 static PyObject *PyEntity_get_provision_tier(PyEntityObject *self, void *closure)
 {
-    return PyInt_FromLong(G_Provision_Tier(self->ent));
+    return PyLong_FromLong(G_Provision_Tier(self->ent));
 }
 
 static PyObject *PyEntity_get_provision_timer_ms(PyEntityObject *self, void *closure)
 {
-    return PyInt_FromLong(G_Provision_TimerMs(self->ent));
+    return PyLong_FromLong(G_Provision_TimerMs(self->ent));
 }
 
 static PyObject *PyEntity_get_provision_fetching(PyEntityObject *self, void *closure)
@@ -3108,12 +3137,12 @@ static PyObject *PyEntity_set_ammo(PyEntityObject *self, PyObject *args)
 
 static PyObject *PyEntity_get_ammo(PyEntityObject *self, void *closure)
 {
-    return PyInt_FromLong(G_Combat_GetAmmo(self->ent));
+    return PyLong_FromLong(G_Combat_GetAmmo(self->ent));
 }
 
 static PyObject *PyEntity_get_max_ammo(PyEntityObject *self, void *closure)
 {
-    return PyInt_FromLong(G_Provision_QuiverCapacity(self->ent));
+    return PyLong_FromLong(G_Provision_QuiverCapacity(self->ent));
 }
 
 static PyObject *PyEntity_get_auto_resupply(PyEntityObject *self, void *closure)
@@ -3163,12 +3192,12 @@ static PyObject *PyEntity_get_district_reach(PyEntityObject *self, void *closure
 
 static PyObject *PyEntity_get_cluster_id(PyEntityObject *self, void *closure)
 {
-    return PyInt_FromLong(G_Cluster_Of(self->ent));
+    return PyLong_FromLong(G_Cluster_Of(self->ent));
 }
 
 static PyObject *PyEntity_get_pending_cluster_id(PyEntityObject *self, void *closure)
 {
-    return PyInt_FromLong(G_Cluster_PendingOf(self->ent));
+    return PyLong_FromLong(G_Cluster_PendingOf(self->ent));
 }
 
 static PyObject *PyEntity_get_cluster_type(PyEntityObject *self, void *closure)
@@ -3201,9 +3230,9 @@ static PyObject *PyEntity_set_icons(PyEntityObject *self, PyObject *value)
     size_t nicons = PyTuple_GET_SIZE(obj);
     for(int i = 0; i < nicons; i++) {
         PyObject *strobj = PyTuple_GET_ITEM(obj, i);
-        if(!PyString_Check(strobj))
+        if(!S_IsStr(strobj))
             goto fail;
-        strings[i] = PyString_AS_STRING(strobj);
+        strings[i] = PyUnicode_AsUTF8(strobj);
     }
 
     if(view) {
@@ -3265,7 +3294,7 @@ static PyObject *PyEntity_get_icons(PyEntityObject *self)
         return NULL;
 
     for(int i = 0; i < nicons; i++) {
-        PyObject *str = PyString_FromString(icons[i]);
+        PyObject *str = PyUnicode_FromString(icons[i]);
         if(!str) {
             Py_DECREF(ret);
             return NULL;
@@ -3287,25 +3316,25 @@ static PyObject *PyEntity_pickle(PyEntityObject *self, PyObject *args, PyObject 
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
 
-    PyObject *basedir = PyString_FromString(ent->basedir);
+    PyObject *basedir = PyUnicode_FromString(ent->basedir);
     CHK_TRUE(basedir, fail_pickle);
     status = S_PickleObjgraph(basedir, stream);
     Py_DECREF(basedir);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *filename = PyString_FromString(ent->filename);
+    PyObject *filename = PyUnicode_FromString(ent->filename);
     CHK_TRUE(filename, fail_pickle);
     status = S_PickleObjgraph(filename, stream);
     Py_DECREF(filename);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *name = PyString_FromString(ent->name);
+    PyObject *name = PyUnicode_FromString(ent->name);
     CHK_TRUE(name, fail_pickle);
     status = S_PickleObjgraph(name, stream);
     Py_DECREF(name);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *uid = PyInt_FromLong(self->ent);
+    PyObject *uid = PyLong_FromLong(self->ent);
     CHK_TRUE(uid, fail_pickle);
     status = S_PickleObjgraph(uid, stream);
     Py_DECREF(uid);
@@ -3368,7 +3397,7 @@ static PyObject *PyEntity_pickle(PyEntityObject *self, PyObject *args, PyObject 
     Py_DECREF(icons);
     CHK_TRUE(status, fail_pickle);
 
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -3384,7 +3413,7 @@ static PyObject *PyEntity_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -3447,8 +3476,8 @@ static PyObject *PyEntity_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
 
     /* One that was inside a building is made as any other, and marked as inside at the end: its
      * references must follow its faction and its sight until it is hidden again */
-    CHK_TRUE(PyInt_Check(flags), fail_unpickle_atts);
-    const uint32_t saved_flags = PyInt_AS_LONG(flags);
+    CHK_TRUE(S_IsInt(flags), fail_unpickle_atts);
+    const uint32_t saved_flags = PyLong_AsLong(flags);
 
     PyObject *ent_args = Py_BuildValue("(OOO)", basedir, filename, name);
     PyObject *ent_kwargs = Py_BuildValue("{s:O, s:l}", "__uid__", uid,
@@ -3493,8 +3522,8 @@ static PyObject *PyEntity_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
         CHK_TRUE(PyTuple_Check(tags), fail_unpickle_atts);
         for(int i = 0; i < PyTuple_GET_SIZE(tags); i++) {
             PyObject *tag = PyTuple_GET_ITEM(tags, i);
-            CHK_TRUE(PyString_Check(tag), fail_unpickle_atts);
-            Entity_AddTag(ent, PyString_AS_STRING(tag));
+            CHK_TRUE(S_IsStr(tag), fail_unpickle_atts);
+            Entity_AddTag(ent, PyUnicode_AsUTF8(tag));
         }
 
         CHK_TRUE(PyTuple_Check(icons), fail_unpickle_atts);
@@ -3505,8 +3534,8 @@ static PyObject *PyEntity_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
         for(int i = 0; i < PyTuple_GET_SIZE(icons); i++) {
             CHK_TRUE(i < MAX_ICONS, fail_unpickle_atts);
             PyObject *icon = PyTuple_GET_ITEM(icons, i);
-            CHK_TRUE(PyString_Check(icon), fail_unpickle_atts);
-            iconstrings[i] = PyString_AS_STRING(icon);
+            CHK_TRUE(S_IsStr(icon), fail_unpickle_atts);
+            iconstrings[i] = PyUnicode_AsUTF8(icon);
         }
         Entity_SetIcons(ent, nicons, iconstrings);
     }
@@ -3591,13 +3620,14 @@ static PyObject *PyCombatableEntity_attack(PyCombatableEntityObject *self, PyObj
 
 static PyObject *PyCombatableEntity_pickle(PyCombatableEntityObject *self, PyObject *args, PyObject *kwargs)
 {
-    PyObject *ret = s_call_super_method("__pickle__", (PyObject*)&PyCombatableEntity_type, 
+    PyObject *ret = s_call_super_pickle((PyObject*)&PyCombatableEntity_type, 
         (PyObject*)self, args, kwargs);
+    if(!ret)
+        return NULL;
 
-    assert(PyString_Check(ret));
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_stream);
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(ret), PyString_GET_SIZE(ret), 1), fail_stream);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(ret), PyBytes_GET_SIZE(ret), 1), fail_stream);
 
     PyObject *max_hp = NULL;
     PyObject *base_dmg = NULL;
@@ -3609,13 +3639,13 @@ static PyObject *PyCombatableEntity_pickle(PyCombatableEntityObject *self, PyObj
 
     if(!(G_FlagsGet(self->super.ent) & ENTITY_FLAG_ZOMBIE)) {
 
-        max_hp = PyInt_FromLong(G_Combat_GetMaxHP(self->super.ent));
-        base_dmg = PyInt_FromLong(G_Combat_GetBaseDamage(self->super.ent));
-        base_armour = PyInt_FromLong(G_Combat_GetBaseArmour(self->super.ent));
-        curr_hp = PyInt_FromLong(G_Combat_GetCurrentHP(self->super.ent));
+        max_hp = PyLong_FromLong(G_Combat_GetMaxHP(self->super.ent));
+        base_dmg = PyLong_FromLong(G_Combat_GetBaseDamage(self->super.ent));
+        base_armour = PyLong_FromLong(G_Combat_GetBaseArmour(self->super.ent));
+        curr_hp = PyLong_FromLong(G_Combat_GetCurrentHP(self->super.ent));
         attack_range = PyFloat_FromDouble(G_Combat_GetRange(self->super.ent));
-        damage_type = PyInt_FromLong(G_Combat_GetDamageType(self->super.ent));
-        armour_type = PyInt_FromLong(G_Combat_GetArmourType(self->super.ent));
+        damage_type = PyLong_FromLong(G_Combat_GetDamageType(self->super.ent));
+        armour_type = PyLong_FromLong(G_Combat_GetArmourType(self->super.ent));
         CHK_TRUE(max_hp && base_dmg && base_armour && curr_hp && attack_range
               && damage_type && armour_type, fail_pickle);
 
@@ -3645,7 +3675,7 @@ static PyObject *PyCombatableEntity_pickle(PyCombatableEntityObject *self, PyObj
     }
 
     Py_DECREF(ret);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
     SDL_RWclose(stream);
     return ret;
 
@@ -3671,7 +3701,7 @@ static PyObject *PyCombatableEntity_unpickle(PyObject *cls, PyObject *args, PyOb
     PyObject *ret = NULL;
     int status;
 
-    PyObject *tuple = s_call_super_method("__unpickle__", (PyObject*)&PyCombatableEntity_type, cls, args, kwargs);
+    PyObject *tuple = s_call_super_unpickle((PyObject*)&PyCombatableEntity_type, cls, args, kwargs);
     if(!tuple)
         return NULL;
 
@@ -3688,7 +3718,7 @@ static PyObject *PyCombatableEntity_unpickle(PyObject *cls, PyObject *args, PyOb
     CHK_TRUE(stream, fail_stream);
 
     PyObject *str = PyTuple_GET_ITEM(args, 0); /* borrowed */
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(str), PyString_GET_SIZE(str), 1), fail_unpickle);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(str), PyBytes_GET_SIZE(str), 1), fail_unpickle);
     SDL_RWseek(stream, nread, RW_SEEK_SET);
 
     if(!(G_FlagsGet(((PyCombatableEntityObject*)ent)->super.ent) & ENTITY_FLAG_ZOMBIE)) {
@@ -3712,14 +3742,14 @@ static PyObject *PyCombatableEntity_unpickle(PyObject *cls, PyObject *args, PyOb
          * blocked fraction, which the percentage view converts.
          */
         status = PyObject_SetAttrString(ent,
-            PyInt_Check(base_armour) ? "armour_points" : "base_armour", base_armour);
+            S_IsInt(base_armour) ? "armour_points" : "base_armour", base_armour);
         CHK_TRUE(0 == status, fail_unpickle);
 
         curr_hp = S_UnpickleObjgraph(stream);
         SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
 
-        CHK_TRUE(PyInt_Check(curr_hp), fail_unpickle);
-        G_Combat_SetCurrentHP(((PyEntityObject*)ent)->ent, PyInt_AS_LONG(curr_hp));
+        CHK_TRUE(S_IsInt(curr_hp), fail_unpickle);
+        G_Combat_SetCurrentHP(((PyEntityObject*)ent)->ent, PyLong_AsLong(curr_hp));
 
         attack_range = S_UnpickleObjgraph(stream);
         SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
@@ -3766,24 +3796,24 @@ static int PyAnimEntity_init(PyAnimEntityObject *self, PyObject *args, PyObject 
         return -1;
     }
 
-    if(!PyString_Check(idle_clip)) {
+    if(!S_IsStr(idle_clip)) {
         PyErr_SetString(PyExc_TypeError, "'idle_clip' keyword argument must be a string.");
         return -1; 
     }
 
-    if(!A_HasClip(self->super.ent, PyString_AS_STRING(idle_clip))) {
+    if(!A_HasClip(self->super.ent, PyUnicode_AsUTF8(idle_clip))) {
 
         const struct entity *ent = AL_EntityGet(self->super.ent);
         assert(ent);
 
         char errbuff[256];
         pf_snprintf(errbuff, sizeof(errbuff), "%s instance has no animation clip named '%s'.", 
-            ent->filename, PyString_AS_STRING(idle_clip));
+            ent->filename, PyUnicode_AsUTF8(idle_clip));
         PyErr_SetString(PyExc_RuntimeError, errbuff);
         return -1;
     }
 
-    A_SetIdleClip(self->super.ent, PyString_AS_STRING(idle_clip), 24);
+    A_SetIdleClip(self->super.ent, PyUnicode_AsUTF8(idle_clip), 24);
 
     /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
      * MRO to complete in cases when this class is one of multiple base classes of another type. 
@@ -3828,8 +3858,8 @@ static PyObject *PyAnimEntity_play_anim(PyAnimEntityObject *self, PyObject *args
 
     if(kwds && (mode_obj = PyDict_GetItemString(kwds, "mode"))) {
     
-        if(!PyInt_Check(mode_obj)
-        || (mode = PyInt_AS_LONG(mode_obj)) > ANIM_MODE_ONCE_HOLD) {
+        if(!S_IsInt(mode_obj)
+        || (mode = PyLong_AsLong(mode_obj)) > ANIM_MODE_ONCE_HOLD) {
         
             PyErr_SetString(PyExc_TypeError, "'mode' kwarg must be a valid animation mode (int).");
             return NULL;
@@ -3838,11 +3868,11 @@ static PyObject *PyAnimEntity_play_anim(PyAnimEntityObject *self, PyObject *args
 
     if(kwds && (fps_obj = PyDict_GetItemString(kwds, "fps"))) {
     
-        if(!PyInt_Check(fps_obj)) {
+        if(!S_IsInt(fps_obj)) {
             PyErr_SetString(PyExc_TypeError, "'fps' kwarg must be an integer.");
             return NULL;
         }
-		fps = PyInt_AsLong(fps_obj);
+		fps = S_AsLong(fps_obj);
     }
 
     struct view_cmd cmd = {.apply = apply_play_anim, .uid = self->super.ent, .i = {mode, fps}};
@@ -3872,27 +3902,28 @@ static PyObject *PyAnimEntity_play_anim(PyAnimEntityObject *self, PyObject *args
 
 static PyObject *PyAnimEntity_get_anim(PyAnimEntityObject *self)
 {
-    return PyString_FromString(A_GetCurrClip(self->super.ent));
+    return PyUnicode_FromString(A_GetCurrClip(self->super.ent));
 }
 
 static PyObject *PyAnimEntity_pickle(PyAnimEntityObject *self, PyObject *args, PyObject *kwargs)
 {
-    PyObject *ret = s_call_super_method("__pickle__", (PyObject*)&PyAnimEntity_type, 
+    PyObject *ret = s_call_super_pickle((PyObject*)&PyAnimEntity_type, 
         (PyObject*)self, args, kwargs);
+    if(!ret)
+        return NULL;
 
-    assert(PyString_Check(ret));
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_stream);
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(ret), PyString_GET_SIZE(ret), 1), fail_stream);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(ret), PyBytes_GET_SIZE(ret), 1), fail_stream);
 
-    PyObject *idle_clip = PyString_FromString(A_GetIdleClip(self->super.ent));
+    PyObject *idle_clip = PyUnicode_FromString(A_GetIdleClip(self->super.ent));
     CHK_TRUE(idle_clip, fail_pickle);
     bool status = S_PickleObjgraph(idle_clip, stream);
     Py_DECREF(idle_clip);
     CHK_TRUE(status, fail_pickle);
 
     Py_DECREF(ret);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
     SDL_RWclose(stream);
     return ret;
 
@@ -3908,7 +3939,7 @@ static PyObject *PyAnimEntity_unpickle(PyObject *cls, PyObject *args, PyObject *
     char tmp;
     PyObject *ret = NULL;
 
-    PyObject *tuple = s_call_super_method("__unpickle__", (PyObject*)&PyAnimEntity_type, cls, args, kwargs);
+    PyObject *tuple = s_call_super_unpickle((PyObject*)&PyAnimEntity_type, cls, args, kwargs);
     if(!tuple)
         return NULL;
 
@@ -3925,16 +3956,16 @@ static PyObject *PyAnimEntity_unpickle(PyObject *cls, PyObject *args, PyObject *
     CHK_TRUE(stream, fail_stream);
 
     PyObject *str = PyTuple_GET_ITEM(args, 0); /* borrowed */
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(str), PyString_GET_SIZE(str), 1), fail_unpickle);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(str), PyBytes_GET_SIZE(str), 1), fail_unpickle);
 
     SDL_RWseek(stream, nread, RW_SEEK_SET);
     PyObject *idle_clip = S_UnpickleObjgraph(stream);
     SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
     CHK_TRUE(idle_clip, fail_unpickle);
-    CHK_TRUE(PyString_Check(idle_clip), fail_parse);
+    CHK_TRUE(S_IsStr(idle_clip), fail_parse);
 
     nread = SDL_RWseek(stream, 0, RW_SEEK_CUR);
-    A_SetIdleClip(((PyAnimEntityObject*)ent)->super.ent, PyString_AS_STRING(idle_clip), 24);
+    A_SetIdleClip(((PyAnimEntityObject*)ent)->super.ent, PyUnicode_AsUTF8(idle_clip), 24);
 
     ret = Py_BuildValue("Oi", ent, nread);
 
@@ -4069,7 +4100,7 @@ static int PyCombatableEntity_init(PyCombatableEntityObject *self, PyObject *arg
     if(invulnerable && (PyCombatableEntity_set_invulnerable(self, invulnerable, NULL) != 0))
         return -1; /* Exception already set */
 
-    G_Combat_SetCurrentHP(self->super.ent, PyInt_AS_LONG(max_hp));
+    G_Combat_SetCurrentHP(self->super.ent, PyLong_AsLong(max_hp));
 
     /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
      * MRO to complete in cases when this class is one of multiple base classes of another type. 
@@ -4092,7 +4123,7 @@ static PyObject *PyCombatableEntity_get_hp(PyCombatableEntityObject *self, void 
         PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
         return NULL;
     }
-    return PyInt_FromLong(G_Combat_GetCurrentHP(self->super.ent));
+    return PyLong_FromLong(G_Combat_GetCurrentHP(self->super.ent));
 }
 
 static int PyCombatableEntity_set_hp(PyCombatableEntityObject *self, PyObject *value, void *closure)
@@ -4102,12 +4133,12 @@ static int PyCombatableEntity_set_hp(PyCombatableEntityObject *self, PyObject *v
         return -1;
     }
 
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "hp attribute must be an integer.");
         return -1;
     }
     
-    int hp = PyInt_AS_LONG(value);
+    int hp = PyLong_AsLong(value);
     if(hp <= 0) {
         PyErr_SetString(PyExc_RuntimeError, "hp must be greater than 0.");
         return -1;
@@ -4135,12 +4166,12 @@ static int PyCombatableEntity_set_max_hp(PyCombatableEntityObject *self, PyObjec
         return -1;
     }
 
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "max_hp attribute must be an integer.");
         return -1;
     }
     
-    int max_hp = PyInt_AS_LONG(value);
+    int max_hp = PyLong_AsLong(value);
     if(max_hp < 0) {
         PyErr_SetString(PyExc_RuntimeError, "max_hp must be greater or equal to 0 (0 = invulnerable).");
         return -1;
@@ -4166,7 +4197,7 @@ static PyObject *PyCombatableEntity_get_base_dmg(PyCombatableEntityObject *self,
         PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
         return NULL;
     }
-    return PyInt_FromLong(view ? dmg : G_Combat_GetBaseDamage(self->super.ent));
+    return PyLong_FromLong(view ? dmg : G_Combat_GetBaseDamage(self->super.ent));
 }
 
 static int PyCombatableEntity_set_base_dmg(PyCombatableEntityObject *self, PyObject *value, void *closure)
@@ -4176,12 +4207,12 @@ static int PyCombatableEntity_set_base_dmg(PyCombatableEntityObject *self, PyObj
         return -1;
     }
 
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "base_dmg attribute must be an integer.");
         return -1;
     }
     
-    int base_dmg = PyInt_AS_LONG(value);
+    int base_dmg = PyLong_AsLong(value);
     if(base_dmg < 0) {
         PyErr_SetString(PyExc_RuntimeError, "base_dmg must be greater than or equal to 0.");
         return -1;
@@ -4240,12 +4271,12 @@ static int PyCombatableEntity_set_armour_points(PyCombatableEntityObject *self, 
         return -1;
     }
 
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "armour_points attribute must be an integer.");
         return -1;
     }
 
-    int points = PyInt_AS_LONG(value);
+    int points = PyLong_AsLong(value);
     if(points < ARMOUR_MIN_POINTS || points > ARMOUR_MAX_POINTS) {
         PyErr_SetString(PyExc_RuntimeError, "armour_points must be in the range of "
             "[0, pf.ARMOUR_MAX_POINTS].");
@@ -4561,7 +4592,7 @@ static PyObject *PyCombatableEntity_get_damage_type(PyCombatableEntityObject *se
         PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
         return NULL;
     }
-    return PyInt_FromLong(G_Combat_GetDamageType(self->super.ent));
+    return PyLong_FromLong(G_Combat_GetDamageType(self->super.ent));
 }
 
 static int PyCombatableEntity_set_damage_type(PyCombatableEntityObject *self, PyObject *value, void *closure)
@@ -4571,15 +4602,15 @@ static int PyCombatableEntity_set_damage_type(PyCombatableEntityObject *self, Py
         return -1;
     }
 
-    if(!PyInt_Check(value)
-    || PyInt_AS_LONG(value) < 0
-    || PyInt_AS_LONG(value) >= DAMAGE_TYPE_MAX) {
+    if(!S_IsInt(value)
+    || PyLong_AsLong(value) < 0
+    || PyLong_AsLong(value) >= DAMAGE_TYPE_MAX) {
         PyErr_SetString(PyExc_TypeError, "damage_type attribute must be an integer in the range "
             "[0, pf.DAMAGE_TYPE_MAX).");
         return -1;
     }
 
-    G_Combat_SetDamageType(self->super.ent, PyInt_AS_LONG(value));
+    G_Combat_SetDamageType(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -4589,7 +4620,7 @@ static PyObject *PyCombatableEntity_get_armour_type(PyCombatableEntityObject *se
         PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
         return NULL;
     }
-    return PyInt_FromLong(G_Combat_GetArmourType(self->super.ent));
+    return PyLong_FromLong(G_Combat_GetArmourType(self->super.ent));
 }
 
 static int PyCombatableEntity_set_armour_type(PyCombatableEntityObject *self, PyObject *value, void *closure)
@@ -4599,15 +4630,15 @@ static int PyCombatableEntity_set_armour_type(PyCombatableEntityObject *self, Py
         return -1;
     }
 
-    if(!PyInt_Check(value)
-    || PyInt_AS_LONG(value) < 0
-    || PyInt_AS_LONG(value) >= ARMOUR_TYPE_MAX) {
+    if(!S_IsInt(value)
+    || PyLong_AsLong(value) < 0
+    || PyLong_AsLong(value) >= ARMOUR_TYPE_MAX) {
         PyErr_SetString(PyExc_TypeError, "armour_type attribute must be an integer in the range "
             "[0, pf.ARMOUR_TYPE_MAX).");
         return -1;
     }
 
-    G_Combat_SetArmourType(self->super.ent, PyInt_AS_LONG(value));
+    G_Combat_SetArmourType(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -4652,11 +4683,11 @@ static int PyCombatableEntity_set_projectile_fire_desc(PyCombatableEntityObject 
 
     if(opt_bone_name == Py_None) {
         fd.bone_name[0] = '\0';
-    }else if(!PyString_Check(opt_bone_name)) {
+    }else if(!S_IsStr(opt_bone_name)) {
         PyErr_SetString(PyExc_TypeError, "Third argument must be a string or None.");
         return -1;
     }else{
-        pf_strlcpy(fd.bone_name, PyString_AS_STRING(opt_bone_name), sizeof(fd.bone_name));
+        pf_strlcpy(fd.bone_name, PyUnicode_AsUTF8(opt_bone_name), sizeof(fd.bone_name));
     }
 
     G_Combat_SetProjFireDesc(self->super.ent, &fd);
@@ -4677,13 +4708,13 @@ static int PyBuildableEntity_init(PyBuildableEntityObject *self, PyObject *args,
 
         while (PyDict_Next(required_resources, &pos, &key, &value)) {
 
-            if(!PyString_Check(key))
+            if(!S_IsStr(key))
                 goto fail_type;
-            if(!PyInt_Check(value))
+            if(!S_IsInt(value))
                 goto fail_type;
 
-            const char *rname = PyString_AS_STRING(key);
-            int ramount = PyInt_AS_LONG(value);
+            const char *rname = PyUnicode_AsUTF8(key);
+            int ramount = PyLong_AsLong(value);
             G_Building_SetRequired(self->super.ent, rname, ramount);
         }
     }
@@ -4696,8 +4727,8 @@ static int PyBuildableEntity_init(PyBuildableEntityObject *self, PyObject *args,
 
     PyObject *ground_texture;
     if(kwds && ((ground_texture = PyDict_GetItemString(kwds, "ground_texture")) != NULL)) {
-        if(PyString_Check(ground_texture)) {
-            const char *texture = PyString_AS_STRING(ground_texture);
+        if(S_IsStr(ground_texture)) {
+            const char *texture = PyUnicode_AsUTF8(ground_texture);
             G_Building_SetGroundTexture(self->super.ent, texture);
         }
     }
@@ -4970,7 +5001,7 @@ static PyObject *PyBuildableEntity_get_required_resources(PyBuildableEntityObjec
         return NULL; 
 
     for(int i = 0; i < nreq; i++) {
-        PyObject *amount = PyInt_FromLong(amounts[i]);
+        PyObject *amount = PyLong_FromLong(amounts[i]);
         if(!amount) {
             Py_CLEAR(ret);
             goto out;
@@ -5013,12 +5044,12 @@ static int PyBuilderEntity_init(PyBuilderEntityObject *self, PyObject *args, PyO
         return -1;
     }
 
-    if(!PyInt_Check(build_speed)) {
+    if(!S_IsInt(build_speed)) {
         PyErr_SetString(PyExc_TypeError, "'build_speed' keyword argument must be an integer.");
         return -1; 
     }
 
-    G_Builder_SetBuildSpeed(self->super.ent, PyInt_AS_LONG(build_speed));
+    G_Builder_SetBuildSpeed(self->super.ent, PyLong_AsLong(build_speed));
 
     /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
      * MRO to complete in cases when this class is one of multiple base classes of another type. 
@@ -5157,17 +5188,18 @@ static PyObject *PyBuilderEntity_order_build(PyBuilderEntityObject *self, PyObje
 
 static PyObject *PyBuilderEntity_pickle(PyBuilderEntityObject *self, PyObject *args, PyObject *kwargs)
 {
-    PyObject *ret = s_call_super_method("__pickle__", (PyObject*)&PyBuilderEntity_type, 
+    PyObject *ret = s_call_super_pickle((PyObject*)&PyBuilderEntity_type, 
         (PyObject*)self, args, kwargs);
+    if(!ret)
+        return NULL;
 
-    assert(PyString_Check(ret));
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_stream);
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(ret), PyString_GET_SIZE(ret), 1), fail_stream);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(ret), PyBytes_GET_SIZE(ret), 1), fail_stream);
 
     if(!(G_FlagsGet(self->super.ent) & ENTITY_FLAG_ZOMBIE)) {
     
-        PyObject *build_speed = PyInt_FromLong(G_Builder_GetBuildSpeed(self->super.ent));
+        PyObject *build_speed = PyLong_FromLong(G_Builder_GetBuildSpeed(self->super.ent));
         CHK_TRUE(build_speed, fail_pickle);
         bool status = S_PickleObjgraph(build_speed, stream);
         Py_DECREF(build_speed);
@@ -5175,7 +5207,7 @@ static PyObject *PyBuilderEntity_pickle(PyBuilderEntityObject *self, PyObject *a
     }
 
     Py_DECREF(ret);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
     SDL_RWclose(stream);
     return ret;
 
@@ -5192,7 +5224,7 @@ static PyObject *PyBuilderEntity_unpickle(PyObject *cls, PyObject *args, PyObjec
     char tmp;
     PyObject *ret = NULL;
 
-    PyObject *tuple = s_call_super_method("__unpickle__", (PyObject*)&PyBuilderEntity_type, cls, args, kwargs);
+    PyObject *tuple = s_call_super_unpickle((PyObject*)&PyBuilderEntity_type, cls, args, kwargs);
     if(!tuple)
         return NULL;
 
@@ -5209,7 +5241,7 @@ static PyObject *PyBuilderEntity_unpickle(PyObject *cls, PyObject *args, PyObjec
     CHK_TRUE(stream, fail_stream);
 
     PyObject *str = PyTuple_GET_ITEM(args, 0); /* borrowed */
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(str), PyString_GET_SIZE(str), 1), fail_unpickle);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(str), PyBytes_GET_SIZE(str), 1), fail_unpickle);
     PyObject *build_speed = NULL;
 
     if(!(G_FlagsGet(((PyBuilderEntityObject*)ent)->super.ent) & ENTITY_FLAG_ZOMBIE)) {
@@ -5218,10 +5250,10 @@ static PyObject *PyBuilderEntity_unpickle(PyObject *cls, PyObject *args, PyObjec
         build_speed = S_UnpickleObjgraph(stream);
         SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
         CHK_TRUE(build_speed, fail_unpickle);
-        CHK_TRUE(PyInt_Check(build_speed), fail_parse);
+        CHK_TRUE(S_IsInt(build_speed), fail_parse);
 
         nread = SDL_RWseek(stream, 0, RW_SEEK_CUR);
-        G_Builder_SetBuildSpeed(((PyBuilderEntityObject*)ent)->super.ent, PyInt_AS_LONG(build_speed));
+        G_Builder_SetBuildSpeed(((PyBuilderEntityObject*)ent)->super.ent, PyLong_AsLong(build_speed));
     }
 
     ret = Py_BuildValue("Oi", ent, nread);
@@ -5255,18 +5287,18 @@ static int PyResourceEntity_init(PyResourceEntityObject *self, PyObject *args, P
         return -1;
     }
 
-    if(!PyString_Check(name)) {
+    if(!S_IsStr(name)) {
         PyErr_SetString(PyExc_TypeError, "'resource_name' keyword argument must be a string.");
         return -1;
     }
 
-    if(!PyInt_Check(amount)) {
+    if(!S_IsInt(amount)) {
         PyErr_SetString(PyExc_TypeError, "'resource_amount' keyword argument must be a string.");
         return -1;
     }
 
-    G_Resource_SetName(self->super.ent, PyString_AS_STRING(name));
-    G_Resource_SetAmount(self->super.ent, PyInt_AS_LONG(amount));
+    G_Resource_SetName(self->super.ent, PyUnicode_AsUTF8(name));
+    G_Resource_SetAmount(self->super.ent, PyLong_AsLong(amount));
 
     /* Call the next __init__ method in the MRO. This is required for all __init__ calls in the 
      * MRO to complete in cases when this class is one of multiple base classes of another type. 
@@ -5280,23 +5312,24 @@ static int PyResourceEntity_init(PyResourceEntityObject *self, PyObject *args, P
 
 static PyObject *PyResourceEntity_pickle(PyResourceEntityObject *self, PyObject *args, PyObject *kwargs)
 {
-    PyObject *ret = s_call_super_method("__pickle__", (PyObject*)&PyResourceEntity_type, 
+    PyObject *ret = s_call_super_pickle((PyObject*)&PyResourceEntity_type, 
         (PyObject*)self, args, kwargs);
+    if(!ret)
+        return NULL;
 
-    assert(PyString_Check(ret));
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_stream);
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(ret), PyString_GET_SIZE(ret), 1), fail_stream);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(ret), PyBytes_GET_SIZE(ret), 1), fail_stream);
 
     if(!(G_FlagsGet(self->super.ent) & ENTITY_FLAG_ZOMBIE)) {
     
-        PyObject *name = PyString_FromString(G_Resource_GetName(self->super.ent));
+        PyObject *name = PyUnicode_FromString(G_Resource_GetName(self->super.ent));
         CHK_TRUE(name, fail_pickle);
         bool status = S_PickleObjgraph(name, stream);
         Py_DECREF(name);
         CHK_TRUE(status, fail_pickle);
 
-        PyObject *amount = PyInt_FromLong(G_Resource_GetAmount(self->super.ent));
+        PyObject *amount = PyLong_FromLong(G_Resource_GetAmount(self->super.ent));
         CHK_TRUE(amount, fail_pickle);
         status = S_PickleObjgraph(amount, stream);
         Py_DECREF(amount);
@@ -5304,7 +5337,7 @@ static PyObject *PyResourceEntity_pickle(PyResourceEntityObject *self, PyObject 
     }
 
     Py_DECREF(ret);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
     SDL_RWclose(stream);
     return ret;
 
@@ -5320,8 +5353,7 @@ static PyObject *PyResourceEntity_unpickle(PyObject *cls, PyObject *args, PyObje
     char tmp;
     PyObject *ret = NULL;
 
-    PyObject *tuple = s_call_super_method("__unpickle__", (PyObject*)&PyResourceEntity_type, 
-        cls, args, kwargs);
+    PyObject *tuple = s_call_super_unpickle((PyObject*)&PyResourceEntity_type, cls, args, kwargs);
     if(!tuple)
         return NULL;
 
@@ -5338,7 +5370,7 @@ static PyObject *PyResourceEntity_unpickle(PyObject *cls, PyObject *args, PyObje
     CHK_TRUE(stream, fail_stream);
 
     PyObject *str = PyTuple_GET_ITEM(args, 0); /* borrowed */
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(str), PyString_GET_SIZE(str), 1), fail_unpickle);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(str), PyBytes_GET_SIZE(str), 1), fail_unpickle);
     SDL_RWseek(stream, nread, RW_SEEK_SET);
 
     PyObject *name = NULL;
@@ -5349,14 +5381,14 @@ static PyObject *PyResourceEntity_unpickle(PyObject *cls, PyObject *args, PyObje
         name = S_UnpickleObjgraph(stream);
         SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
         CHK_TRUE(name, fail_unpickle);
-        CHK_TRUE(PyString_Check(name), fail_name);
-        G_Resource_SetName(((PyResourceEntityObject*)ent)->super.ent, PyString_AS_STRING(name));
+        CHK_TRUE(S_IsStr(name), fail_name);
+        G_Resource_SetName(((PyResourceEntityObject*)ent)->super.ent, PyUnicode_AsUTF8(name));
 
         amount = S_UnpickleObjgraph(stream);
         SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
         CHK_TRUE(amount, fail_name);
-        CHK_TRUE(PyInt_Check(amount), fail_amount);
-        G_Resource_SetAmount(((PyResourceEntityObject*)ent)->super.ent, PyInt_AS_LONG(amount));
+        CHK_TRUE(S_IsInt(amount), fail_amount);
+        G_Resource_SetAmount(((PyResourceEntityObject*)ent)->super.ent, PyLong_AsLong(amount));
     }
 
     nread = SDL_RWseek(stream, 0, RW_SEEK_CUR);
@@ -5395,12 +5427,12 @@ static int PyResourceEntity_set_cursor(PyResourceEntityObject *self, PyObject *v
         return -1;
     }
 
-    if(!PyObject_IsInstance(value, (PyObject*)&PyString_Type)) {
+    if(!PyObject_IsInstance(value, (PyObject*)&PyUnicode_Type)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a string.");
         return -1;
     }
 
-    const char *s = PyString_AsString(value);
+    const char *s = PyUnicode_AsUTF8(value);
     G_Resource_SetCursor(self->super.ent, s);
     return 0;
 }
@@ -5412,7 +5444,7 @@ static PyObject *PyResourceEntity_get_name(PyResourceEntityObject *self, void *c
         return NULL;
     }
 
-    return PyString_FromString(G_Resource_GetName(self->super.ent));
+    return PyUnicode_FromString(G_Resource_GetName(self->super.ent));
 }
 
 static PyObject *PyResourceEntity_get_amount(PyResourceEntityObject *self, void *closure)
@@ -5422,7 +5454,7 @@ static PyObject *PyResourceEntity_get_amount(PyResourceEntityObject *self, void 
         return NULL;
     }
 
-    return PyInt_FromLong(G_Resource_GetAmount(self->super.ent));
+    return PyLong_FromLong(G_Resource_GetAmount(self->super.ent));
 }
 
 static int PyResourceEntity_set_amount(PyResourceEntityObject *self, PyObject *value, void *closure)
@@ -5432,12 +5464,12 @@ static int PyResourceEntity_set_amount(PyResourceEntityObject *self, PyObject *v
         return -1;
     }
 
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer.");
         return -1;
     }
 
-    G_Resource_SetAmount(self->super.ent, PyInt_AS_LONG(value));
+    G_Resource_SetAmount(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -5517,7 +5549,7 @@ static PyObject *PyResourceEntity_get_hunt_hits(PyResourceEntityObject *self, vo
         PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
         return NULL;
     }
-    return PyInt_FromLong(G_Resource_GetHuntHits(self->super.ent));
+    return PyLong_FromLong(G_Resource_GetHuntHits(self->super.ent));
 }
 
 static PyObject *PyResourceEntity_get_max_gatherers(PyResourceEntityObject *self, void *closure)
@@ -5526,7 +5558,7 @@ static PyObject *PyResourceEntity_get_max_gatherers(PyResourceEntityObject *self
         PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
         return NULL;
     }
-    return PyInt_FromLong(G_Resource_GetMaxGatherers(self->super.ent));
+    return PyLong_FromLong(G_Resource_GetMaxGatherers(self->super.ent));
 }
 
 static int PyResourceEntity_set_max_gatherers(PyResourceEntityObject *self, PyObject *value, void *closure)
@@ -5535,11 +5567,11 @@ static int PyResourceEntity_set_max_gatherers(PyResourceEntityObject *self, PyOb
         PyErr_SetString(PyExc_RuntimeError, "Cannot set attribute of zombie entity.");
         return -1;
     }
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer.");
         return -1;
     }
-    G_Resource_SetMaxGatherers(self->super.ent, PyInt_AS_LONG(value));
+    G_Resource_SetMaxGatherers(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -5549,7 +5581,7 @@ static PyObject *PyResourceEntity_get_gatherers(PyResourceEntityObject *self, vo
         PyErr_SetString(PyExc_RuntimeError, "Cannot get attribute of zombie entity.");
         return NULL;
     }
-    return PyInt_FromLong(G_Harvester_PlacesHeld(self->super.ent, NULL_UID));
+    return PyLong_FromLong(G_Harvester_PlacesHeld(self->super.ent, NULL_UID));
 }
 
 static int PyResourceEntity_set_hunt_hits(PyResourceEntityObject *self, PyObject *value, void *closure)
@@ -5558,11 +5590,11 @@ static int PyResourceEntity_set_hunt_hits(PyResourceEntityObject *self, PyObject
         PyErr_SetString(PyExc_RuntimeError, "Cannot set attribute of zombie entity.");
         return -1;
     }
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer.");
         return -1;
     }
-    G_Resource_SetHuntHits(self->super.ent, PyInt_AS_LONG(value));
+    G_Resource_SetHuntHits(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -5573,7 +5605,7 @@ static PyObject *PyResourceEntity_get_restored_amount(PyResourceEntityObject *se
         return NULL;
     }
     int amount = G_Resource_GetRestoredAmount(self->super.ent);
-    return PyInt_FromLong(amount);
+    return PyLong_FromLong(amount);
 }
 
 static int PyResourceEntity_set_restored_amount(PyResourceEntityObject *self, PyObject *value, void *closure)
@@ -5582,11 +5614,11 @@ static int PyResourceEntity_set_restored_amount(PyResourceEntityObject *self, Py
         PyErr_SetString(PyExc_RuntimeError, "Cannot set attribute of zombie entity.");
         return -1;
     }
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer.");
         return -1;
     }
-    int amount = PyInt_AS_LONG(value);
+    int amount = PyLong_AsLong(value);
     G_Resource_SetRestoredAmount(self->super.ent, amount);
     return 0;
 }
@@ -5605,7 +5637,7 @@ static PyObject *PyResourceEntity_get_replenish_amount(PyResourceEntityObject *s
     }
 
     int amount = G_Resource_GetReplenishAmount(self->super.ent, name);
-    return PyInt_FromLong(amount);
+    return PyLong_FromLong(amount);
 }
 
 static PyObject *PyResourceEntity_set_replenish_amount(PyResourceEntityObject *self, PyObject *args)
@@ -5747,7 +5779,7 @@ static PyObject *PyHarvesterEntity_get_curr_carry(PyHarvesterEntityObject *self,
     }
 
     int ret = G_Harvester_GetCurrCarry(self->super.ent, rname);
-    return PyInt_FromLong(ret);
+    return PyLong_FromLong(ret);
 }
 
 static PyObject *PyHarvesterEntity_clear_curr_carry(PyHarvesterEntityObject *self)
@@ -5775,7 +5807,7 @@ static PyObject *PyHarvesterEntity_get_max_carry(PyHarvesterEntityObject *self, 
     }
 
     int ret = G_Harvester_GetMaxCarry(self->super.ent, rname);
-    return PyInt_FromLong(ret);
+    return PyLong_FromLong(ret);
 }
 
 static PyObject *PyHarvesterEntity_set_max_carry(PyHarvesterEntityObject *self, PyObject *args)
@@ -5938,7 +5970,7 @@ static PyObject *PyHarvesterEntity_get_total_carry(PyHarvesterEntityObject *self
     }
 
     int total = G_Harvester_GetCurrTotalCarry(self->super.ent);
-    return PyInt_FromLong(total);
+    return PyLong_FromLong(total);
 }
 
 static PyObject *PyHarvesterEntity_get_transport_priority(PyHarvesterEntityObject *self, void *closure)
@@ -5956,7 +5988,7 @@ static PyObject *PyHarvesterEntity_get_transport_priority(PyHarvesterEntityObjec
         return NULL;
 
     for(int i = 0; i < nres; i++) {
-        PyObject *str = PyString_FromString(names[i]);
+        PyObject *str = PyUnicode_FromString(names[i]);
         if(!str) {
             Py_DECREF(ret);
             return NULL;
@@ -5974,7 +6006,7 @@ static PyObject *PyHarvesterEntity_get_strategy(PyHarvesterEntityObject *self, v
     }
 
     enum tstrategy strat = G_Harvester_GetStrategy(self->super.ent);
-    return PyInt_FromLong(strat);
+    return PyLong_FromLong(strat);
 }
 
 static int PyHarvesterEntity_set_strategy(PyHarvesterEntityObject *self, PyObject *value, void *closure)
@@ -5984,13 +6016,13 @@ static int PyHarvesterEntity_set_strategy(PyHarvesterEntityObject *self, PyObjec
         return -1;
     }
 
-    if(!PyInt_Check(value)
-    || (PyInt_AS_LONG(value) > TRANSPORT_STRATEGY_GATHERING)) {
+    if(!S_IsInt(value)
+    || (PyLong_AsLong(value) > TRANSPORT_STRATEGY_GATHERING)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a pf.TRANSPORT_ enum value.");
         return -1;
     }
 
-    G_Harvester_SetStrategy(self->super.ent, PyInt_AS_LONG(value));
+    G_Harvester_SetStrategy(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -6078,17 +6110,17 @@ static PyObject *PyHarvesterEntity_get_home_district(PyHarvesterEntityObject *se
     const struct script_view *view;
     if(S_View_Read(&view) < 0)
         return NULL;
-    return PyInt_FromLong(view ? G_ScriptView_HomeDistrict(view, self->super.ent)
+    return PyLong_FromLong(view ? G_ScriptView_HomeDistrict(view, self->super.ent)
                                : G_Automation_GetHomeDistrict(self->super.ent));
 }
 
 static int PyHarvesterEntity_set_home_district(PyHarvesterEntityObject *self, PyObject *value, void *closure)
 {
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "The home district must be a cluster ID.");
         return -1;
     }
-    G_Automation_SetHomeDistrict(self->super.ent, PyInt_AS_LONG(value));
+    G_Automation_SetHomeDistrict(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -6144,7 +6176,7 @@ static PyObject *PyHarvesterEntity_get_pinned_work(PyHarvesterEntityObject *self
     const struct script_view *view;
     if(S_View_Read(&view) < 0)
         return NULL;
-    return PyString_FromString(view ? G_ScriptView_PinnedWork(view, self->super.ent) 
+    return PyUnicode_FromString(view ? G_ScriptView_PinnedWork(view, self->super.ent) 
                                     : G_Automation_GetPinnedWork(self->super.ent));
 }
 
@@ -6157,7 +6189,7 @@ static PyObject *PyHarvesterEntity_get_queued_gather(PyHarvesterEntityObject *se
                              : G_Harvester_QueuedGather(self->super.ent);
     if(!rname)
         Py_RETURN_NONE;
-    return PyString_FromString(rname);
+    return PyUnicode_FromString(rname);
 }
 
 static int PyHarvesterEntity_set_pinned_work(PyHarvesterEntityObject *self, PyObject *value, void *closure)
@@ -6166,11 +6198,11 @@ static int PyHarvesterEntity_set_pinned_work(PyHarvesterEntityObject *self, PyOb
         PyErr_SetString(PyExc_RuntimeError, "Cannot set attribute of zombie entity.");
         return -1;
     }
-    if(!value || (value != Py_None && !PyString_Check(value))) {
+    if(!value || (value != Py_None && !S_IsStr(value))) {
         PyErr_SetString(PyExc_TypeError, "Pinned work must be a resource name or None.");
         return -1;
     }
-    G_Automation_SetPinnedWork(self->super.ent, value == Py_None ? "" : PyString_AS_STRING(value));
+    G_Automation_SetPinnedWork(self->super.ent, value == Py_None ? "" : PyUnicode_AsUTF8(value));
     return 0;
 }
 
@@ -6225,7 +6257,7 @@ static PyObject *PyStorageSiteEntity_get_curr_amount(PyStorageSiteEntityObject *
     }
 
     int curr = G_StorageSite_GetCurr(self->super.ent, name);
-    return PyInt_FromLong(curr);
+    return PyLong_FromLong(curr);
 }
 
 static PyObject *PyStorageSiteEntity_set_curr_amount(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6274,7 +6306,7 @@ static PyObject *PyStorageSiteEntity_get_capacity(PyStorageSiteEntityObject *sel
     }
 
     int cap = G_StorageSite_GetCapacity(self->super.ent, name);
-    return PyInt_FromLong(cap);
+    return PyLong_FromLong(cap);
 }
 
 static PyObject *PyStorageSiteEntity_get_own_capacity(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6289,7 +6321,7 @@ static PyObject *PyStorageSiteEntity_get_own_capacity(PyStorageSiteEntityObject 
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_GetOwnCapacity(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_GetOwnCapacity(self->super.ent, name));
 }
 
 #define SS_CHECK_ALIVE(_ret)                                                    \
@@ -6331,7 +6363,7 @@ static PyObject *PyStorageSiteEntity_get_keep(PyStorageSiteEntityObject *self, P
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_GetKeep(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_GetKeep(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_loads_bound(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6342,7 +6374,7 @@ static PyObject *PyStorageSiteEntity_loads_bound(PyStorageSiteEntityObject *self
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_Harvester_LoadsBound(self->super.ent, rname));
+    return PyLong_FromLong(G_Harvester_LoadsBound(self->super.ent, rname));
 }
 
 static PyObject *PyStorageSiteEntity_get_suppliers(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6354,9 +6386,9 @@ static PyObject *PyStorageSiteEntity_get_suppliers(PyStorageSiteEntityObject *se
         return NULL;
     }
     if(rname) {
-        return PyInt_FromLong(G_StorageSite_BoundForGood(self->super.ent, rname));
+        return PyLong_FromLong(G_StorageSite_BoundForGood(self->super.ent, rname));
     }
-    return PyInt_FromLong(G_StorageSite_BoundFor(self->super.ent));
+    return PyLong_FromLong(G_StorageSite_BoundFor(self->super.ent));
 }
 
 static PyObject *PyStorageSiteEntity_get_gatherers(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6367,13 +6399,13 @@ static PyObject *PyStorageSiteEntity_get_gatherers(PyStorageSiteEntityObject *se
         PyErr_SetString(PyExc_TypeError, "Expecting an optional resource name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_Gatherers(self->super.ent, rname));
+    return PyLong_FromLong(G_StorageSite_Gatherers(self->super.ent, rname));
 }
 
 static PyObject *PyStorageSiteEntity_get_builders(PyStorageSiteEntityObject *self)
 {
     SS_CHECK_ALIVE(NULL);
-    return PyInt_FromLong(G_StorageSite_Builders(self->super.ent));
+    return PyLong_FromLong(G_StorageSite_Builders(self->super.ent));
 }
 
 static PyObject *PyStorageSiteEntity_set_gatherers(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6408,7 +6440,7 @@ static PyObject *PyStorageSiteEntity_get_held(PyStorageSiteEntityObject *self, P
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_GetHeld(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_GetHeld(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_set_laid_up(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6432,7 +6464,7 @@ static PyObject *PyStorageSiteEntity_get_laid_up(PyStorageSiteEntityObject *self
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_GetLaidUp(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_GetLaidUp(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_set_keep(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6485,7 +6517,7 @@ static PyObject *PyStorageSiteEntity_made_per_minute(PyStorageSiteEntityObject *
         PyErr_SetString(PyExc_TypeError, "Expecting a name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_MadePerMinute(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_MadePerMinute(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_get_reserve(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6496,7 +6528,7 @@ static PyObject *PyStorageSiteEntity_get_reserve(PyStorageSiteEntityObject *self
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_GetReserve(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_GetReserve(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_set_draw(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6513,8 +6545,8 @@ static PyObject *PyStorageSiteEntity_set_draw(PyStorageSiteEntityObject *self, P
 
     const char *names[8];
     size_t nnames = 0;
-    if(PyString_Check(members)) {
-        names[nnames++] = PyString_AS_STRING(members);
+    if(S_IsStr(members)) {
+        names[nnames++] = PyUnicode_AsUTF8(members);
         G_StorageSite_SetDraw(self->super.ent, nnames, names, per_min, batch, cap);
         Py_RETURN_NONE;
     }
@@ -6525,12 +6557,12 @@ static PyObject *PyStorageSiteEntity_set_draw(PyStorageSiteEntityObject *self, P
     Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
     for(Py_ssize_t i = 0; i < n && nnames < sizeof(names) / sizeof(names[0]); i++) {
         PyObject *item = PySequence_Fast_GET_ITEM(seq, i);
-        if(!PyString_Check(item)) {
+        if(!S_IsStr(item)) {
             Py_DECREF(seq);
             PyErr_SetString(PyExc_TypeError, "Expecting resource names (strings).");
             return NULL;
         }
-        names[nnames++] = PyString_AS_STRING(item);
+        names[nnames++] = PyUnicode_AsUTF8(item);
     }
     G_StorageSite_SetDraw(self->super.ent, nnames, names, per_min, batch, cap);
     Py_DECREF(seq);
@@ -6568,7 +6600,7 @@ static PyObject *PyStorageSiteEntity_get_working_stock(PyStorageSiteEntityObject
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_WorkingStock(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_WorkingStock(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_get_request(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6579,7 +6611,7 @@ static PyObject *PyStorageSiteEntity_get_request(PyStorageSiteEntityObject *self
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_Request(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_Request(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_minutes_of_stock(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6601,7 +6633,7 @@ static PyObject *PyStorageSiteEntity_get_chip(PyStorageSiteEntityObject *self, P
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_GetChip(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_GetChip(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_set_chip(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6625,7 +6657,7 @@ static PyObject *PyStorageSiteEntity_get_surplus(PyStorageSiteEntityObject *self
         PyErr_SetString(PyExc_TypeError, "Expecting one argument: name (string).");
         return NULL;
     }
-    return PyInt_FromLong(G_StorageSite_Surplus(self->super.ent, name));
+    return PyLong_FromLong(G_StorageSite_Surplus(self->super.ent, name));
 }
 
 static PyObject *PyStorageSiteEntity_strip_line(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6639,7 +6671,7 @@ static PyObject *PyStorageSiteEntity_strip_line(PyStorageSiteEntityObject *self,
     const char *line = G_StorageSite_StripLine(self->super.ent, name);
     if(!line)
         Py_RETURN_NONE;
-    return PyString_FromString(line);
+    return PyUnicode_FromString(line);
 }
 
 static PyObject *PyStorageSiteEntity_request_status(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6666,7 +6698,7 @@ static PyObject *PyStorageSiteEntity_request_tier(PyStorageSiteEntityObject *sel
     const char *tier = G_Automation_RequestTier(self->super.ent, name);
     if(!tier)
         Py_RETURN_NONE;
-    return PyString_FromString(tier);
+    return PyUnicode_FromString(tier);
 }
 
 static PyObject *PyStorageSiteEntity_output_stocked(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6686,17 +6718,17 @@ static PyObject *PyStorageSiteEntity_output_stocked(PyStorageSiteEntityObject *s
 static PyObject *PyStorageSiteEntity_get_priority(PyStorageSiteEntityObject *self, void *closure)
 {
     SS_CHECK_ALIVE(NULL);
-    return PyInt_FromLong(G_StorageSite_GetPriority(self->super.ent));
+    return PyLong_FromLong(G_StorageSite_GetPriority(self->super.ent));
 }
 
 static int PyStorageSiteEntity_set_priority(PyStorageSiteEntityObject *self, PyObject *value, void *closure)
 {
     SS_CHECK_ALIVE(-1);
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Priority must be an integer.");
         return -1;
     }
-    G_StorageSite_SetPriority(self->super.ent, PyInt_AS_LONG(value));
+    G_StorageSite_SetPriority(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -6736,7 +6768,7 @@ static PyObject *PyStorageSiteEntity_get_desired(PyStorageSiteEntityObject *self
     }
 
     int cap = G_StorageSite_GetDesired(self->super.ent, name);
-    return PyInt_FromLong(cap);
+    return PyLong_FromLong(cap);
 }
 
 static PyObject *PyStorageSiteEntity_set_desired(PyStorageSiteEntityObject *self, PyObject *args)
@@ -6829,7 +6861,7 @@ static PyObject *PyStorageSiteEntity_get_storable(PyStorageSiteEntityObject *sel
         return NULL;
 
     for(int i = 0; i < nres; i++) {
-        PyObject *str = PyString_FromString(names[i]);
+        PyObject *str = PyUnicode_FromString(names[i]);
         if(!str) {
             Py_DECREF(ret);
             return NULL;
@@ -6899,7 +6931,7 @@ static PyObject *PyMovableEntity_get_preferred_formation(PyMovableEntityObject *
     }
 
     enum formation_type type = Move_Formation_GetPreferred(self->super.ent);
-    return PyInt_FromLong(type);
+    return PyLong_FromLong(type);
 }
 
 static int PyMovableEntity_set_preferred_formation(PyMovableEntityObject *self, 
@@ -6910,15 +6942,15 @@ static int PyMovableEntity_set_preferred_formation(PyMovableEntityObject *self,
         return -1;
     }
 
-    if(!PyInt_Check(value)
-    || PyInt_AS_LONG(value) < 0
-    || PyInt_AS_LONG(value) >= FORMATION_MAX) {
+    if(!S_IsInt(value)
+    || PyLong_AsLong(value) < 0
+    || PyLong_AsLong(value) >= FORMATION_MAX) {
         PyErr_SetString(PyExc_TypeError, "The formation type must be a valid formation "
             "type enumeration value");
         return -1;
     }
 
-    enum formation_type type = PyInt_AS_LONG(value);
+    enum formation_type type = PyLong_AsLong(value);
     uint32_t uid = self->super.ent;
     Move_Formation_SetPreferred(uid, type);
     return 0;
@@ -7217,7 +7249,7 @@ static PyObject *PyGarrisonEntity_get_garrison_capacity(PyGarrisonEntityObject *
     }
 
     int capacity = G_Garrison_GetCapacityConsumed(self->super.ent);
-    return PyInt_FromLong(capacity);
+    return PyLong_FromLong(capacity);
 }
 
 static int PyGarrisonEntity_set_garrison_capacity(PyGarrisonEntityObject *self, 
@@ -7228,12 +7260,12 @@ static int PyGarrisonEntity_set_garrison_capacity(PyGarrisonEntityObject *self,
         return -1;
     }
 
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Attribute must be an integer.");
         return -1;
     }
 
-    G_Garrison_SetCapacityConsumed(self->super.ent, PyInt_AS_LONG(value));
+    G_Garrison_SetCapacityConsumed(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -7264,7 +7296,7 @@ static PyObject *PyGarrisonableEntity_get_capacity(PyGarrisonableEntityObject *s
     }
 
     int capacity = G_Garrison_GetGarrisonableCapacity(self->super.ent);
-    return PyInt_FromLong(capacity);
+    return PyLong_FromLong(capacity);
 }
 
 static int PyGarrisonableEntity_set_capacity(PyGarrisonableEntityObject *self, 
@@ -7275,12 +7307,12 @@ static int PyGarrisonableEntity_set_capacity(PyGarrisonableEntityObject *self,
         return -1;
     }
 
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Attribute must be an integer.");
         return -1;
     }
 
-    G_Garrison_SetGarrisonableCapacity(self->super.ent, PyInt_AS_LONG(value));
+    G_Garrison_SetGarrisonableCapacity(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -7293,7 +7325,7 @@ static PyObject *PyGarrisonableEntity_get_current(PyGarrisonableEntityObject *se
     }
 
     int current = G_Garrison_GetCurrentGarrisoned(self->super.ent);
-    return PyInt_FromLong(current);
+    return PyLong_FromLong(current);
 }
 
 static PyObject *PyPopulationContributorEntity_del(PyPopulationContributorEntityObject *self)
@@ -7330,12 +7362,12 @@ static int PyPopulationLimitContributorEntity_init(PyPopulationLimitContributorE
         return -1;
     }
 
-    if(!PyInt_Check(limit)) {
+    if(!S_IsInt(limit)) {
         PyErr_SetString(PyExc_TypeError, "'population_limit' keyword argument must be an integer.");
         return -1;
     }
 
-    G_Population_SetEntityLimit(self->super.ent, PyInt_AS_LONG(limit));
+    G_Population_SetEntityLimit(self->super.ent, PyLong_AsLong(limit));
 
     PyObject *ret = s_call_super_method("__init__",
         (PyObject*)&PyPopulationLimitContributorEntity_type, (PyObject*)self, args, kwds);
@@ -7348,17 +7380,18 @@ static int PyPopulationLimitContributorEntity_init(PyPopulationLimitContributorE
 static PyObject *PyPopulationLimitContributorEntity_pickle(PyPopulationLimitContributorEntityObject *self,
                                                            PyObject *args, PyObject *kwargs)
 {
-    PyObject *ret = s_call_super_method("__pickle__",
-        (PyObject*)&PyPopulationLimitContributorEntity_type, (PyObject*)self, args, kwargs);
+    PyObject *ret = s_call_super_pickle((PyObject*)&PyPopulationLimitContributorEntity_type, 
+        (PyObject*)self, args, kwargs);
+    if(!ret)
+        return NULL;
 
-    assert(PyString_Check(ret));
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_stream);
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(ret), PyString_GET_SIZE(ret), 1), fail_stream);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(ret), PyBytes_GET_SIZE(ret), 1), fail_stream);
 
     if(!(G_FlagsGet(self->super.ent) & ENTITY_FLAG_ZOMBIE)) {
 
-        PyObject *limit = PyInt_FromLong(G_Population_GetEntityLimit(self->super.ent));
+        PyObject *limit = PyLong_FromLong(G_Population_GetEntityLimit(self->super.ent));
         CHK_TRUE(limit, fail_pickle);
         bool status = S_PickleObjgraph(limit, stream);
         Py_DECREF(limit);
@@ -7366,7 +7399,7 @@ static PyObject *PyPopulationLimitContributorEntity_pickle(PyPopulationLimitCont
     }
 
     Py_DECREF(ret);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
     SDL_RWclose(stream);
     return ret;
 
@@ -7383,8 +7416,7 @@ static PyObject *PyPopulationLimitContributorEntity_unpickle(PyObject *cls, PyOb
     char tmp;
     PyObject *ret = NULL;
 
-    PyObject *tuple = s_call_super_method("__unpickle__",
-        (PyObject*)&PyPopulationLimitContributorEntity_type, cls, args, kwargs);
+    PyObject *tuple = s_call_super_unpickle((PyObject*)&PyPopulationLimitContributorEntity_type, cls, args, kwargs);
     if(!tuple)
         return NULL;
 
@@ -7401,7 +7433,7 @@ static PyObject *PyPopulationLimitContributorEntity_unpickle(PyObject *cls, PyOb
     CHK_TRUE(stream, fail_stream);
 
     PyObject *str = PyTuple_GET_ITEM(args, 0); /* borrowed */
-    CHK_TRUE(SDL_RWwrite(stream, PyString_AS_STRING(str), PyString_GET_SIZE(str), 1), fail_unpickle);
+    CHK_TRUE(SDL_RWwrite(stream, PyBytes_AS_STRING(str), PyBytes_GET_SIZE(str), 1), fail_unpickle);
     PyObject *limit = NULL;
 
     if(!(G_FlagsGet(((PyPopulationLimitContributorEntityObject*)ent)->super.ent) & ENTITY_FLAG_ZOMBIE)) {
@@ -7410,11 +7442,11 @@ static PyObject *PyPopulationLimitContributorEntity_unpickle(PyObject *cls, PyOb
         limit = S_UnpickleObjgraph(stream);
         SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
         CHK_TRUE(limit, fail_unpickle);
-        CHK_TRUE(PyInt_Check(limit), fail_parse);
+        CHK_TRUE(S_IsInt(limit), fail_parse);
 
         nread = SDL_RWseek(stream, 0, RW_SEEK_CUR);
         G_Population_SetEntityLimit(((PyPopulationLimitContributorEntityObject*)ent)->super.ent,
-            PyInt_AS_LONG(limit));
+            PyLong_AsLong(limit));
     }
 
     ret = Py_BuildValue("Oi", ent, nread);
@@ -7440,7 +7472,7 @@ static PyObject *PyPopulationLimitContributorEntity_get_limit(
     }
 
     int limit = G_Population_GetEntityLimit(self->super.ent);
-    return PyInt_FromLong(limit);
+    return PyLong_FromLong(limit);
 }
 
 static int PyPopulationLimitContributorEntity_set_limit(
@@ -7451,12 +7483,12 @@ static int PyPopulationLimitContributorEntity_set_limit(
         return -1;
     }
 
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Attribute must be an integer.");
         return -1;
     }
 
-    G_Population_SetEntityLimit(self->super.ent, PyInt_AS_LONG(value));
+    G_Population_SetEntityLimit(self->super.ent, PyLong_AsLong(value));
     return 0;
 }
 
@@ -7514,9 +7546,9 @@ static PyObject *s_entity_from_atts(const char *path, const char *name,
     if(!args)
         return NULL;
 
-    PyTuple_SetItem(args, 0, PyString_FromString(copy));
-    PyTuple_SetItem(args, 1, PyString_FromString(filename));
-    PyTuple_SetItem(args, 2, PyString_FromString(name));
+    PyTuple_SetItem(args, 0, PyUnicode_FromString(copy));
+    PyTuple_SetItem(args, 1, PyUnicode_FromString(filename));
+    PyTuple_SetItem(args, 2, PyUnicode_FromString(name));
 
     PyObject *kwargs = Py_BuildValue("{s:I}", "__extra_flags__", extra_flags);
     if(!kwargs) {
@@ -7887,10 +7919,11 @@ script_opaque_t S_Entity_ObjFromAtts(const char *path, const char *name,
         ret = s_new_custom_class(cls, construct_args, attr_table, extra_flags);
 
         if(PyErr_Occurred()) {
-            PyThreadState *tstate = PyThreadState_GET();
-            PyObject *repr = PyObject_Repr(tstate->curexc_value);
-            printf("[IMPORT] Unable to make %s instance: %s\n", cls, PyString_AS_STRING(repr));
-            Py_DECREF(repr);
+            PyObject *exc = PyErr_GetRaisedException();
+            PyObject *repr = PyObject_Repr(exc);
+            printf("[IMPORT] Unable to make %s instance: %s\n", cls, S_StrOr(repr, "?"));
+            Py_XDECREF(repr);
+            PyErr_SetRaisedException(exc);
             /* The substitute below is a bare entity, missing everything the scripts
              * expect of the class, so the first symptom would otherwise show up much
              * later and somewhere unrelated. Report it where it happened.

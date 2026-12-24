@@ -128,7 +128,7 @@ static PyGetSetDef PyTile_getset[] = {
 
 static PyMethodDef PyTile_methods[] = {
     {"__pickle__", 
-    (PyCFunction)PyTile_pickle, METH_KEYWORDS,
+    (PyCFunction)PyTile_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine tile to a string."},
 
     {"__unpickle__", 
@@ -218,7 +218,7 @@ static PyObject *PyTile_pickle(PyTileObject *self, PyObject *args, PyObject *kwa
     status = S_PickleObjgraph(attrs, stream);
     Py_DECREF(attrs);
     CHK_TRUE(status, fail_pickle);
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 
 fail_pickle:
     SDL_RWclose(stream);
@@ -234,7 +234,7 @@ static PyObject *PyTile_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
     int status;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }

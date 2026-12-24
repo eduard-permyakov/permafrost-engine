@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_CAMERA
 
 #include "py_camera.h"
+#include "py_compat.h"
 #include "script_thread.h"
 #include "py_pickle.h"
 #include "public/script.h"
@@ -137,7 +138,7 @@ static PyMethodDef PyCamera_methods[] = {
     "if the camera is not panning."},
 
     {"__pickle__", 
-    (PyCFunction)PyCamera_pickle, METH_KEYWORDS,
+    (PyCFunction)PyCamera_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine camera object to a string."},
 
     {"__unpickle__", 
@@ -559,7 +560,7 @@ static PyObject *PyCamera_pan(PyCameraObject *self, PyObject *args, PyObject *kw
         PyErr_NoMemory();
         goto out;
     }
-    ret = PyInt_FromLong(id);
+    ret = PyLong_FromLong(id);
 
 out:
     PF_FREE(poses);
@@ -592,19 +593,19 @@ static PyObject *PyCamera_pickle(PyCameraObject *self, PyObject *args, PyObject 
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
 
-    PyObject *active = PyInt_FromLong(!!((PyObject*)self == s_active_cam));
+    PyObject *active = PyLong_FromLong(!!((PyObject*)self == s_active_cam));
     CHK_TRUE(active, fail_pickle);
     status = S_PickleObjgraph(active, stream);
     Py_DECREF(active);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *name = self->name ? PyString_FromString(self->name) : (Py_INCREF(Py_None), Py_None);
+    PyObject *name = self->name ? PyUnicode_FromString(self->name) : (Py_INCREF(Py_None), Py_None);
     CHK_TRUE(name, fail_pickle);
     status = S_PickleObjgraph(name, stream);
     Py_DECREF(name);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *mode = PyInt_FromLong(camera_mode(self));
+    PyObject *mode = PyLong_FromLong(camera_mode(self));
     CHK_TRUE(mode, fail_pickle);
     status = S_PickleObjgraph(mode, stream);
     Py_DECREF(mode);
@@ -647,7 +648,7 @@ static PyObject *PyCamera_pickle(PyCameraObject *self, PyObject *args, PyObject 
     Py_DECREF(projection);
     CHK_TRUE(status, fail_pickle);
 
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 fail_pickle:
     SDL_RWclose(stream);
 fail_alloc:
@@ -662,7 +663,7 @@ static PyObject *PyCamera_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     Py_ssize_t len;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -710,7 +711,7 @@ static PyObject *PyCamera_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
         goto fail_unpickle;
     }
 
-    if(!PyInt_Check(active)) {
+    if(!S_IsInt(active)) {
         PyErr_SetString(PyExc_RuntimeError, "Unpickled 'active' field must be an integer type");
         goto fail_unpickle;
     }
@@ -722,17 +723,17 @@ static PyObject *PyCamera_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
         if(!PyArg_ParseTuple(projection, "if", &projection_mode, &draw_distance))
             goto fail_unpickle;
         Py_DECREF(projection);
-        if(!(projection = PyInt_FromLong(projection_mode)))
+        if(!(projection = PyLong_FromLong(projection_mode)))
             goto fail_unpickle;
     }
 
-    if(PyInt_AS_LONG(active)) {
+    if(PyLong_AsLong(active)) {
         cam_obj = s_active_cam;
         Py_INCREF(cam_obj);
-        if(PyString_Check(name)) {
+        if(S_IsStr(name)) {
             PyCameraObject *cam = (PyCameraObject*)cam_obj;
             PF_FREE(cam->name);
-            cam->name = pf_strdup(PyString_AS_STRING(name));
+            cam->name = pf_strdup(PyUnicode_AsUTF8(name));
         }
     }else{
 
@@ -795,7 +796,7 @@ static bool camera_check_readonly(PyCameraObject *self)
 
 static PyObject *PyCamera_get_mode(PyCameraObject *self, void *closure)
 {
-    return PyInt_FromLong(camera_mode(self));
+    return PyLong_FromLong(camera_mode(self));
 }
 
 static PyObject *PyCamera_get_panning(PyCameraObject *self, void *closure)
@@ -803,7 +804,7 @@ static PyObject *PyCamera_get_panning(PyCameraObject *self, void *closure)
     uint32_t id = CamPan_Active();
     if(!id || self->cam != G_GetActiveCamera())
         Py_RETURN_NONE;
-    return PyInt_FromLong(id);
+    return PyLong_FromLong(id);
 }
 
 static PyObject *PyCamera_get_name(PyCameraObject *self, void *closure)
@@ -811,7 +812,7 @@ static PyObject *PyCamera_get_name(PyCameraObject *self, void *closure)
     if(!self->name) {
         Py_RETURN_NONE;
     }
-    return PyString_FromString(self->name);
+    return PyUnicode_FromString(self->name);
 }
 
 static int PyCamera_set_name(PyCameraObject *self, PyObject *value, void *closure)
@@ -822,12 +823,12 @@ static int PyCamera_set_name(PyCameraObject *self, PyObject *value, void *closur
         return 0;
     }
 
-    if(!PyString_Check(value)) {
+    if(!S_IsStr(value)) {
         PyErr_SetString(PyExc_TypeError, "Value must be a string or none.");
         return -1;
     }
 
-    char *str = PyString_AS_STRING(value);
+    const char *str = PyUnicode_AsUTF8(value);
     PF_FREE(self->name);
     self->name = pf_strdup(str);
     return 0;
@@ -937,19 +938,19 @@ static int PyCamera_set_sensitivity(PyCameraObject *self, PyObject *value, void 
 
 static PyObject *PyCamera_get_projection_mode(PyCameraObject *self, void *closure)
 {
-    return PyInt_FromLong(Camera_GetProjection(self->cam));
+    return PyLong_FromLong(Camera_GetProjection(self->cam));
 }
 
 static int PyCamera_set_projection_mode(PyCameraObject *self, PyObject *value, void *closure)
 {
     /* Unlike the orientation attributes, the projection mode may be changed on
      * any camera so that the active view can be switched at runtime. */
-    if(!PyInt_Check(value)) {
+    if(!S_IsInt(value)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer.");
         return -1;
     }
 
-    long mode = PyInt_AsLong(value);
+    long mode = S_AsLong(value);
     if(mode != CAM_PROJ_PERSPECTIVE && mode != CAM_PROJ_ORTHOGRAPHIC) {
         PyErr_SetString(PyExc_ValueError,
             "Projection mode must be pf.CAM_PROJ_PERSPECTIVE or pf.CAM_PROJ_ORTHOGRAPHIC.");

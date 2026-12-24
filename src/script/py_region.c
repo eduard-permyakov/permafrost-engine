@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_REGION
 
 #include "py_region.h"
+#include "py_compat.h"
 #include "script_thread.h"
 #include "../event/public/event.h"
 #include "py_entity.h"
@@ -137,7 +138,7 @@ static PyMethodDef PyRegion_methods[] = {
     "Stop outlining the region and its members."},
 
     {"__pickle__", 
-    (PyCFunction)PyRegion_pickle, METH_KEYWORDS,
+    (PyCFunction)PyRegion_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine region object to a string."},
 
     {"__unpickle__", 
@@ -516,19 +517,19 @@ static PyObject *PyRegion_pickle(PyRegionObject *self, PyObject *args, PyObject 
     SDL_RWops *stream = PFSDL_VectorRWOps();
     CHK_TRUE(stream, fail_alloc);
 
-    PyObject *type = PyInt_FromLong(self->type);
+    PyObject *type = PyLong_FromLong(self->type);
     CHK_TRUE(type, fail_pickle);
     status = S_PickleObjgraph(type, stream);
     Py_DECREF(type);
     CHK_TRUE(status, fail_pickle);
 
-    PyObject *name = PyString_FromString(self->name);
+    PyObject *name = PyUnicode_FromString(self->name);
     CHK_TRUE(name, fail_pickle);
     status = S_PickleObjgraph(name, stream);
     Py_DECREF(name);
     CHK_TRUE(status, fail_pickle);
 
-    ret = PyString_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
+    ret = PyBytes_FromStringAndSize(PFSDL_VectorRWOpsRaw(stream), SDL_RWsize(stream));
 fail_pickle:
     SDL_RWclose(stream);
 fail_alloc:
@@ -543,7 +544,7 @@ static PyObject *PyRegion_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     Py_ssize_t len;
     char tmp;
 
-    if(!PyArg_ParseTuple(args, "s#", &str, &len)) {
+    if(!PyArg_ParseTuple(args, "y#", &str, &len)) {
         PyErr_SetString(PyExc_TypeError, "Argument must be a single string.");
         goto fail_args;
     }
@@ -562,12 +563,12 @@ static PyObject *PyRegion_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
         goto fail_unpickle;
     }
 
-    if(!PyInt_Check(type)) {
+    if(!S_IsInt(type)) {
         PyErr_SetString(PyExc_RuntimeError, "Unpickled 'type' field must be an integer type");
         goto fail_unpickle;
     }
 
-    if(!PyString_Check(name)) {
+    if(!S_IsStr(name)) {
         PyErr_SetString(PyExc_RuntimeError, "Unpickled 'name' field must be a string");
         goto fail_unpickle;
     }
@@ -578,8 +579,8 @@ static PyObject *PyRegion_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
         goto fail_unpickle;
     }
 
-    reg->type = PyInt_AS_LONG(type);
-    reg->name = pf_strdup(PyString_AS_STRING(name));
+    reg->type = PyLong_AsLong(type);
+    reg->name = pf_strdup(PyUnicode_AsUTF8(name));
 
     if(!reg->name) {
 
@@ -653,12 +654,12 @@ static int PyRegion_set_shown(PyRegionObject *self, PyObject *value, void *closu
 
 static PyObject *PyRegion_get_name(PyRegionObject *self, void *closure)
 {
-    return PyString_FromString(self->name);
+    return PyUnicode_FromString(self->name);
 }
 
 static PyObject *PyRegion_get_type(PyRegionObject *self, void *closure)
 {
-    return PyInt_FromLong(self->type);
+    return PyLong_FromLong(self->type);
 }
 
 static PyObject *PyRegion_get_parameters(PyRegionObject *self, void *closure)
