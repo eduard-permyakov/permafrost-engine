@@ -188,6 +188,16 @@ void      N_Shutdown(void);
 void      N_ClearState(void);
 
 /* ------------------------------------------------------------------------
+ * Whether paths cross from chunk to chunk where the way beyond the border is 
+ * the shortest, rather than at the nearest point of it. On by default. A
+ * change takes effect with N_ApplySettings, from the main thread between two
+ * movement ticks.
+ * ------------------------------------------------------------------------
+ */
+void      N_SetLookAhead(bool on);
+void      N_ApplySettings(void);
+
+/* ------------------------------------------------------------------------
  * Drops what the navigation keeps that changes paths and is not saved: the
  * field cache with its stale marks and detours, the rebuilds running past a
  * tick's join and the invalidations not yet applied. Run from the save flush,

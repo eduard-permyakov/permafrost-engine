@@ -88,7 +88,19 @@ struct portal_desc{
     uint16_t             port_iid;
     const struct portal *next;
     uint16_t             next_iid;
+    /* Where the way leads on from the next chunk, so that the crossing is
+     * made where it is the shortest: PORTAL_AHEAD_NONE, the index of the
+     * portal it leaves by, or the part of the chunk the destination is in */
+    uint8_t              ahead;
 };
+
+/* The destination's part of its chunk, of the PORTAL_AHEAD_PARTS a side it is split in */
+#define PORTAL_AHEAD_PARTS      (8)
+#define PORTAL_AHEAD_NONE       (0)
+#define PORTAL_AHEAD_PORTAL(_i) (1 + (_i))
+#define PORTAL_AHEAD_DEST(_r, _c) \
+    (1 + MAX_PORTALS_PER_CHUNK + (_r) * PORTAL_AHEAD_PARTS / FIELD_RES_R * PORTAL_AHEAD_PARTS \
+                               + (_c) * PORTAL_AHEAD_PARTS / FIELD_RES_C)
 
 struct zone_desc{
     struct tile_desc centre;

@@ -1019,6 +1019,20 @@ static void field_build_flow_unaligned(
     PF_FREE(rows);
 }
 
+static enum flow_dir field_portal_dir(const struct nav_private *priv, enum nav_layer layer,
+                                      const struct portal *port)
+{
+    const struct portal *conn = n_portal(priv, layer, port->connected);
+    if(conn->chunk.r < port->chunk.r)
+        return FD_N;
+    if(conn->chunk.r > port->chunk.r)
+        return FD_S;
+    if(conn->chunk.c < port->chunk.c)
+        return FD_W;
+    assert(conn->chunk.c > port->chunk.c);
+    return FD_E;
+}
+
 static void field_fixup_portal_edges(
     const struct nav_private *priv,
     enum nav_layer       layer,
@@ -1026,29 +1040,96 @@ static void field_fixup_portal_edges(
     struct flow_field   *inout_flow,
     const struct portal *port)
 {
-    const struct portal *conn = n_portal(priv, layer, port->connected);
-    bool up    = conn->chunk.r < port->chunk.r;
-    bool down  = conn->chunk.r > port->chunk.r;
-    bool left  = conn->chunk.c < port->chunk.c;
-    bool right = conn->chunk.c > port->chunk.c;
-    assert(up ^ down ^ left ^ right);
-
+    enum flow_dir dir = field_portal_dir(priv, layer, port);
     for(int r = 0; r < FIELD_RES_R; r++) {
     for(int c = 0; c < FIELD_RES_C; c++) {
 
         if(intf[r][c] == 0.0f) {
-
-            if(up)
-                inout_flow->field[r][c].dir_idx = FD_N;
-            else if(down)
-                inout_flow->field[r][c].dir_idx = FD_S;
-            else if(left)
-                inout_flow->field[r][c].dir_idx = FD_W;
-            else if(right)
-                inout_flow->field[r][c].dir_idx = FD_E;
-            else
-                assert(0);
+            inout_flow->field[r][c].dir_idx = dir;
         }
+    }}
+}
+
+static float field_octile(float dr, float dc)
+{
+    float lo = MIN(dr, dc), hi = MAX(dr, dc);
+    return (hi - lo) + lo * 1.41421356f;
+}
+
+/* The way left from the tile over the border from this one, INFINITY for one
+ * that does not lead on to where the path goes next */
+static float field_cost_ahead(const struct nav_private *priv, enum nav_layer layer,
+                              const struct portal_desc *pd, bool roads, enum flow_dir over, struct coord tile)
+{
+    const struct coord at = pd->next->chunk;
+    const struct nav_chunk *chunk = &priv->chunks[layer][IDX(at.r, priv->width, at.c)];
+    int r = tile.r, c = tile.c;
+    if(over == FD_N) r = FIELD_RES_R - 1;
+    if(over == FD_S) r = 0;
+    if(over == FD_W) c = FIELD_RES_C - 1;
+    if(over == FD_E) c = 0;
+
+    if(pd->ahead < PORTAL_AHEAD_DEST(0, 0)) {
+        int i = pd->ahead - PORTAL_AHEAD_PORTAL(0);
+        if(i >= chunk->num_portals)
+            return INFINITY;
+        uint16_t cost = chunk->portal_travel_costs[i][r][c];
+        if(cost == PORTAL_COST_UNREACHABLE)
+            return INFINITY;
+        if(roads || !chunk->nroad)
+            return portal_cost_unpack(cost);
+        /* The travel costs of a chunk with roads are along them */
+        const struct portal *out = &chunk->portals[i];
+        float dr = MAX(MAX(out->endpoints[0].r - r, r - out->endpoints[1].r), 0);
+        float dc = MAX(MAX(out->endpoints[0].c - c, c - out->endpoints[1].c), 0);
+        return field_octile(dr, dc);
+    }
+    int part = pd->ahead - PORTAL_AHEAD_DEST(0, 0);
+    float step_r = (float)FIELD_RES_R / PORTAL_AHEAD_PARTS, step_c = (float)FIELD_RES_C / PORTAL_AHEAD_PARTS;
+    float dr = fabsf((part / PORTAL_AHEAD_PARTS + 0.5f) * step_r - (r + 0.5f));
+    float dc = fabsf((part % PORTAL_AHEAD_PARTS + 0.5f) * step_c - (c + 0.5f));
+    return field_octile(dr, dc);
+}
+
+/* Weighs the tiles the border is crossed at by the way left from each, the
+ * least of them nothing: without a way on from any, all alike. Drops those
+ * with no way on from the list. */
+static size_t field_seeds_ahead(const struct nav_private *priv, enum nav_layer layer,
+                                const struct portal_desc *pd, bool roads, size_t ntiles,
+                                struct coord tiles[], float out_costs[])
+{
+    enum flow_dir over = field_portal_dir(priv, layer, pd->port);
+    float least = INFINITY;
+    for(int i = 0; i < ntiles; i++) {
+        out_costs[i] = field_cost_ahead(priv, layer, pd, roads, over, tiles[i]);
+        least = MIN(least, out_costs[i]);
+    }
+    if(least == INFINITY) {
+        memset(out_costs, 0, sizeof(float) * ntiles);
+        return ntiles;
+    }
+    size_t ret = 0;
+    for(int i = 0; i < ntiles; i++) {
+        if(out_costs[i] == INFINITY)
+            continue;
+        tiles[ret] = tiles[i];
+        out_costs[ret++] = out_costs[i] - least;
+    }
+    return ret;
+}
+
+/* The flow to the seeds: over the border at those no other is a shorter way from */
+static void field_build_flow_over(const float intf[FIELD_RES_R][FIELD_RES_C],
+                                  const float seeds[FIELD_RES_R][FIELD_RES_C],
+                                  enum flow_dir over, struct flow_field *inout_flow)
+{
+    for(int r = 0; r < FIELD_RES_R; r++) {
+    for(int c = 0; c < FIELD_RES_C; c++) {
+
+        if(intf[r][c] == INFINITY)
+            continue;
+        inout_flow->field[r][c].dir_idx = (intf[r][c] == seeds[r][c]) ? over
+            : field_flow_dir(FIELD_RES_R, FIELD_RES_C, (const float*)intf, (struct coord){r, c});
     }}
 }
 
@@ -2478,7 +2559,9 @@ ff_id_t N_FlowFieldID(struct coord chunk, struct field_target target, enum nav_l
         return (((uint64_t)layer)                          << 60)
              | (((uint64_t)target.roads)                   << 59)
              | (((uint64_t)target.type)                    << 56)
+             | (((uint64_t)target.pd.ahead >> 4)           << 52)
              | (((uint64_t)target.pd.next_iid & 0xf)       << 48)
+             | (((uint64_t)target.pd.ahead & 0xf)          << 44)
              | (((uint64_t)target.pd.port_iid & 0xf)       << 40)
              | (((uint64_t)target.pd.port->endpoints[0].r) << 34)
              | (((uint64_t)target.pd.port->endpoints[0].c) << 28)
@@ -2610,16 +2693,33 @@ void N_FlowFieldUpdate(
         soft_mask = 0;
     }
 
+    const bool looks_ahead = (target.type == TARGET_PORTAL && target.pd.ahead != PORTAL_AHEAD_NONE);
+    float costs[FIELD_RES_R + FIELD_RES_C];
+    float seeds[FIELD_RES_R][FIELD_RES_C];
+    if(looks_ahead) {
+        assert(ninit <= ARR_SIZE(costs));
+        ninit = field_seeds_ahead(priv, layer, &target.pd, target.roads, ninit, init_frontier, costs);
+        memcpy(seeds, integration_field, sizeof(seeds));
+    }
     for(int i = 0; i < ninit; i++) {
 
         struct coord curr = init_frontier[i];
-        pq_coord_push(&frontier, 0.0f, curr);
-        integration_field[curr.r][curr.c] = 0.0f;
+        float cost = looks_ahead ? costs[i] : 0.0f;
+        if(looks_ahead) {
+            seeds[curr.r][curr.c] = cost;
+        }
+        pq_coord_push(&frontier, cost, curr);
+        integration_field[curr.r][curr.c] = cost;
     }
 
     inout_flow->target = target;
     field_build_integration(&frontier, chunk, target.roads, faction_id, soft_mask, ctx,
         integration_field);
+    if(looks_ahead) {
+        field_build_flow_over(integration_field, seeds, field_portal_dir(priv, layer, target.pd.port), inout_flow);
+        pq_coord_destroy(&frontier);
+        PERF_RETURN_VOID();
+    }
     field_build_flow(integration_field, inout_flow);
     field_fixup(priv, layer, target, integration_field, inout_flow, chunk);
 

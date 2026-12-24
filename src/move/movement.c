@@ -8338,6 +8338,7 @@ void Move_TickSubmit(const struct move_world *world, enum movement_hz hz)
         if(!sg->still)
             sg->work_idx = s_move_work.nwork++;
     }
+    N_ApplySettings();
 
     struct submit_ctx sctx = (struct submit_ctx){ .gather = gather, .debug_uid = debug_uid };
     Sched_ParallelFor(submit_fill_range, &sctx, nunits, 64);

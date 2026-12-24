@@ -222,6 +222,7 @@ static const char *s_snapshot_settings[] = {
     "pf.game.movement_use_gpu",
     "pf.game.disable_single_unit_targeting",
     "pf.game.road_keep_right",
+    "pf.game.natural_routes",
     "pf.game.fog_of_war_enabled",
     "pf.game.speed",
     "pf.game.camera_projection",

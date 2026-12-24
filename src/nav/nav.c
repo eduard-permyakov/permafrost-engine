@@ -197,6 +197,8 @@ struct fc_inval_cmd{
     int            height;
     bool           through;
     bool           opened;
+    /* Every field, as they are built otherwise from now on */
+    bool           all;
 };
 VEC_TYPE(inval, struct fc_inval_cmd)
 VEC_IMPL(static inline, inval, struct fc_inval_cmd)
@@ -205,6 +207,9 @@ VEC_IMPL(static inline, inval, struct fc_inval_cmd)
  * and drained by the navigation tick task via N_ApplyDeferredInvalidations. */
 static vec_inval_t s_pending_inval;
 static bool        s_full_layer[NAV_LAYER_MAX];
+/* Whether a field to a portal weighs where to cross by the way beyond it */
+static bool        s_look_ahead = true;
+static bool        s_look_ahead_set = true;
 /* Layers whose portal components are recomputed this update */
 static bool        s_components_dirty[NAV_LAYER_MAX];
 /* Road cells on the live map's 1x1 ground layer */
@@ -3532,6 +3537,33 @@ static void n_build_dest_fields(struct nav_private *priv, vec3_t map_pos, enum n
     }
 }
 
+/* Where the path goes on to from the chunk it gets into by the hop's portal */
+static uint8_t n_portal_ahead(const struct nav_private *priv, enum nav_layer layer, const vec_portal_t *path,
+                              int hop, struct tile_desc dst, bool roads)
+{
+    if(!s_look_ahead)
+        return PORTAL_AHEAD_NONE;
+
+    vec_portal_t *hops = (vec_portal_t*)path;
+    const struct portal *in = n_portal(priv, layer, vec_AT(hops, hop).portal->connected);
+    int last = hop;
+    while(last + 1 < vec_size(path) && vec_AT(hops, last + 1).portal->chunk.r == in->chunk.r
+    && vec_AT(hops, last + 1).portal->chunk.c == in->chunk.c) {
+        last++;
+    }
+    if(last == vec_size(path) - 1) {
+        /* A road's cells cost less than the plain way to the destination is reckoned at */
+        if(roads || dst.chunk_r != in->chunk.r || dst.chunk_c != in->chunk.c)
+            return PORTAL_AHEAD_NONE;
+        return PORTAL_AHEAD_DEST(dst.tile_r, dst.tile_c);
+    }
+    const struct portal *out = vec_AT(hops, last).portal;
+    if(last == hop || out == in)
+        return PORTAL_AHEAD_NONE;
+    const struct nav_chunk *chunk = &priv->chunks[layer][IDX(in->chunk.r, priv->width, in->chunk.c)];
+    return PORTAL_AHEAD_PORTAL(out - chunk->portals);
+}
+
 static bool n_request_path_impl(void *nav_private, vec2_t xz_src, vec2_t xz_dest, int faction_id,
                            vec3_t map_pos, enum nav_layer layer, bool roads, dest_id_t *out_dest_id)
 {
@@ -3882,6 +3914,7 @@ walk:;
                 n_portal(priv, layer, next_hop.portal->connected),
                 (i < vec_size(&path)-1) ? vec_AT(&path, next_hop_idx + 1).liid 
                                         : N_ClosestPathableLocalIsland(priv, dst_chunk, dst_desc),
+                n_portal_ahead(priv, layer, &path, next_hop_idx, dst_desc, roads)
             },
             .roads = roads
         };
@@ -4609,6 +4642,11 @@ void N_ApplyDeferredInvalidations(void)
     for(int i = 0; i < vec_size(&s_pending_inval); i++) {
 
         const struct fc_inval_cmd *cmd = &vec_AT(&s_pending_inval, i);
+        if(cmd->all) {
+            field_join_work();
+            N_FC_ClearAll(fc);
+            continue;
+        }
         N_FC_InvalidateAllAtChunk(fc, cmd->chunk, cmd->layer);
         s_tick_diag.inval_enemy += N_FC_InvalidateNeighbourEnemySeekFields(fc,
             cmd->width, cmd->height, cmd->chunk, cmd->layer);
@@ -4649,6 +4687,20 @@ void N_Shutdown(void)
     kh_destroy(loschain, s_los_work.chain_index);
     kh_destroy(lospend, s_los_work.pending);
     PF_FREE(s_los_work.entries);
+}
+
+/* The tick's task may be reading it: it takes effect between two ticks */
+void N_SetLookAhead(bool on)
+{
+    s_look_ahead_set = on;
+}
+
+void N_ApplySettings(void)
+{
+    if(s_look_ahead != s_look_ahead_set) {
+        s_look_ahead = s_look_ahead_set;
+        vec_inval_push(&s_pending_inval, (struct fc_inval_cmd){ .all = true });
+    }
 }
 
 void N_ClearState(void)

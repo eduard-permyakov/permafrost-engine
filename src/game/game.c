@@ -1012,6 +1012,11 @@ static void game_speed_commit(const struct sval *new_val)
     G_ClockSetSpeed(s_game_speeds[new_val->as_int]);
 }
 
+static void look_ahead_commit(const struct sval *new_val)
+{
+    N_SetLookAhead(new_val->as_bool);
+}
+
 static bool combat_hz_validate(const struct sval *new_val)
 {
     if(new_val->type != ST_TYPE_FLOAT)
@@ -1470,6 +1475,18 @@ static void g_create_settings(void)
         .prio = 0,
         .validate = hb_mode_validate,
         .commit = NULL,
+    });
+    assert(status == SS_OKAY);
+
+    status = Settings_Create((struct setting){
+        .name = "pf.game.natural_routes",
+        .val = (struct sval) {
+            .type = ST_TYPE_BOOL,
+            .as_bool = true
+        },
+        .prio = 0,
+        .validate = bool_val_validate,
+        .commit = look_ahead_commit,
     });
     assert(status == SS_OKAY);
 
