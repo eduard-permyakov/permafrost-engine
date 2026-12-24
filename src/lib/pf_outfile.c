@@ -114,7 +114,9 @@ static bool fixed_folder(const char *dir)
         if(PF_Path_Resolve(path, resolved) && 0 == strcmp(dir, resolved))
             return true;
     }
-    return (PF_OutFile_FilesDir()[0] && 0 == strcmp(dir, PF_OutFile_FilesDir()));
+    /* The command line's folder is a whole tree, as it is for open() */
+    const char *extra = PF_OutFile_FilesDir();
+    return (extra[0] && (0 == strcmp(dir, extra) || path_under(dir, extra)));
 }
 
 static bool header_is(enum pf_filekind kind, const char *head, size_t len)
