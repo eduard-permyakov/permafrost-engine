@@ -39,6 +39,7 @@
 #include <Python.h> /* must be first */
 #include "script_thread.h"
 #include "py_task.h"
+#include "py_compat.h"
 #include "py_entity.h"
 #include "../sched/public/sched.h"
 #include "../settings.h"
@@ -274,14 +275,15 @@ static int park(const char *what)
     PyFrameObject *frame = PyEval_GetFrame();
     if(frame) {
         int line = PyFrame_GetLineNumber(frame);
-        uint64_t site = ((uint64_t)(uintptr_t)frame->f_code << 20) ^ (uint64_t)line;
+        PyCodeObject *code = PyFrame_GetCode(frame);
+        uint64_t site = ((uint64_t)(uintptr_t)code << 20) ^ (uint64_t)line;
         int ret;
         khiter_t k = kh_put(vsite, s_park_sites, site, &ret);
         if(ret > 0) {
+            const char *file = S_StrOr(code->co_filename, "?");
             fprintf(stderr, "[view] a view task waits for the world at %s:%d (%s)\n",
-                PyString_AsString(frame->f_code->co_filename), line, what);
+                file, line, what);
             struct park_site ps = {.line = line, .count = 0};
-            const char *file = PyString_AsString(frame->f_code->co_filename);
             size_t len = strlen(file);
             pf_strlcpy(ps.file, len >= sizeof(ps.file) ? file + len - sizeof(ps.file) + 1 : file, sizeof(ps.file));
             pf_strlcpy(ps.what, what, sizeof(ps.what));
@@ -290,6 +292,7 @@ static int park(const char *what)
         }
         if(ret != -1)
             vec_AT(&s_sites, kh_value(s_park_sites, k)).count++;
+        Py_DECREF(code);
     }
     s_nparks++;
     S_Task_ViewPark();
@@ -586,7 +589,7 @@ bool S_View_Poll(int kind, void *fn, struct _object *self, struct _object *args,
 
     PyObject *slot = PyDict_GetItem(s_poll_index, key);
     if(slot) {
-        struct poll_entry *pe = &vec_AT(&s_polls, PyInt_AS_LONG(slot));
+        struct poll_entry *pe = &vec_AT(&s_polls, PyLong_AsLong(slot));
         pe->asked = s_poll_frame;
         if(view) {
             pe->renewed = true;
@@ -632,7 +635,7 @@ bool S_View_Poll(int kind, void *fn, struct _object *self, struct _object *args,
         idx = vec_size(&s_polls);
         vec_poll_push(&s_polls, (struct poll_entry){0});
     }
-    slot = PyInt_FromLong(idx);
+    slot = PyLong_FromLong(idx);
     if(!slot || 0 != PyDict_SetItem(s_poll_index, key, slot)) {
         PyErr_Clear();
         Py_XDECREF(slot);

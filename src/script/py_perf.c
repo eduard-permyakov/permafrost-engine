@@ -114,7 +114,7 @@ static PyMethodDef PyPerfInfo_methods[] = {
     "Returns the LLC-miss rate (percent) of the entry at the given index."},
 
     {"__pickle__",
-    (PyCFunction)PyPerfInfo_pickle, METH_KEYWORDS,
+    (PyCFunction)PyPerfInfo_pickle, METH_VARARGS | METH_KEYWORDS,
     "Serialize a Permafrost Engine PerfInfo to a string."},
 
     {"__unpickle__",
@@ -249,7 +249,7 @@ static PyObject *PyPerfInfo_funcname(PyPerfInfoObject *self, PyObject *args)
     if(s_resolve_index(self, args, &i) != 0)
         return NULL;
     const char *name = self->info->entries[i].funcname;
-    return PyString_FromString(name ? name : "");
+    return PyUnicode_FromString(name ? name : "");
 }
 
 static PyObject *PyPerfInfo_ms_delta(PyPerfInfoObject *self, PyObject *args)
@@ -273,7 +273,7 @@ static PyObject *PyPerfInfo_parent_idx(PyPerfInfoObject *self, PyObject *args)
     size_t i;
     if(s_resolve_index(self, args, &i) != 0)
         return NULL;
-    return PyInt_FromLong(self->info->entries[i].parent_idx);
+    return PyLong_FromLong(self->info->entries[i].parent_idx);
 }
 
 static PyObject *PyPerfInfo_hw_ipc(PyPerfInfoObject *self, PyObject *args)
@@ -312,19 +312,19 @@ static PyObject *PyPerfInfo_get_threadname(PyPerfInfoObject *self, void *closure
 {
     if(!self->info)
         Py_RETURN_NONE;
-    return PyString_FromString(self->info->threadname);
+    return PyUnicode_FromString(self->info->threadname);
 }
 
 static PyObject *PyPerfInfo_get_nentries(PyPerfInfoObject *self, void *closure)
 {
     if(!self->info)
-        return PyInt_FromLong(0);
-    return PyInt_FromSsize_t((Py_ssize_t)self->info->nentries);
+        return PyLong_FromLong(0);
+    return PyLong_FromSsize_t((Py_ssize_t)self->info->nentries);
 }
 
 static PyObject *PyPerfInfo_pickle(PyPerfInfoObject *self, PyObject *args, PyObject *kwargs)
 {
-    return PyString_FromStringAndSize("", 0);
+    return PyBytes_FromStringAndSize("", 0);
 }
 
 static PyObject *PyPerfInfo_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs)
