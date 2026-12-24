@@ -1,6 +1,6 @@
 /*
  *  This file is part of Permafrost Engine. 
- *  Copyright (C) 2020-2023 Eduard Permyakov 
+ *  Copyright (C) 2026 Eduard Permyakov 
  *
  *  Permafrost Engine is free software: you can redistribute it and/or modify
  *  it under the terms of the GNU General Public License as published by
@@ -98,7 +98,7 @@ int       S_Gen_Fill(PyObject *gen, PyObject *state);
  *
  * The part of the script thread's one thread state that belongs to a C stack:
  * exchanged with the thread state's when a fiber is entered and left. The table in
- * bench/py315/notes/tasks.md give the reason for every field of the struct.
+ * bench/py315/notes/tasks.md gives the reason for every field of the struct.
  */
 struct py_stack;
 
@@ -132,8 +132,11 @@ int              S_Stack_Rebuild(struct py_stack *stack, PyObject *captured);
  * their end. Returns what the outermost returned.
  */
 PyObject        *S_Stack_Resume(struct py_stack *stack, PyObject *result);
+/* Frees the rebuilt frames without running them. An exception that is set stays */
+void             S_Stack_Drop(struct py_stack *stack);
 
-bool             S_Frame_Init(void);
+/* 'blocks' tells of a built-in function whether a task can be saved while it waits in it */
+bool             S_Frame_Init(bool (*blocks)(PyObject *func));
 void             S_Frame_Shutdown(void);
 
 #endif
