@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_PROF
 
 #include "py_prof.h"
+#include "py_compat.h"
 #include "../main.h"
 #include "../settings.h"
 #include "public/script.h"
@@ -151,18 +152,9 @@ static uint32_t id_for(khash_t(id) *table, uint32_t *next, uint8_t space,
 
 static const char *file_base(PyCodeObject *code)
 {
-    const char *path = PyString_AS_STRING(code->co_filename);
+    const char *path = S_StrOr(code->co_filename, "?");
     const char *slash = strrchr(path, '/');
     return slash ? slash + 1 : path;
-}
-
-static const char *class_name(PyObject *cls)
-{
-    if(PyClass_Check(cls))
-        return PyString_AS_STRING(((PyClassObject*)cls)->cl_name);
-    if(PyType_Check(cls))
-        return ((PyTypeObject*)cls)->tp_name;
-    return "?";
 }
 
 static uint32_t slice_name_id(enum pyprof_kind kind, PyObject *obj, const char *tag)
@@ -177,9 +169,7 @@ static uint32_t slice_name_id(enum pyprof_kind kind, PyObject *obj, const char *
         if(PyMethod_Check(obj)) {
             func = PyMethod_GET_FUNCTION(obj);
             PyObject *self = PyMethod_GET_SELF(obj);
-            cls = self ? Py_TYPE(self)->tp_name : class_name(PyMethod_GET_CLASS(obj));
-            if(self && PyInstance_Check(self))
-                cls = class_name((PyObject*)((PyInstanceObject*)self)->in_class);
+            cls = Py_TYPE(self)->tp_name;
         }
         if(PyFunction_Check(func)) {
             PyCodeObject *code = (PyCodeObject*)PyFunction_GET_CODE(func);
@@ -188,7 +178,7 @@ static uint32_t slice_name_id(enum pyprof_kind kind, PyObject *obj, const char *
             if(k != kh_end(s_slice_ids))
                 return kh_value(s_slice_ids, k);
             pf_snprintf(name, sizeof(name), "%s%s%s (%s:%d)", cls ? cls : "", cls ? "." : "",
-                PyString_AS_STRING(code->co_name), file_base(code), code->co_firstlineno);
+                S_StrOr(code->co_name, "?"), file_base(code), code->co_firstlineno);
         }else{
             key = (uint64_t)(uintptr_t)Py_TYPE(obj);
             pf_snprintf(name, sizeof(name), "<%s>", Py_TYPE(obj)->tp_name);
