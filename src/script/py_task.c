@@ -155,6 +155,16 @@ typedef struct {
     bool ui;
     /* Whether 'ui' was given, rather than taken from the task that made it */
     bool ui_stated;
+    /* It waits in send() for the reply only: its message was received */
+    bool taken;
+    /* A load made it send that message again, which the other's reply takes back */
+    bool resent;
+    /* Messages it had to take from the scheduler to get at one sent again */
+    struct message{
+        uint32_t  from;
+        PyObject *message;
+    }*early;
+    size_t nearly;
     /* Its place among the tasks started or restored, which those that walk all of them keep to */
     uint64_t started;
 }PyTaskObject;
@@ -205,6 +215,7 @@ static size_t    pytask_sorted(PyTaskObject ***out, int (*compare)(const void*, 
 static int       pytask_awaited_event(const PyTaskObject *task);
 static bool      pytask_frame_bound(const PyTaskObject *task);
 static bool      pytask_blocks(PyObject *func);
+static bool      pytask_take_back(PyTaskObject *self, PyTaskObject *from);
 
 /*****************************************************************************/
 /* STATIC VARIABLES                                                          */
@@ -693,6 +704,9 @@ static void PyTask_dealloc(PyTaskObject *self)
     Py_CLEAR(self->loaded);
     pytask_req_clear(self);
 
+    for(size_t i = 0; i < self->nearly; i++)
+        Py_DECREF(self->early[i].message);
+    PF_FREE(self->early);
     PF_FREE(self->regname);
     S_Stack_Free(self->stack);
     self->stack = NULL;
@@ -794,7 +808,7 @@ static PyObject *PyTask_pickle(PyTaskObject *self, PyObject *args, PyObject *kwa
     uint64_t wake = (self->req.type == PYREQ_SLEEP) ? self->wake_tick : 0;
     uint32_t birth = (self->state == PYTASK_STATE_RUNNING) ? Sched_Birth(self->tid) : 0;
     PyObject *small_stack = Py_BuildValue("(iKKKKI)", self->small_stack | (self->realtime << 1)
-        | (self->view << 2) | (self->ui << 3), (unsigned long long)wake,
+        | (self->view << 2) | (self->ui << 3) | (self->taken << 4), (unsigned long long)wake,
         (unsigned long long)self->sleep_order, (unsigned long long)self->block_seq,
         (unsigned long long)self->create_seq, (unsigned)birth);
     CHK_TRUE(small_stack, fail_pickle);
@@ -904,6 +918,8 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
     ret->realtime = (word >> 1) & 0x1;
     ret->view = (word >> 2) & 0x1;
     ret->ui = (word >> 3) & 0x1;
+    ret->taken = (word >> 4) & 0x1;
+    ret->resent = ret->taken;
     ret->wake_tick = wake;
     ret->sleep_order = order;
     ret->block_seq = block;
@@ -1126,6 +1142,7 @@ static PyObject *PyTask_send(PyTaskObject *self, PyObject *args)
 
     pytask_push_ctx(self);
     pytask_req_clear(self);
+    self->taken = self->resent = false;
 
     if(PyErr_Occurred())
         return NULL;
@@ -1146,20 +1163,27 @@ static PyObject *PyTask_receive(PyTaskObject *self)
     uint32_t from_tid;
     PyObject *message;
 
-    pytask_req_set(self, NULL, NULL, PYREQ_RECEIVE);
-    pytask_pop_ctx(self);
+    if(self->nearly > 0) {
+        from_tid = self->early[0].from;
+        message = self->early[0].message;
+        memmove(&self->early[0], &self->early[1], --self->nearly * sizeof(self->early[0]));
+    }else{
+        pytask_req_set(self, NULL, NULL, PYREQ_RECEIVE);
+        pytask_pop_ctx(self);
 
-    Task_Receive(&from_tid, &message, sizeof(message));
+        Task_Receive(&from_tid, &message, sizeof(message));
 
-    pytask_push_ctx(self);
-    pytask_req_clear(self);
+        pytask_push_ctx(self);
+        pytask_req_clear(self);
 
-    if(PyErr_Occurred())
-        return NULL;
+        if(PyErr_Occurred())
+            return NULL;
+    }
 
     khiter_t k = kh_get(task, s_tid_task_map, from_tid);
     assert(k != kh_end(s_tid_task_map));
     PyTaskObject *from = kh_value(s_tid_task_map, k);
+    from->taken = true;
 
     PyObject *ret = PyTuple_New(2);
     if(!ret) {
@@ -1171,6 +1195,39 @@ static PyObject *PyTask_receive(PyTaskObject *self)
     PyTuple_SetItem(ret, 0, (PyObject*)from);
     PyTuple_SetItem(ret, 1, message); /* steal message ref */
     return ret;
+}
+
+/* A task that waited for its reply at a save sends its message once more on the
+ * load, as the scheduler gives replies to none but those whose message was taken
+ */
+static bool pytask_take_back(PyTaskObject *self, PyTaskObject *from)
+{
+    if(from->req.type != PYREQ_SEND || !from->req.args || PyTuple_GET_ITEM(from->req.args, 0) != (PyObject*)self)
+        return true;
+
+    while(from->resent) {
+        uint32_t tid;
+        PyObject *message;
+        pytask_pop_ctx(self);
+        Task_Receive(&tid, &message, sizeof(message));
+        pytask_push_ctx(self);
+
+        if(PyErr_Occurred())
+            return false;
+        if(tid == from->tid) {
+            from->resent = false;
+            Py_DECREF(message);
+            break;
+        }
+        struct message *early = PF_REALLOC(self->early, (self->nearly + 1) * sizeof(*early));
+        if(!early) {
+            PyErr_NoMemory();
+            return false;
+        }
+        self->early = early;
+        self->early[self->nearly++] = (struct message){tid, message};
+    }
+    return true;
 }
 
 static PyObject *PyTask_reply(PyTaskObject *self, PyObject *args)
@@ -1197,6 +1254,8 @@ static PyObject *PyTask_reply(PyTaskObject *self, PyObject *args)
     }
 
     uint32_t recepient_tid = ((PyTaskObject*)recepient)->tid;
+    if(((PyTaskObject*)recepient)->resent && !pytask_take_back(self, (PyTaskObject*)recepient))
+        return NULL;
     Py_INCREF(response); /* retain response */
 
     pytask_req_set(self, args, NULL, PYREQ_REPLY);
