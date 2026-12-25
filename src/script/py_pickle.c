@@ -301,9 +301,22 @@ static PyObject           *s_helpers;       /* namespace of 's_prelude' */
 /* Makes the samples that the kinds ask for */
 static const char *s_prelude =
     "import sys, builtins\n"
+    "def types_of_c(t=object, seen=None):\n"
+    "    seen = {} if seen is None else seen\n"
+    "    for s in type.__subclasses__(t):\n"
+    "        if s not in seen:\n"
+    "            seen[s] = None\n"
+    "            types_of_c(s, seen)\n"
+    "    return list(seen)\n"
+    "class _Rest(object): pass\n"
+    /* A build without the module may have its types, and a script can come by those */
     "def _module(n):\n"
     "    try: return __import__(n)\n"
-    "    except ImportError: return None\n"
+    "    except ImportError:\n"
+    "        ret = _Rest()\n"
+    "        for t in types_of_c():\n"
+    "            if t.__module__ == n: setattr(ret, t.__name__, t)\n"
+    "        return ret\n"
     "for _n in ('itertools', '_collections', '_functools', '_operator', '_abc', '_weakref', '_typing', '_types',\n"
     "           'array', '_datetime', '_struct', '_random', '_contextvars', '_io', '_sre', '_string', '_ast', 'time'):\n"
     "    globals()[_n] = _module(_n)\n"
@@ -424,8 +437,9 @@ static PyObject *type_dict(PyTypeObject *type)
 /* The types of the likes of time.struct_time */
 static bool is_structseq(PyTypeObject *type)
 {
-    return type->tp_base == &PyTuple_Type && type->tp_dict
-        && PyDict_ContainsString(type->tp_dict, "n_sequence_fields") == 1;
+    /* The dict of a static type is the interpreter's, not the type's */
+    PyObject *dict = type->tp_base == &PyTuple_Type ? _PyType_GetDict(type) : NULL;
+    return dict && PyDict_ContainsString(dict, "n_sequence_fields") == 1;
 }
 
 static const struct kind *kind_of(PyTypeObject *type)
@@ -4333,6 +4347,21 @@ static bool index_strays(PyInterpreterState *interp)
         Py_DECREF(stray);
         CHK(named);
     }
+
+    PyObject *types = PyRun_String("types_of_c()", Py_eval_input, s_helpers, s_helpers);
+    CHK(types);
+    bool all = true;
+    for(Py_ssize_t i = 0; all && i < PyList_GET_SIZE(types); i++) {
+        PyTypeObject *type = (PyTypeObject*)PyList_GET_ITEM(types, i);
+        uint32_t idx;
+        if(is_pyclass(type) || lookup(s_named_of, type, &idx))
+            continue;
+        char path[256];
+        pf_snprintf(path, sizeof(path), "~%s", type->tp_name);
+        all = index_type(type, path);
+    }
+    Py_DECREF(types);
+    CHK(all);
 
     PyObject *empty = PyFrozenSet_New(NULL);
     CHK(empty);
