@@ -110,8 +110,18 @@ struct view_getset{
     const char *name;
 };
 
-KHASH_MAP_INIT_INT64(vclass, int)
 KHASH_MAP_INIT_INT64(vsite, int)
+
+/* A binding that needs the world. In its method table stands one of the numbered
+ * functions below, as a C function is not told by which entry it was called
+ */
+struct view_method{
+    PyMethodDef *def;
+    PyCFunction  fn;
+};
+
+#define MAX_VIEW_METHODS    (1000)
+#define MAX_VIEW_KW_METHODS (100)
 
 /* A place in the scripts a view slice waited for the world from */
 struct park_site{
@@ -220,7 +230,9 @@ static const char *s_polled[] = {
     NULL
 };
 
-static khash_t(vclass) *s_method_class;
+static struct view_method s_methods[MAX_VIEW_METHODS];
+static struct view_method s_kw_methods[MAX_VIEW_KW_METHODS];
+static int              s_nmethods, s_nkw_methods;
 /* The view the running view slice reads, if one was published */
 static const struct script_view *s_current;
 static vec_vuid_t       s_deferred_removes;
@@ -356,18 +368,47 @@ static bool is_ours(PyTypeObject *type)
         && 0 == strncmp(type->tp_name, "pf.", 3);
 }
 
-/* A non-zero return fails the call with the exception the task was given
- * while it waited, such as the one that ends it at teardown */
-static int view_profile(PyObject *obj, PyFrameObject *frame, int what, PyObject *arg)
+/* The call fails with the exception the task was given while it waited, such as
+ * the one that ends it at teardown
+ */
+static inline PyObject *view_call(int idx, PyObject *self, PyObject *args)
 {
-    if(what != PyTrace_C_CALL || !PyCFunction_Check(arg) || !Sched_InViewSlice())
-        return 0;
-    PyMethodDef *def = ((PyCFunctionObject*)arg)->m_ml;
-    khiter_t k = kh_get(vclass, s_method_class, (uint64_t)(uintptr_t)def);
-    if(k != kh_end(s_method_class) && kh_value(s_method_class, k) == VIEW_PARK)
-        return park(def->ml_name);
-    return 0;
+    const struct view_method *vm = &s_methods[idx];
+    if(Sched_InViewSlice() && park(vm->def->ml_name) < 0)
+        return NULL;
+    return vm->fn(self, args);
 }
+
+static inline PyObject *view_kw_call(int idx, PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    const struct view_method *vm = &s_kw_methods[idx];
+    if(Sched_InViewSlice() && park(vm->def->ml_name) < 0)
+        return NULL;
+    return ((PyCFunctionWithKeywords)(void(*)(void))vm->fn)(self, args, kwargs);
+}
+
+#define TEN(_m, _p)     _m(_p##0) _m(_p##1) _m(_p##2) _m(_p##3) _m(_p##4) \
+                        _m(_p##5) _m(_p##6) _m(_p##7) _m(_p##8) _m(_p##9)
+#define HUNDRED(_m, _p) TEN(_m, _p##0) TEN(_m, _p##1) TEN(_m, _p##2) TEN(_m, _p##3) TEN(_m, _p##4) \
+                        TEN(_m, _p##5) TEN(_m, _p##6) TEN(_m, _p##7) TEN(_m, _p##8) TEN(_m, _p##9)
+/* The numbers have a 1 before them, as with a leading 0 they would be octal */
+#define THOUSAND(_m)    HUNDRED(_m, 10) HUNDRED(_m, 11) HUNDRED(_m, 12) HUNDRED(_m, 13) HUNDRED(_m, 14) \
+                        HUNDRED(_m, 15) HUNDRED(_m, 16) HUNDRED(_m, 17) HUNDRED(_m, 18) HUNDRED(_m, 19)
+
+#define DEF_CALL(_n) \
+    static PyObject *view_call_##_n(PyObject *self, PyObject *args) \
+    { return view_call(_n - 1000, self, args); }
+#define DEF_KW_CALL(_n) \
+    static PyObject *view_kw_call_##_n(PyObject *self, PyObject *args, PyObject *kwargs) \
+    { return view_kw_call(_n - 100, self, args, kwargs); }
+#define CALL_NAME(_n)       view_call_##_n,
+#define KW_CALL_NAME(_n)    view_kw_call_##_n,
+
+THOUSAND(DEF_CALL)
+HUNDRED(DEF_KW_CALL, 1)
+
+static const PyCFunction s_calls[MAX_VIEW_METHODS] = { THOUSAND(CALL_NAME) };
+static const PyCFunctionWithKeywords s_kw_calls[MAX_VIEW_KW_METHODS] = { HUNDRED(KW_CALL_NAME, 1) };
 
 static PyObject *view_get(PyObject *self, void *closure)
 {
@@ -388,16 +429,29 @@ static int view_set(PyObject *self, PyObject *value, void *closure)
     return vg->set(self, value, vg->closure);
 }
 
-static void note_methods(const char *owner, PyMethodDef *defs)
+static void wrap_method(const char *owner, PyMethodDef *def)
 {
     char name[256];
-    for(PyMethodDef *def = defs; def && def->ml_name; def++) {
-        pf_snprintf(name, sizeof(name), "%s.%s", owner, def->ml_name);
-        int ret;
-        khiter_t k = kh_put(vclass, s_method_class, (uint64_t)(uintptr_t)def, &ret);
-        if(ret != -1)
-            kh_value(s_method_class, k) = classify(name);
+    pf_snprintf(name, sizeof(name), "%s.%s", owner, def->ml_name);
+    if(classify(name) != VIEW_PARK)
+        return;
+
+    const bool kw = def->ml_flags & METH_KEYWORDS;
+    struct view_method *methods = kw ? s_kw_methods : s_methods;
+    int *count = kw ? &s_nkw_methods : &s_nmethods;
+    /* The tables outlive the interpreter, and have been through this at its last start */
+    for(int i = 0; i < *count; i++) {
+        if(methods[i].def == def)
+            return;
     }
+    if((def->ml_flags & (METH_FASTCALL | METH_METHOD))
+    || *count == (kw ? MAX_VIEW_KW_METHODS : MAX_VIEW_METHODS)) {
+        fprintf(stderr, "[view] no wrapper for %s: view tasks would call it without the world\n", name);
+        abort();
+    }
+    methods[*count] = (struct view_method){def, def->ml_meth};
+    def->ml_meth = kw ? (PyCFunction)(void(*)(void))s_kw_calls[*count] : s_calls[*count];
+    (*count)++;
 }
 
 static void wrap_getsets(PyTypeObject *type)
@@ -418,28 +472,23 @@ static void wrap_getsets(PyTypeObject *type)
     }
 }
 
-static void note_module(PyObject *module, int depth)
+static void wrap_module(PyObject *module, int depth)
 {
     PyObject *dict = PyModule_GetDict(module);
     Py_ssize_t pos = 0;
     PyObject *key, *value;
-    char name[256];
 
     while(PyDict_Next(dict, &pos, &key, &value)) {
 
         if(PyCFunction_Check(value)) {
-            PyMethodDef *def = ((PyCFunctionObject*)value)->m_ml;
-            pf_snprintf(name, sizeof(name), "%s.%s", PyModule_GetName(module), def->ml_name);
-            int ret;
-            khiter_t k = kh_put(vclass, s_method_class, (uint64_t)(uintptr_t)def, &ret);
-            if(ret != -1)
-                kh_value(s_method_class, k) = classify(name);
+            wrap_method(PyModule_GetName(module), ((PyCFunctionObject*)value)->m_ml);
         }else if(PyType_Check(value) && is_ours((PyTypeObject*)value)) {
             PyTypeObject *type = (PyTypeObject*)value;
-            note_methods(type->tp_name, type->tp_methods);
+            for(PyMethodDef *def = type->tp_methods; def && def->ml_name; def++)
+                wrap_method(type->tp_name, def);
             wrap_getsets(type);
         }else if(depth == 0 && PyModule_Check(value) && value != module) {
-            note_module(value, depth + 1);
+            wrap_module(value, depth + 1);
         }
     }
 }
@@ -471,7 +520,6 @@ static void view_unpin(void)
 void S_View_Init(struct _object *module)
 {
     if(!s_init) {
-        s_method_class = kh_init(vclass);
         s_park_sites = kh_init(vsite);
         vec_site_init(&s_sites);
         vec_vuid_init(&s_deferred_removes);
@@ -481,7 +529,7 @@ void S_View_Init(struct _object *module)
         s_init = true;
     }
     s_poll_index = PyDict_New();
-    note_module(module, 0);
+    wrap_module(module, 0);
 }
 
 bool S_View_Active(void)
@@ -502,13 +550,6 @@ void S_View_EnterTask(bool view, bool poll)
     /* A view task with the world notes what it reads, to answer from later */
     s_poll_learning = view && poll && !Sched_InViewSlice();
     s_poll_learned = 0;
-    PyThreadState *ts = PyThreadState_GET();
-    if(view && Sched_InViewSlice()) {
-        if(ts->c_profilefunc != view_profile)
-            PyEval_SetProfile(view_profile, NULL);
-    }else if(ts->c_profilefunc == view_profile) {
-        PyEval_SetProfile(NULL, NULL);
-    }
 }
 
 bool S_View_RunSlice(void)
