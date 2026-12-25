@@ -299,7 +299,7 @@ struct movestate_aux{
     /* The heading gate held its step while it turned to its way. */
     bool               way_gated;
     /* Stepping into its formation cell facing the way the rank faces; once
-     * begun, kept for the rest of the approach. Transient.
+     * begun, kept for the rest of the approach.
      */
     bool               dressing;
     /* Stopped to fight, short of the end of its order, which it goes back to
@@ -9260,6 +9260,9 @@ static bool save_unit_extra(struct SDL_RWops *stream, uint32_t uid,
     CHK_TRUE_RET(save_int(stream, aux->through_ticks, "aux_through_ticks"));
     CHK_TRUE_RET(save_int(stream, aux->stall_ticks, "aux_stall_ticks"));
     CHK_TRUE_RET(save_float(stream, aux->arrive_within, "aux_arrive_within"));
+    CHK_TRUE_RET(save_bool(stream, aux->dressing, "aux_dressing"));
+    CHK_TRUE_RET(save_bool(stream, aux->phasing, "aux_phasing"));
+    CHK_TRUE_RET(save_float(stream, aux->still_speed, "aux_still_speed"));
     return true;
 }
 
@@ -9362,6 +9365,11 @@ static bool load_unit_extra(struct SDL_RWops *stream, uint32_t uid,
     }
     if(Attr_NextKeyIs(stream, "aux_arrive_within")) {
         CHK_TRUE_RET(load_float(stream, &aux->arrive_within));
+    }
+    if(Attr_NextKeyIs(stream, "aux_dressing")) {
+        CHK_TRUE_RET(load_bool(stream, &aux->dressing));
+        CHK_TRUE_RET(load_bool(stream, &aux->phasing));
+        CHK_TRUE_RET(load_float(stream, &aux->still_speed));
     }
     return true;
 }
