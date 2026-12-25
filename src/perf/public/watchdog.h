@@ -39,7 +39,7 @@
 /* Tells every thread's stack on the standard error where the engine hangs, and
  * the faulting thread's where it crashes. It only tells: a hung engine is left
  * as it is, and a crash goes on to leave its core. Does nothing on platforms
- * other than Linux.
+ * other than Linux, nor in release builds made without WATCHDOG=1.
  */
 void Watchdog_Init(void);
 void Watchdog_Shutdown(void);

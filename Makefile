@@ -13,6 +13,8 @@ PY_FT ?= 0
 # as it exits, USE one laid out by it. For GCC, with a 'make clean' and a 'make python' between the two
 PGO  ?=
 PGO_DIR ?= $(CURDIR)/prof
+# Whether a release build, too, tells the threads' stacks where it hangs or crashes
+WATCHDOG ?= 0
 GIT_VERSION := "$(shell git describe --always)"
 
 # ------------------------------------------------------------------------------
@@ -170,6 +172,9 @@ WARNING_FLAGS = \
 EXTRA_DEBUG_FLAGS = -g
 EXTRA_RELEASE_FLAGS = -g -DNDEBUG
 EXTRA_FLAGS = $(EXTRA_$(TYPE)_FLAGS)
+ifneq ($(WATCHDOG),0)
+EXTRA_FLAGS += -DPF_WATCHDOG
+endif
 
 ifneq ($(ASAN),0)
 ASAN_CFLAGS = -fsanitize=address

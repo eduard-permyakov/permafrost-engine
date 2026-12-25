@@ -42,7 +42,7 @@
 
 #include <stdint.h>
 
-#if defined(__linux__)
+#if defined(__linux__) && (!defined(NDEBUG) || defined(PF_WATCHDOG))
 
 #include <SDL.h>
 #include <dirent.h>
