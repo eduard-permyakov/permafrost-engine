@@ -3536,7 +3536,7 @@ static const struct kind s_kinds[] = {
         M(F_OPT, interpolationobject, expression), M(F_OPT, interpolationobject, conversion),
         M(F_OPT, interpolationobject, format_spec)),
     PLAIN("~lazy_import", "lazy()", PyLazyImportObject, M(F_OPT, PyLazyImportObject, lz_builtins),
-        N(F_OPT, PyLazyImportObject, lz_from, PyUnicode_Type), M(F_OPT, PyLazyImportObject, lz_attr),
+        M(F_OPT, PyLazyImportObject, lz_from), M(F_OPT, PyLazyImportObject, lz_attr),
         M(F_OPT, PyLazyImportObject, lz_code), M(F_INT, PyLazyImportObject, lz_instr_offset)),
     PLAIN("~_abc_data", "abc_data()", _abc_data, M(F_OPT, _abc_data, _abc_registry)),
 
@@ -4802,6 +4802,9 @@ static bool read_header(struct lod *l)
 
 static PyObject *load(SDL_RWops *stream, bool session)
 {
+    /* Some callers load all their graphs before they look: the first error is the one to tell */
+    if(PyErr_Occurred())
+        return NULL;
     struct lod l = {.stream = stream, .session = session};
     PyObject *ret = NULL, *root = NULL, *old = NULL, *capsule = NULL;
     vec_pobj_init(&l.objs);
@@ -4831,9 +4834,10 @@ static PyObject *load(SDL_RWops *stream, bool session)
             goto out;
         }
     }
-    char end = 1;
+    /* The NUL that parts a graph from the callers' own data is theirs to read */
+    char end = 0;
     if(l.failed || l.pos != l.len || (!l.ended && !r_block(&l)) || !l.ended
-    || !SDL_RWread(stream, &end, 1, 1) || end) {
+    || (session && (!SDL_RWread(stream, &end, 1, 1) || end))) {
         corrupt(&l, "it has no proper end");
         goto out;
     }

@@ -2302,7 +2302,8 @@ static PyObject *PyWindow_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     || !sop
     || !hide
     || !virt_res) {
-        PyErr_SetString(PyExc_RuntimeError, "Could not unpickle internal state of pf.Window instance");
+        if(!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "Could not unpickle internal state of pf.Window instance");
         goto fail_unpickle;
     }
 
@@ -2336,7 +2337,8 @@ static PyObject *PyWindow_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     winobj->hide = !!PyLong_AsLong(hide);
 
     if(!S_UI_Style_LoadWindow(stream, &winobj->style)) {
-        PyErr_SetString(PyExc_RuntimeError, "Could not unpickle style state of pf.Window instance");
+        if(!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "Could not unpickle style state of pf.Window instance");
         goto fail_window;
     }
 

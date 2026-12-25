@@ -707,7 +707,8 @@ static PyObject *PyCamera_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     || !speed
     || !sensitivity
     || !projection) {
-        PyErr_SetString(PyExc_RuntimeError, "Could not unpickle internal state of pf.Camera instance");
+        if(!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "Could not unpickle internal state of pf.Camera instance");
         goto fail_unpickle;
     }
 

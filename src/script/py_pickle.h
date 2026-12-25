@@ -56,7 +56,9 @@ void      S_Pickle_Clear(void);
 void      S_Pickle_Shutdown(void);
 
 bool      S_PickleObjgraph(PyObject *obj, struct SDL_RWops *stream);
-/* Returns a new reference */
+/* Returns a new reference. The graph is followed by a NUL, which is left for the caller to
+ * read. Raises at once when an error is set already
+ */
 PyObject *S_UnpickleObjgraph(struct SDL_RWops *stream);
 
 /* The whole interpreter: sys.modules, sys, builtins, the codec registry, and 'extra' beside

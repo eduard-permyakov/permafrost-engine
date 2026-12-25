@@ -565,7 +565,8 @@ static PyObject *PyRegion_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
 
     if(!type || !name) {
-        PyErr_SetString(PyExc_RuntimeError, "Could not unpickle internal state of pf.Region instance");
+        if(!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "Could not unpickle internal state of pf.Region instance");
         goto fail_unpickle;
     }
 

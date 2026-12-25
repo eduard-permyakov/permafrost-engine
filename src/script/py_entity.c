@@ -3440,7 +3440,8 @@ static PyObject *PyEntity_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     SDL_RWread(stream, &tmp, 1, 1); /* consume NULL byte */
 
     if(!basedir || !filename || !name || !uid) {
-        PyErr_SetString(PyExc_RuntimeError, "Could not unpickle internal state of pf.Entity instance");
+        if(!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "Could not unpickle internal state of pf.Entity instance");
         goto fail_unpickle;
     }
 
@@ -3476,7 +3477,8 @@ static PyObject *PyEntity_unpickle(PyObject *cls, PyObject *args, PyObject *kwar
     || !sel_radius || !faction_id
     || !vision_range || !tags || !icons) {
 
-        PyErr_SetString(PyExc_RuntimeError, "Could not unpickle attributes of pf.Entity instance");
+        if(!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "Could not unpickle attributes of pf.Entity instance");
         goto fail_unpickle_atts;
     }
 
