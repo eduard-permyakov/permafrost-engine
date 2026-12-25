@@ -36,15 +36,14 @@ from abc import ABCMeta, abstractproperty
 import pf
 from rts.constants import *
 import weakref
-import controllable as cont
+from . import controllable as cont
 import rts.action
 
-class AnimMoveable(pf.AnimEntity, pf.MovableEntity, cont.Controllable):
+class AnimMoveable(pf.AnimEntity, pf.MovableEntity, cont.Controllable, metaclass=ABCMeta):
     """ 
     Mixin base that extends animated entities with behaviours for playing specific
     animations on movement, as well as adds 'move' and 'stop' actions.
     """
-    __metaclass__ = ABCMeta
 
     def __init__(self, path, pfobj, name, **kwargs):
         super(AnimMoveable, self).__init__(path, pfobj, name, **kwargs)

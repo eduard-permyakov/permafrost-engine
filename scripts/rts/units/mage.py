@@ -32,8 +32,8 @@
 #  statement from your version.
 #
 
-import anim_moveable as am
-import anim_combatable as ac
+from . import anim_moveable as am
+from . import anim_combatable as ac
 
 class Mage(am.AnimMoveable, ac.AnimCombatable):
 

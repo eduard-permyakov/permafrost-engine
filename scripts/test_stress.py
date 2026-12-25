@@ -81,9 +81,9 @@ def setup_armies():
     global blue_army_units
 
     NROWS = 4
-    NCOLS = math.ceil(ARMY_SIZE / NROWS)
+    NCOLS = math.ceil(ARMY_SIZE // NROWS)
 
-    assert math.ceil(NROWS/2) * SPACING < MAP_HEIGHT//2
+    assert math.ceil(NROWS//2) * SPACING < MAP_HEIGHT//2
     assert math.ceil(NCOLS/2) * SPACING < MAP_WIDTH//2
 
     # (0,0) is the center of the map

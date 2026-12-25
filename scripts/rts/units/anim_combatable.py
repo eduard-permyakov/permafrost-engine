@@ -38,16 +38,15 @@ from rts.constants import *
 import rts.globals 
 import weakref
 import rts.action
-import controllable as cont
+from . import controllable as cont
 
-class AnimCombatable(pf.AnimEntity, pf.CombatableEntity, cont.Controllable):
+class AnimCombatable(pf.AnimEntity, pf.CombatableEntity, cont.Controllable, metaclass=ABCMeta):
     """ 
     Mixin base that extends animated and combatable entities with behaviours for 
     playing specific animations on attack and death, as well as adds 'hold positon'
     and 'attack' actions.
         
     """
-    __metaclass__ = ABCMeta
 
     def __init__(self, path, pfobj, name, **kwargs):
         super(AnimCombatable, self).__init__(path, pfobj, name, **kwargs)

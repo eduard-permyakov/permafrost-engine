@@ -32,7 +32,7 @@
 #  statement from your version.
 #
 
-import anim_moveable as am
+from . import anim_moveable as am
 
 class Deer(am.AnimMoveable):
     def __init__(self, path, pfobj, name):

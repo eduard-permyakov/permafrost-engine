@@ -37,11 +37,10 @@ import pf
 from rts.constants import *
 import rts.action
 
-class Controllable(pf.Entity):
+class Controllable(pf.Entity, metaclass=ABCMeta):
     """
     Mixin base that adds the ability to customize the entity's actions in the action pad.
     """
-    __metaclass__ = ABCMeta
 
     def __init__(self, path, pfobj, name, **kwargs):
         super(Controllable, self).__init__(path, pfobj, name, **kwargs)

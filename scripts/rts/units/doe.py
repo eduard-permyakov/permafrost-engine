@@ -32,7 +32,7 @@
 #  statement from your version.
 #
 
-import anim_moveable as am
+from . import anim_moveable as am
 
 class Doe(am.AnimMoveable):
 
