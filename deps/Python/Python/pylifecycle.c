@@ -2,6 +2,12 @@
 
 #include "Python.h"
 #include "pycore_pf_embed.h"      // _PyPF_InitImporter()
+#ifdef Py_GIL_DISABLED
+#  include "pycore_mimalloc.h"
+#  include "mimalloc/internal.h"  // _mi_abandoned_reclaim_all()
+#endif
+#include "pycore_tstate.h"
+#include "pycore_qsbr.h"
 #include "pycore_audit.h"         // _PySys_ClearAuditHooks()
 #include "pycore_call.h"          // _PyObject_CallMethod()
 #include "pycore_ceval.h"         // _PyEval_FiniGIL()
@@ -2136,6 +2142,19 @@ finalize_interp_clear(PyThreadState *tstate)
     /* finalize_interp_types may allocate Python objects so we may need to
        abandon mimalloc segments again */
     _PyThreadState_ClearMimallocHeaps(tstate);
+
+#ifdef Py_GIL_DISABLED
+    /* Permafrost Engine: every page is empty by now, but those that were put
+     * off until no thread could be reading them would be lost with the
+     * interpreter, megabytes in each restart. As the last thread, take them
+     * back once their time has come, which frees them */
+    _PyThreadStateImpl *impl = (_PyThreadStateImpl *)tstate;
+    _Py_qsbr_advance(impl->qsbr->shared);
+    _Py_qsbr_quiescent_state(impl->qsbr);
+    _mi_abandoned_reclaim_all(&impl->mimalloc.heaps[_Py_MIMALLOC_HEAP_MEM],
+                              &impl->mimalloc.tld.segments);
+    _PyThreadState_ClearMimallocHeaps(tstate);
+#endif
 }
 
 
