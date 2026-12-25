@@ -594,7 +594,7 @@ static bool session_return(char *errstr, size_t errlen)
 static bool session_save(const char *file, char* errstr, size_t errlen)
 {
     FILE *out = PF_OutFile_Open(file, PF_FILE_SESSION);
-    SDL_RWops *stream = out ? SDL_RWFromFP(out, SDL_TRUE) : NULL;
+    SDL_RWops *stream = out ? PFSDL_FileRWOps(out, true) : NULL;
     if(!stream) {
         if(out)
             fclose(out);

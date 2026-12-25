@@ -130,6 +130,51 @@ static int rw_vec_close(SDL_RWops *ctx)
     return 0;
 }
 
+static Sint64 rw_file_seek(SDL_RWops *ctx, Sint64 offset, int whence)
+{
+    FILE *file = ctx->hidden.unknown.data1;
+    const int from = (whence == RW_SEEK_SET) ? SEEK_SET
+                   : (whence == RW_SEEK_CUR) ? SEEK_CUR : SEEK_END;
+#if defined(_WIN32)
+    if(_fseeki64(file, offset, from) != 0)
+        return SDL_SetError("Could not seek in the file");
+    return _ftelli64(file);
+#else
+    if(fseeko(file, offset, from) != 0)
+        return SDL_SetError("Could not seek in the file");
+    return ftello(file);
+#endif
+}
+
+static Sint64 rw_file_size(SDL_RWops *ctx)
+{
+    Sint64 at = rw_file_seek(ctx, 0, RW_SEEK_CUR);
+    if(at < 0)
+        return -1;
+    Sint64 ret = rw_file_seek(ctx, 0, RW_SEEK_END);
+    rw_file_seek(ctx, at, RW_SEEK_SET);
+    return ret;
+}
+
+static size_t rw_file_read(SDL_RWops *ctx, void *ptr, size_t size, size_t num)
+{
+    return fread(ptr, size, num, ctx->hidden.unknown.data1);
+}
+
+static size_t rw_file_write(SDL_RWops *ctx, const void *ptr, size_t size, size_t num)
+{
+    return fwrite(ptr, size, num, ctx->hidden.unknown.data1);
+}
+
+static int rw_file_close(SDL_RWops *ctx)
+{
+    int ret = 0;
+    if(ctx->hidden.unknown.data2 && fclose(ctx->hidden.unknown.data1) != 0)
+        ret = SDL_SetError("Could not write the end of the file");
+    SDL_FreeRW(ctx);
+    return ret;
+}
+
 /*****************************************************************************/
 /* EXTERN FUNCTIONS                                                          */
 /*****************************************************************************/
@@ -162,4 +207,20 @@ const char *PFSDL_VectorRWOpsRaw(SDL_RWops *ctx)
 bool PFSDL_VectorRWOpsReserve(SDL_RWops* ctx, size_t size)
 {
     return vec_uchar_resize(VEC(ctx), size);
+}
+
+SDL_RWops *PFSDL_FileRWOps(FILE *file, bool autoclose)
+{
+    SDL_RWops *ret = SDL_AllocRW();
+    if(!ret)
+        return NULL;
+    ret->size = rw_file_size;
+    ret->seek = rw_file_seek;
+    ret->read = rw_file_read;
+    ret->write = rw_file_write;
+    ret->close = rw_file_close;
+    ret->type = SDL_RWOPS_UNKNOWN;
+    ret->hidden.unknown.data1 = file;
+    ret->hidden.unknown.data2 = (void*)(uintptr_t)autoclose;
+    return ret;
 }

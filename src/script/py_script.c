@@ -3762,7 +3762,7 @@ static PyObject *PyPf_get_file_size(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    SDL_RWops *rw = SDL_RWFromFP(fp, false);
+    SDL_RWops *rw = PFSDL_FileRWOps(fp, false);
     PyObject *ret = PyLong_FromLongLong(SDL_RWsize(rw));
     SDL_FreeRW(rw);
 

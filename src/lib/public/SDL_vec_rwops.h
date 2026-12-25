@@ -37,11 +37,17 @@
 #define SDL_VEC_RWOPS_H
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <SDL.h>
 
 SDL_RWops  *PFSDL_VectorRWOps(void);
 const char *PFSDL_VectorRWOpsRaw(SDL_RWops *ctx);
 bool        PFSDL_VectorRWOpsReserve(SDL_RWops* ctx, size_t size);
+
+/* As SDL_RWFromFP, which cannot be used on Windows: SDL's library there has a C
+ * runtime of its own, to which the engine's files mean nothing.
+ */
+SDL_RWops  *PFSDL_FileRWOps(FILE *file, bool autoclose);
 
 #endif
 
