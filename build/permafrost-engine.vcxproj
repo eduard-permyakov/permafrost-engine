@@ -385,20 +385,20 @@
     <LinkIncremental>true</LinkIncremental>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <ExternalIncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(ProjectDir)..\deps\GLEW\include;$(ProjectDir)..\deps\Python\Include;$(ProjectDir)..\deps/SDL2\include;$(ProjectDir)..\deps\openal-soft\include;$(ProjectDir)..\deps\mimalloc\include</ExternalIncludePath>
+    <ExternalIncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(ProjectDir)..\deps\GLEW\include;$(ProjectDir)..\deps\Python\Include;$(ProjectDir)..\deps\Python\Include\internal;$(ProjectDir)..\deps\Python\PC;$(ProjectDir)..\deps/SDL2\include;$(ProjectDir)..\deps\openal-soft\include;$(ProjectDir)..\deps\mimalloc\include</ExternalIncludePath>
     <TargetName>pf</TargetName>
     <LibraryPath>$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64);$(ProjectDir)..\lib</LibraryPath>
     <OutDir>$(SolutionDir)..\lib</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <LibraryPath>$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64);$(ProjectDir)..\lib</LibraryPath>
-    <ExternalIncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(ProjectDir)..\deps\GLEW\include;$(ProjectDir)..\deps\Python\Include;$(ProjectDir)..\deps/SDL2\include;$(ProjectDir)..\deps\openal-soft\include;$(ProjectDir)..\deps\mimalloc\include</ExternalIncludePath>
+    <ExternalIncludePath>$(VC_IncludePath);$(WindowsSDK_IncludePath);$(ProjectDir)..\deps\GLEW\include;$(ProjectDir)..\deps\Python\Include;$(ProjectDir)..\deps\Python\Include\internal;$(ProjectDir)..\deps\Python\PC;$(ProjectDir)..\deps/SDL2\include;$(ProjectDir)..\deps\openal-soft\include;$(ProjectDir)..\deps\mimalloc\include</ExternalIncludePath>
     <OutDir>$(SolutionDir)..\lib</OutDir>
     <TargetName>pf</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
-      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;MS_WIN64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;Py_NO_ENABLE_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>..\deps\GLEW\include\ ..\deps\Python\Include ..\deps\openal-soft\include ..\deps\SDL2\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <WarningLevel>Level3</WarningLevel>
@@ -413,7 +413,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <ClCompile>
-      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;MS_WIN64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;Py_NO_ENABLE_SHARED;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>..\deps\GLEW\include\ ..\deps\Python\Include ..\deps\openal-soft\include ..\deps\SDL2\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <WarningLevel>Level3</WarningLevel>
@@ -441,7 +441,7 @@
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(SolutionDir)..\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;psapi.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;SDL2.lib;OpenAL32.lib;mimalloc.lib;opengl32.lib;glew32d.lib;python27_d.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;psapi.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;SDL2.lib;OpenAL32.lib;mimalloc.lib;opengl32.lib;glew32d.lib;python315_d.lib;version.lib;ws2_32.lib;bcrypt.lib;pathcch.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>NotSet</SubSystem>
       <ForceSymbolReferences>mi_version</ForceSymbolReferences>
     </Link>
@@ -455,7 +455,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Link>
-      <AdditionalDependencies>kernel32.lib;user32.lib;psapi.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;SDL2.lib;OpenAL32.lib;mimalloc.lib;opengl32.lib;glew32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>kernel32.lib;user32.lib;psapi.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;SDL2.lib;OpenAL32.lib;mimalloc.lib;opengl32.lib;glew32.lib;python315.lib;version.lib;ws2_32.lib;bcrypt.lib;pathcch.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <ForceSymbolReferences>mi_version</ForceSymbolReferences>
       <SubSystem>

@@ -79,7 +79,7 @@ LINUX_DEFS = -D_DEFAULT_SOURCE
 
 WINDOWS_GLEW_LIB = glew32.dll
 WINDOWS_SDL2_LIB = SDL2.dll
-WINDOWS_PYTHON_LIB = libpython2.7.dll
+WINDOWS_PYTHON_LIB = libpython3.15$(PY_FT_INFIX).a
 WINDOWS_OPENAL_LIB = OpenAL32.dll
 
 WINDOWS_MIMALLOC_DEBUG_LIB = mimalloc-debug.dll
@@ -90,16 +90,14 @@ WINDOWS_MIMALLOC_DEBUG_LINKER_FLAG = -lmimalloc-redirect -lmimalloc-debug
 WINDOWS_MIMALLOC_RELEASE_LINKER_FLAG = -lmimalloc-redirect -lmimalloc
 WINDOWS_MIMALLOC_LINKER_FLAG = $(WINDOWS_MIMALLOC_$(TYPE)_LINKER_FLAG)
 
+# From Linux it is linked by ld itself, which has no -mcrtdll
 ifneq ($(OS),Windows_NT)
-WINDOWS_GLEW_OPTS = "SYSTEM=linux-mingw64"
+WINDOWS_GLEW_OPTS = "SYSTEM=linux-mingw64" LDFLAGS.EXTRA="-lucrt -nostdlib"
+else
+WINDOWS_GLEW_OPTS = LDFLAGS.EXTRA="-mcrtdll=ucrt -lucrt -nostdlib"
 endif
-WINDOWS_GLEW_OPTS += LDFLAGS.EXTRA="-mcrtdll=ucrt -lucrt -nostdlib"
 
 WINDOWS_SDL2_CONFIG = --host=x86_64-w64-mingw32
-WINDOWS_PYTHON_CONFIG = --host=x86_64-w64-mingw32
-WINDOWS_PYTHON_DEFS = "-D__USE_MINGW_ANSI_STDIO=1 -D__MINGW32__"
-WINDOWS_PYTHON_LDFLAGS = "-mcrtdll=ucrt -lucrt"
-WINDOWS_PYTHON_TARGET = libpython2.7.dll
 WINDOWS_OPENAL_OPTS = \
 	-DCMAKE_TOOLCHAIN_FILE=XCompile.txt \
 	-DHOST=x86_64-w64-mingw32 \
@@ -123,13 +121,18 @@ WINDOWS_LDFLAGS = \
 	-lucrt \
 	-lSDL2 \
 	-lglew32 \
-	-llibpython2.7 \
+	-l:$(PYTHON_LIB) \
+	-lversion \
+	-lws2_32 \
+	-lbcrypt \
+	-lpathcch \
 	-lOpenAL32 \
 	-lopengl32 \
 	-lpsapi \
 	-luuid
 
-WINDOWS_DEFS = -DMS_WIN64
+# The headers of the C runtime it is linked to, which MinGW may not take by itself
+WINDOWS_DEFS = -mcrtdll=ucrt -DPy_NO_ENABLE_SHARED $(PY_FT_DEFS)
 
 # ------------------------------------------------------------------------------
 # Platform-Agnostic
@@ -148,8 +151,6 @@ MIMALLOC_LIB = $($(PLAT)_MIMALLOC_LIB)
 
 SDL2_CONFIG = $($(PLAT)_SDL2_CONFIG)
 PYTHON_CONFIG = $($(PLAT)_PYTHON_CONFIG)
-PYTHON_DEFS = $($(PLAT)_PYTHON_DEFS)
-PYTHON_LDFLAGS = $($(PLAT)_PYTHON_LDFLAGS)
 PYTHON_TARGET = $($(PLAT)_PYTHON_TARGET)
 GLEW_OPTS = $($(PLAT)_GLEW_OPTS)
 OPENAL_OPTS = $($(PLAT)_OPENAL_OPTS)
@@ -160,6 +161,14 @@ MIMALLOC_OPTS = $(MIMALLOC_$(TYPE)_OPTS) $($(PLAT)_MIMALLOC_OPTS) -DCMAKE_C_FLAG
 
 MIMALLOC_BUILD = $(MIMALLOC_SRC)/build$(MI_ASAN_INFIX)
 PYTHON_BUILD = $(PYTHON_SRC)/build$(PY_FT_INFIX)$(PY_ASAN_INFIX)
+# The import system's code, which the Windows builds take as made here
+PYTHON_FROZEN = frozen_modules/importlib._bootstrap.h
+# Where pyconfig.h is
+ifeq ($(PLAT),WINDOWS)
+PYTHON_CONFIG_DIR = $(PYTHON_SRC)/PC
+else
+PYTHON_CONFIG_DIR = $(PYTHON_BUILD)
+endif
 PYTHON_CFLAGS = -g -O3 -DNDEBUG -fwrapv -fno-strict-aliasing -fno-semantic-interposition
 
 WARNING_FLAGS = \
@@ -189,6 +198,7 @@ endif
 ifneq ($(PY_FT),0)
 PY_FT_INFIX = t
 PY_FT_CONFIG = --disable-gil
+PY_FT_DEFS = -DPy_GIL_DISABLED=1
 endif
 
 ifneq ($(TSAN),0)
@@ -213,7 +223,7 @@ PGO_LDFLAGS = $(PGO_$(PGO)_LDFLAGS)
 CFLAGS = \
 	-I$(GLEW_SRC)/include \
 	-I$(SDL2_SRC)/include \
-	-I$(PYTHON_BUILD) \
+	-I$(PYTHON_CONFIG_DIR) \
 	-I$(PYTHON_SRC)/Include \
 	-I$(PYTHON_SRC)/Include/internal \
 	-I$(OPENAL_SRC)/include \
@@ -269,6 +279,14 @@ endif
 		&& make
 	cp $(SDL2_SRC)/build/build/.libs/$(SDL2_LIB) $@
 
+ifeq ($(PLAT),WINDOWS)
+./lib/$(PYTHON_LIB):
+	mkdir -p ./lib
+	mkdir -p $(PYTHON_BUILD)
+	$(MAKE) -C $(PYTHON_BUILD) -f ../PC/Makefile.mingw SRCDIR=.. CC=$(CC) LIB=$(PYTHON_LIB) \
+		CFLAGS="$(PYTHON_CFLAGS) $(PY_FT_DEFS) $(PGO_CFLAGS)"
+	cp $(PYTHON_BUILD)/$(PYTHON_LIB) $@
+else
 ./lib/$(PYTHON_LIB):
 	mkdir -p $(PYTHON_BUILD)
 	cd $(PYTHON_BUILD) \
@@ -284,8 +302,11 @@ endif
 		ac_cv_func_dlopen=no \
 		$(PY_FT_CONFIG) \
 		$(PY_ASAN_CONFIG) \
-	&& $(MAKE) $(PYTHON_TARGET) OPT="-Wall" CFLAGS="$(PYTHON_CFLAGS) $(PYTHON_DEFS) $(ASAN_CFLAGS) $(PGO_CFLAGS)" LDFLAGS="$(PYTHON_LDFLAGS) $(ASAN_LDFLAGS) $(PGO_LDFLAGS)" INSTSONAME=$(PYTHON_LIB)
+	&& $(MAKE) $(PYTHON_TARGET) OPT="-Wall" CFLAGS="$(PYTHON_CFLAGS) $(ASAN_CFLAGS) $(PGO_CFLAGS)" LDFLAGS="$(ASAN_LDFLAGS) $(PGO_LDFLAGS)" INSTSONAME=$(PYTHON_LIB)
 	cp $(PYTHON_BUILD)/$(PYTHON_TARGET) $@
+	@[ "$(PY_FT)$(ASAN)" != 00 ] || cmp -s $(PYTHON_BUILD)/Python/$(PYTHON_FROZEN) $(PYTHON_SRC)/PC/$(PYTHON_FROZEN) \
+		|| echo "$(PYTHON_SRC)/PC/$(PYTHON_FROZEN) is out of date: copy it from $(PYTHON_BUILD)/Python/$(PYTHON_FROZEN) for the Windows builds"
+endif
 
 ./lib/$(OPENAL_LIB):
 	mkdir -p $(OPENAL_SRC)/build
