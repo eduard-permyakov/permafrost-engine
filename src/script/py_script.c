@@ -8773,7 +8773,23 @@ static bool s_init_interpreter(const char *script_dir)
         fprintf(stderr, "[python] %s\n", status.err_msg);
         return false;
     }
+    /* A session is loaded by a task: Python took its stack for the thread's */
+    size_t size;
+    void *base = Sched_ActiveStack(&size);
+    if(base)
+        S_SetStackBounds(base, size);
     return true;
+}
+
+void S_SetStackBounds(void *base, size_t size)
+{
+    PyThreadState *ts = PyThreadState_GetUnchecked();
+    if(!ts)
+        return;
+    if(base)
+        PyUnstable_ThreadState_SetStackProtection(ts, base, size);
+    else
+        PyUnstable_ThreadState_ResetStackProtection(ts);
 }
 
 static bool s_record_pf(PyObject *module)

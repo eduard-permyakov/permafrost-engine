@@ -277,6 +277,8 @@ struct request{
 uint64_t Sched_Request(struct request req);
 uint32_t Sched_ActiveTID(void);
 bool     Sched_UsingBigStack(void);
+/* The lowest address of the running task's stack, or NULL outside of the tasks */
+void    *Sched_ActiveStack(size_t *out_size);
 
 #endif
 

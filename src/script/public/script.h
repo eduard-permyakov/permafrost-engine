@@ -170,6 +170,10 @@ void            S_CollectGarbageOnTick(uint64_t tick);
 void            S_CollectGarbage(void);
 /* Hashes the script event handlers and the tasks for the determinism checks */
 uint64_t        S_DetHash(const char *dump);
+/* Tells Python which stack it runs on: by it Python stops a runaway recursion and, near
+ * the end, puts off freeing objects. NULL for the script thread's own
+ */
+void            S_SetStackBounds(void *base, size_t size);
 /* From C code a script task called: ends the task's slice where it stands */
 void            S_Task_YieldSlice(void);
 /* Functions entered and loops gone round in the script tasks' slices, from the start: a measure of their work that is the same in every run */

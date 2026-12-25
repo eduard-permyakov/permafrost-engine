@@ -1997,8 +1997,12 @@ static void task_switch_in(struct sched_thread *self, struct task *task)
     uint64_t t0 = SchedStats_Now();
     uint64_t begin = (self->idx == SCRIPT_IDX) ? SDL_GetPerformanceCounter() : 0;
 
+    if(task->flags & TASK_SCRIPT)
+        S_SetStackBounds(task->stackmem, SCHED_TASK_STACK_SZ(task));
     sched_switch(&self->ctx, &task->ctx, task->retval, task->arg, thread_fake_slot(self),
         task->stackmem, SCHED_TASK_STACK_SZ(task), task_fiber(task));
+    if(task->flags & TASK_SCRIPT)
+        S_SetStackBounds(NULL, 0);
 
     if(self->idx == SCRIPT_IDX) {
         uint64_t ticks = SDL_GetPerformanceCounter() - begin;
@@ -3954,6 +3958,15 @@ bool Sched_UsingBigStack(void)
     if(!task)
         return true;
     return (task->flags & TASK_BIG_STACK);
+}
+
+void *Sched_ActiveStack(size_t *out_size)
+{
+    struct task *task = sched_self()->curr;
+    if(!task)
+        return NULL;
+    *out_size = SCHED_TASK_STACK_SZ(task);
+    return task->stackmem;
 }
 
 /* Runs the home's ready tasks once each, on the home's own thread */
