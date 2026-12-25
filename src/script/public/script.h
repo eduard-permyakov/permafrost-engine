@@ -172,7 +172,7 @@ void            S_CollectGarbage(void);
 uint64_t        S_DetHash(const char *dump);
 /* From C code a script task called: ends the task's slice where it stands */
 void            S_Task_YieldSlice(void);
-/* Bytecode instructions the script tasks' slices ran, from the start: a measure of their work that is the same in every run */
+/* Functions entered and loops gone round in the script tasks' slices, from the start: a measure of their work that is the same in every run */
 uint64_t        S_Task_Work(void);
 /* Whether the running script task was told to end */
 bool            S_Task_Ending(void);
