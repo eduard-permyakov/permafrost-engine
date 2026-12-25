@@ -681,3 +681,13 @@ class AugStore(expr_context):
 
 class Param(expr_context):
     """Deprecated AST node class.  Unused in Python 3."""
+
+
+def unparse(ast_obj):
+    global _Unparser
+    try:
+        unparser = _Unparser()
+    except NameError:
+        from _ast_unparse import Unparser as _Unparser
+        unparser = _Unparser()
+    return unparser.visit(ast_obj)

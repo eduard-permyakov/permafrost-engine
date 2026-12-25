@@ -15,6 +15,8 @@ _heapq _heapqmodule.c
 _io _io/_iomodule.c _io/iobase.c _io/bytesio.c _io/bufferedio.c _io/textio.c _io/stringio.c
 _math_integer mathintegermodule.c
 _operator _operator.c
+_types _typesmodule.c
+_typing _typingmodule.c
 _weakref _weakref.c
 array arraymodule.c
 itertools itertoolsmodule.c
