@@ -239,20 +239,6 @@ _PyInstructionSequence_New(void)
 }
 
 /*[clinic input]
-@classmethod
-InstructionSequenceType.__new__ as inst_seq_new
-
-Create a new InstructionSequence object.
-[clinic start generated code]*/
-
-static PyObject *
-inst_seq_new_impl(PyTypeObject *type)
-/*[clinic end generated code: output=98881de92c8876f6 input=b393150146849c74]*/
-{
-    return (PyObject*)inst_seq_create();
-}
-
-/*[clinic input]
 InstructionSequenceType.use_label
 
   label: int
@@ -468,8 +454,10 @@ PyTypeObject _PyInstructionSequence_Type = {
     PyObject_GenericGetAttr,  /* tp_getattro */
     0,                  /* tp_setattro */
     0,                  /* tp_as_buffer */
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,/* tp_flags */
-    inst_seq_new__doc__,                    /* tp_doc */
+    /* Permafrost Engine: a script can't make one, as it can't be saved */
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC
+        | Py_TPFLAGS_DISALLOW_INSTANTIATION,/* tp_flags */
+    0,                                      /* tp_doc */
     inst_seq_traverse,                      /* tp_traverse */
     inst_seq_clear,                         /* tp_clear */
     0,                                      /* tp_richcompare */
@@ -486,5 +474,5 @@ PyTypeObject _PyInstructionSequence_Type = {
     0,                                      /* tp_dictoffset */
     0,                                      /* tp_init */
     0,                                      /* tp_alloc */
-    inst_seq_new,                           /* tp_new */
+    0,                                      /* tp_new */
 };

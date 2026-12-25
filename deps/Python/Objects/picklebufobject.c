@@ -66,31 +66,6 @@ PyPickleBuffer_Release(PyObject *obj)
     return 0;
 }
 
-static PyObject *
-picklebuf_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    PyPickleBufferObject *self;
-    PyObject *base;
-    char *keywords[] = {"", NULL};
-
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O:PickleBuffer",
-                                     keywords, &base)) {
-        return NULL;
-    }
-
-    self = (PyPickleBufferObject *) type->tp_alloc(type, 0);
-    if (self == NULL) {
-        return NULL;
-    }
-    self->view.obj = NULL;
-    self->weakreflist = NULL;
-    if (PyObject_GetBuffer(base, &self->view, PyBUF_FULL_RO) < 0) {
-        Py_DECREF(self);
-        return NULL;
-    }
-    return (PyObject *) self;
-}
-
 static int
 picklebuf_traverse(PyObject *op, visitproc visit, void *arg)
 {
@@ -213,8 +188,9 @@ PyTypeObject PyPickleBuffer_Type = {
     .tp_name = "pickle.PickleBuffer",
     .tp_doc = PyDoc_STR("Wrapper for potentially out-of-band buffers"),
     .tp_basicsize = sizeof(PyPickleBufferObject),
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
-    .tp_new = picklebuf_new,
+    /* Permafrost Engine: a script can't make one, as it can't be saved */
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC
+        | Py_TPFLAGS_DISALLOW_INSTANTIATION,
     .tp_dealloc = picklebuf_dealloc,
     .tp_traverse = picklebuf_traverse,
     .tp_clear = picklebuf_clear,

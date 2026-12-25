@@ -2622,12 +2622,6 @@ hamt_dump(PyHamtObject *self);
 #define _PyHamtObject_CAST(op)      ((PyHamtObject *)(op))
 
 
-static PyObject *
-hamt_tp_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    return (PyObject*)_PyHamt_New();
-}
-
 static int
 hamt_tp_clear(PyObject *op)
 {
@@ -2844,11 +2838,12 @@ PyTypeObject _PyHamt_Type = {
     .tp_iter = hamt_tp_iter,
     .tp_dealloc = hamt_tp_dealloc,
     .tp_getattro = PyObject_GenericGetAttr,
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+    /* Permafrost Engine: a script can't make one, as it can't be saved */
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC
+        | Py_TPFLAGS_DISALLOW_INSTANTIATION,
     .tp_richcompare = hamt_tp_richcompare,
     .tp_traverse = hamt_tp_traverse,
     .tp_clear = hamt_tp_clear,
-    .tp_new = hamt_tp_new,
     .tp_weaklistoffset = offsetof(PyHamtObject, h_weakreflist),
     .tp_hash = PyObject_HashNotImplemented,
 };

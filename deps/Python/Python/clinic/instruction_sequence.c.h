@@ -8,35 +8,6 @@ preserve
 #endif
 #include "pycore_modsupport.h"    // _PyArg_NoKeywords()
 
-PyDoc_STRVAR(inst_seq_new__doc__,
-"InstructionSequenceType()\n"
-"--\n"
-"\n"
-"Create a new InstructionSequence object.");
-
-static PyObject *
-inst_seq_new_impl(PyTypeObject *type);
-
-static PyObject *
-inst_seq_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
-{
-    PyObject *return_value = NULL;
-    PyTypeObject *base_tp = &_PyInstructionSequence_Type;
-
-    if ((type == base_tp || type->tp_init == base_tp->tp_init) &&
-        !_PyArg_NoPositional("InstructionSequenceType", args)) {
-        goto exit;
-    }
-    if ((type == base_tp || type->tp_init == base_tp->tp_init) &&
-        !_PyArg_NoKeywords("InstructionSequenceType", kwargs)) {
-        goto exit;
-    }
-    return_value = inst_seq_new_impl(type);
-
-exit:
-    return return_value;
-}
-
 PyDoc_STRVAR(InstructionSequenceType_use_label__doc__,
 "use_label($self, /, label)\n"
 "--\n"
