@@ -1680,6 +1680,13 @@ init_threadstate(_PyThreadStateImpl *_tstate,
     _tstate->asyncio_running_task = NULL;
     _tstate->lazy_imports = NULL;
 
+#ifdef Py_GIL_DISABLED
+    /* Permafrost Engine: equal constants of two code objects stay as many objects
+     * in both builds, as a save shows it. Those of the free-threaded one would
+     * also stay for ever */
+    _tstate->suppress_co_const_immortalization = 1;
+#endif
+
 #ifdef _Py_TIER2
     _tstate->jit_tracer_state = NULL;
 #endif

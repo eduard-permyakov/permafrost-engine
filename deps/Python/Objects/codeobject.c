@@ -117,10 +117,8 @@ PyCode_ClearWatcher(int watcher_id)
 static int
 should_intern_string(PyObject *o)
 {
-#ifdef Py_GIL_DISABLED
-    // The free-threaded build interns (and immortalizes) all string constants
-    return 1;
-#else
+    /* Permafrost Engine: the same strings in both builds, as a save shows which
+     * are one object */
     // compute if s matches [a-zA-Z0-9_]
     const unsigned char *s, *e;
 
@@ -134,7 +132,6 @@ should_intern_string(PyObject *o)
             return 0;
     }
     return 1;
-#endif
 }
 
 #ifdef Py_GIL_DISABLED
