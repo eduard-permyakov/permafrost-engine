@@ -1,0 +1,37 @@
+# Permafrost Engine: the static library for Windows by MinGW, with PC/pyconfig.h in place of
+# configure, which does not know MinGW. Run in the folder of the build, with
+# SRCDIR, CC, AR, LIB and CFLAGS given. Another file added to the library goes into
+# PCbuild/pythoncore.vcxproj too. Static, as the engine takes the address of data of
+# the internal headers, which a DLL cannot give to Visual Studio
+
+SRCDIR ?= ../..
+CC      = x86_64-w64-mingw32-gcc
+AR      = x86_64-w64-mingw32-gcc-ar
+LIB    ?= libpython3.15.a
+
+MODULES = _collectionsmodule _functoolsmodule _heapqmodule _io/_iomodule _io/iobase _io/bytesio \
+	_io/bufferedio _io/textio _io/stringio _operator _typesmodule _typingmodule _weakref \
+	arraymodule gcmodule getpath_noop itertoolsmodule mathintegermodule mathmodule pf_core
+
+# Sources of the eval loop's generator, and what is for other systems or for programs
+NOT_BUILT = Python/bytecodes.c Python/optimizer_bytecodes.c Python/dup2.c Python/frozenmain.c \
+	$(patsubst $(SRCDIR)/%,%,$(wildcard $(SRCDIR)/Python/dynload_*.c $(SRCDIR)/Python/emscripten_*.c))
+
+SRCS = $(filter-out $(NOT_BUILT), $(patsubst $(SRCDIR)/%,%,$(wildcard $(SRCDIR)/Objects/*.c \
+	$(SRCDIR)/Parser/*.c $(SRCDIR)/Parser/lexer/*.c $(SRCDIR)/Parser/tokenizer/*.c $(SRCDIR)/Python/*.c))) \
+	$(MODULES:%=Modules/%.c) Python/dynload_stub.c PC/config.c Modules/getbuildinfo.c
+OBJS = $(SRCS:.c=.o)
+
+ALL_CFLAGS = -std=c11 -mcrtdll=ucrt $(CFLAGS) -municode -DNDEBUG -DPy_BUILD_CORE -DPy_BUILD_CORE_BUILTIN -DPy_NO_ENABLE_SHARED \
+	-I$(SRCDIR)/PC -I$(SRCDIR)/Include \
+	-I$(SRCDIR)/Include/internal -I$(SRCDIR)/Include/internal/mimalloc -I$(SRCDIR)/Python
+
+$(LIB): $(OBJS)
+	rm -f $@
+	$(AR) rcs $@ $(OBJS)
+
+$(OBJS): %.o: $(SRCDIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $(ALL_CFLAGS) -MMD -MP -MF $*.d $< -o $@
+
+-include $(OBJS:.o=.d)

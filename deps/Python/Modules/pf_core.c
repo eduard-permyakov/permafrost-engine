@@ -16,6 +16,12 @@
 #include "pycore_pythread.h"
 #include "pycore_typeobject.h"    // _PyObject_LookupSpecial()
 
+#ifdef MS_WINDOWS
+#  include <windows.h>
+#  include "pycore_fileutils.h"   // _PyOS_getfullpathname()
+#  include "pycore_signal.h"      // _PyOS_SigintEvent()
+#endif
+
 PyObject *
 PyOS_FSPath(PyObject *path)
 {
@@ -122,3 +128,34 @@ _PyFileIO_closed(PyObject *Py_UNUSED(self))
 {
     return 0;
 }
+
+#ifdef MS_WINDOWS
+
+/* There is no handler that would set the event */
+void *
+_PyOS_SigintEvent(void)
+{
+    return NULL;
+}
+
+int
+_PyOS_getfullpathname(const wchar_t *path, wchar_t **abspath_p)
+{
+    DWORD size = GetFullPathNameW(path, 0, NULL, NULL);
+    if (size == 0) {
+        return -1;
+    }
+    *abspath_p = PyMem_RawMalloc(size * sizeof(wchar_t));
+    if (*abspath_p == NULL) {
+        return 0;
+    }
+    DWORD len = GetFullPathNameW(path, size, *abspath_p, NULL);
+    if (len == 0 || len >= size) {
+        PyMem_RawFree(*abspath_p);
+        *abspath_p = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+#endif /* MS_WINDOWS */

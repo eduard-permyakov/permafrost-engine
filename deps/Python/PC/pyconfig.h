@@ -88,10 +88,8 @@ WIN32 is still required for the locale module.
 #define MS_WINDOWS_GAMES
 #endif
 
-/* Define to 1 if you support windows console io */
-#if defined(MS_WINDOWS_DESKTOP) || defined(MS_WINDOWS_APP) || defined(MS_WINDOWS_SYSTEM)
-#define HAVE_WINDOWS_CONSOLE_IO 1
-#endif
+/* Permafrost Engine: the embedder has the streams, HAVE_WINDOWS_CONSOLE_IO is
+ * left undefined */
 #endif /* Py_BUILD_CORE || Py_BUILD_CORE_BUILTIN || Py_BUILD_CORE_MODULE */
 
 /* _DEBUG implies Py_DEBUG */
@@ -557,8 +555,8 @@ Py_NO_ENABLE_SHARED to find out.  Also support MS_NO_COREDLL for b/w compat */
 /* Define if you have clock.  */
 /* #define HAVE_CLOCK */
 
-/* Define when any dynamic module loading is enabled */
-#define HAVE_DYNAMIC_LOADING
+/* Permafrost Engine: scripts load no native code */
+/* #undef HAVE_DYNAMIC_LOADING */
 
 /* Define if you have ftime.  */
 #define HAVE_FTIME

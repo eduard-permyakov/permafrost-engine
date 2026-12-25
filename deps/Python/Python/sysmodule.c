@@ -58,12 +58,6 @@ Data members:
 #  include <windows.h>
 #endif /* MS_WINDOWS */
 
-#ifdef MS_COREDLL
-extern void *PyWin_DLLhModule;
-/* A string loaded from the DLL at startup: */
-extern const char *PyWin_DLLVersionString;
-#endif
-
 #ifdef __EMSCRIPTEN__
 #  include <emscripten.h>
 #endif
@@ -1626,210 +1620,6 @@ sys_getrecursionlimit_impl(PyObject *module)
     return PyLong_FromLong(Py_GetRecursionLimit());
 }
 
-#ifdef MS_WINDOWS
-
-static PyTypeObject WindowsVersionType = { 0 };
-
-static PyStructSequence_Field windows_version_fields[] = {
-    {"major", "Major version number"},
-    {"minor", "Minor version number"},
-    {"build", "Build number"},
-    {"platform", "Operating system platform"},
-    {"service_pack", "Latest Service Pack installed on the system"},
-    {"service_pack_major", "Service Pack major version number"},
-    {"service_pack_minor", "Service Pack minor version number"},
-    {"suite_mask", "Bit mask identifying available product suites"},
-    {"product_type", "System product type"},
-    {"platform_version", "Diagnostic version number"},
-    {0}
-};
-
-static PyStructSequence_Desc windows_version_desc = {
-    "sys.getwindowsversion",       /* name */
-    sys_getwindowsversion__doc__,  /* doc */
-    windows_version_fields,        /* fields */
-    5                              /* For backward compatibility,
-                                      only the first 5 items are accessible
-                                      via indexing, the rest are name only */
-};
-
-static PyObject *
-_sys_getwindowsversion_from_kernel32(void)
-{
-#ifndef MS_WINDOWS_DESKTOP
-    PyErr_SetString(PyExc_OSError, "cannot read version info on this platform");
-    return NULL;
-#else
-    HANDLE hKernel32;
-    wchar_t kernel32_path[MAX_PATH];
-    LPVOID verblock;
-    DWORD verblock_size;
-    VS_FIXEDFILEINFO *ffi;
-    UINT ffi_len;
-    DWORD realMajor, realMinor, realBuild;
-
-    Py_BEGIN_ALLOW_THREADS
-    hKernel32 = GetModuleHandleW(L"kernel32.dll");
-    Py_END_ALLOW_THREADS
-    if (!hKernel32 || !GetModuleFileNameW(hKernel32, kernel32_path, MAX_PATH)) {
-        PyErr_SetFromWindowsErr(0);
-        return NULL;
-    }
-    verblock_size = GetFileVersionInfoSizeW(kernel32_path, NULL);
-    if (!verblock_size) {
-        PyErr_SetFromWindowsErr(0);
-        return NULL;
-    }
-    verblock = PyMem_RawMalloc(verblock_size);
-    if (!verblock ||
-        !GetFileVersionInfoW(kernel32_path, 0, verblock_size, verblock) ||
-        !VerQueryValueW(verblock, L"", (LPVOID)&ffi, &ffi_len)) {
-        PyErr_SetFromWindowsErr(0);
-        if (verblock) {
-            PyMem_RawFree(verblock);
-        }
-        return NULL;
-    }
-
-    realMajor = HIWORD(ffi->dwProductVersionMS);
-    realMinor = LOWORD(ffi->dwProductVersionMS);
-    realBuild = HIWORD(ffi->dwProductVersionLS);
-    PyMem_RawFree(verblock);
-    return Py_BuildValue("(kkk)", realMajor, realMinor, realBuild);
-#endif /* !MS_WINDOWS_DESKTOP */
-}
-
-/* Disable deprecation warnings about GetVersionEx as the result is
-   being passed straight through to the caller, who is responsible for
-   using it correctly. */
-#pragma warning(push)
-#pragma warning(disable:4996)
-
-/*[clinic input]
-sys.getwindowsversion
-
-Return info about the running version of Windows as a named tuple.
-
-The members are named: major, minor, build, platform, service_pack,
-service_pack_major, service_pack_minor, suite_mask, product_type and
-platform_version. For backward compatibility, only the first 5 items
-are available by indexing. All elements are numbers, except
-service_pack and platform_type which are strings, and platform_version
-which is a 3-tuple. Platform is always 2. Product_type may be 1 for a
-workstation, 2 for a domain controller, 3 for a server.
-Platform_version is a 3-tuple containing a version number that is
-intended for identifying the OS rather than feature detection.
-[clinic start generated code]*/
-
-static PyObject *
-sys_getwindowsversion_impl(PyObject *module)
-/*[clinic end generated code: output=1ec063280b932857 input=73a228a328fee63a]*/
-{
-    PyObject *version;
-    int pos = 0;
-    OSVERSIONINFOEXW ver;
-
-    if (PyObject_GetOptionalAttrString(module, "_cached_windows_version", &version) < 0) {
-        return NULL;
-    };
-    if (version && PyObject_TypeCheck(version, &WindowsVersionType)) {
-        return version;
-    }
-    Py_XDECREF(version);
-
-    ver.dwOSVersionInfoSize = sizeof(ver);
-    if (!GetVersionExW((OSVERSIONINFOW*) &ver))
-        return PyErr_SetFromWindowsErr(0);
-
-    version = PyStructSequence_New(&WindowsVersionType);
-    if (version == NULL)
-        return NULL;
-
-#define SET_VERSION_INFO(CALL)                               \
-    do {                                                     \
-        PyObject *item = (CALL);                             \
-        if (item == NULL) {                                  \
-            goto error;                                      \
-        }                                                    \
-        PyStructSequence_SET_ITEM(version, pos++, item);     \
-    } while(0)
-
-    SET_VERSION_INFO(PyLong_FromLong(ver.dwMajorVersion));
-    SET_VERSION_INFO(PyLong_FromLong(ver.dwMinorVersion));
-    SET_VERSION_INFO(PyLong_FromLong(ver.dwBuildNumber));
-    SET_VERSION_INFO(PyLong_FromLong(ver.dwPlatformId));
-    SET_VERSION_INFO(PyUnicode_FromWideChar(ver.szCSDVersion, -1));
-    SET_VERSION_INFO(PyLong_FromLong(ver.wServicePackMajor));
-    SET_VERSION_INFO(PyLong_FromLong(ver.wServicePackMinor));
-    SET_VERSION_INFO(PyLong_FromLong(ver.wSuiteMask));
-    SET_VERSION_INFO(PyLong_FromLong(ver.wProductType));
-
-    // GetVersion will lie if we are running in a compatibility mode.
-    // We need to read the version info from a system file resource
-    // to accurately identify the OS version. If we fail for any reason,
-    // just return whatever GetVersion said.
-    PyObject *realVersion = _sys_getwindowsversion_from_kernel32();
-    if (!realVersion) {
-        if (!PyErr_ExceptionMatches(PyExc_WindowsError)) {
-            goto error;
-        }
-
-        PyErr_Clear();
-        realVersion = Py_BuildValue("(kkk)",
-            ver.dwMajorVersion,
-            ver.dwMinorVersion,
-            ver.dwBuildNumber
-        );
-    }
-
-    SET_VERSION_INFO(realVersion);
-
-#undef SET_VERSION_INFO
-
-    if (PyObject_SetAttrString(module, "_cached_windows_version", version) < 0) {
-        goto error;
-    }
-
-    return version;
-
-error:
-    Py_DECREF(version);
-    return NULL;
-}
-
-#pragma warning(pop)
-
-/*[clinic input]
-sys._enablelegacywindowsfsencoding
-
-Changes the default filesystem encoding to mbcs:replace.
-
-This is done for consistency with earlier versions of Python. See PEP
-529 for more information.
-
-This is equivalent to defining the PYTHONLEGACYWINDOWSFSENCODING
-environment variable before launching Python.
-[clinic start generated code]*/
-
-static PyObject *
-sys__enablelegacywindowsfsencoding_impl(PyObject *module)
-/*[clinic end generated code: output=f5c3855b45e24fe9 input=2bfa931a20704492]*/
-{
-    if (PyErr_WarnEx(PyExc_DeprecationWarning,
-        "sys._enablelegacywindowsfsencoding() is deprecated and will be "
-        "removed in Python 3.16. Use PYTHONLEGACYWINDOWSFSENCODING "
-        "instead.", 1))
-    {
-        return NULL;
-    }
-    if (_PyUnicode_EnableLegacyWindowsFSEncoding() < 0) {
-        return NULL;
-    }
-    Py_RETURN_NONE;
-}
-
-#endif /* MS_WINDOWS */
-
 #ifdef HAVE_DLOPEN
 
 /*[clinic input]
@@ -2945,8 +2735,6 @@ static PyMethodDef sys_methods[] = {
      METH_VARARGS | METH_KEYWORDS, getsizeof_doc},
     SYS__GETFRAME_METHODDEF
     SYS__GETFRAMEMODULENAME_METHODDEF
-    SYS_GETWINDOWSVERSION_METHODDEF
-    SYS__ENABLELEGACYWINDOWSFSENCODING_METHODDEF
     SYS__IS_IMMORTAL_METHODDEF
     SYS_INTERN_METHODDEF
     SYS__IS_INTERNED_METHODDEF
@@ -3418,21 +3206,6 @@ version -- the version of this interpreter as a string\n\
 version_info -- version information as a named tuple\n\
 "
 )
-#ifdef MS_COREDLL
-/* concatenating string here */
-PyDoc_STR(
-"dllhandle -- [Windows only] integer handle of the Python DLL\n\
-winver -- [Windows only] version number of the Python DLL\n\
-"
-)
-#endif /* MS_COREDLL */
-#ifdef MS_WINDOWS
-/* concatenating string here */
-PyDoc_STR(
-"_enablelegacywindowsfsencoding -- [Windows only]\n\
-"
-)
-#endif
 PyDoc_STR(
 "__stdin__ -- the original stdin; don't touch!\n\
 __stdout__ -- the original stdout; don't touch!\n\
@@ -4064,10 +3837,6 @@ _PySys_InitCore(PyThreadState *tstate, PyObject *sysdict)
     SET_SYS("byteorder", &_Py_ID(little));
 #endif
 
-#ifdef MS_COREDLL
-    SET_SYS("dllhandle", PyLong_FromVoidPtr(PyWin_DLLhModule));
-    SET_SYS_FROM_STRING("winver", PyWin_DLLVersionString);
-#endif
 #ifdef ABIFLAGS
     SET_SYS_FROM_STRING("abiflags", ABIFLAGS);
 #endif
@@ -4091,13 +3860,6 @@ _PySys_InitCore(PyThreadState *tstate, PyObject *sysdict)
     // sys.flags: updated later by _PySys_UpdateConfig()
     ENSURE_INFO_TYPE(FlagsType, flags_desc);
     SET_SYS("flags", make_flags(tstate->interp));
-
-#if defined(MS_WINDOWS)
-    /* getwindowsversion */
-    ENSURE_INFO_TYPE(WindowsVersionType, windows_version_desc);
-
-    SET_SYS_FROM_STRING("_vpath", VPATH);
-#endif
 
 #undef ENSURE_INFO_TYPE
 
@@ -4432,9 +4194,6 @@ _PySys_FiniTypes(PyInterpreterState *interp)
 {
     _PyStructSequence_FiniBuiltin(interp, &VersionInfoType);
     _PyStructSequence_FiniBuiltin(interp, &FlagsType);
-#if defined(MS_WINDOWS)
-    _PyStructSequence_FiniBuiltin(interp, &WindowsVersionType);
-#endif
     _PyStructSequence_FiniBuiltin(interp, &Hash_InfoType);
     _PyStructSequence_FiniBuiltin(interp, &AsyncGenHooksType);
 #ifdef __EMSCRIPTEN__
