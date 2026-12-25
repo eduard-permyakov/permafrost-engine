@@ -4,6 +4,7 @@
 #include "pf_embed.h"
 #include "marshal.h"
 #include "pycore_initconfig.h"    // _PyStatus_OK()
+#include "pycore_mimalloc.h"      // mi_option_enable()
 #include "pycore_object.h"
 #include "pycore_pf_embed.h"
 #include "pycore_pyhash.h"        // _Py_HashBytes()
@@ -605,6 +606,11 @@ PyStatus
 PyPF_Initialize(const PyPF_Embed *given)
 {
     embed = *given;
+#ifdef Py_GIL_DISABLED
+    /* The few objects that outlive an interpreter keep its segments from being
+     * freed: this gives back the empty pages of them, 6 MB in each restart */
+    mi_option_enable(mi_option_abandoned_page_purge);
+#endif
 
     PyPreConfig preconfig;
     PyPreConfig_InitIsolatedConfig(&preconfig);
