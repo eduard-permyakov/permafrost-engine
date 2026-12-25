@@ -2865,6 +2865,7 @@ void G_SaveBarrier(void)
     G_Automation_Settle();
     G_Harvester_Settle();
     N_SaveBarrier();
+    M_NavRenumberLocalIslands(s_gs.map);
     Move_SaveBarrier();
     G_Pos_Cleanup();
 }
@@ -5774,6 +5775,7 @@ bool G_LoadEntityState(SDL_RWops *stream)
         G_District_Settle();
         G_Automation_Settle();
         G_Harvester_Settle();
+        M_NavRenumberLocalIslands(s_gs.map);
         G_Fog_FlushUpdates();
         G_Pos_Cleanup();
     }

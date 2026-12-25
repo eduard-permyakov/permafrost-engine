@@ -649,6 +649,11 @@ void M_NavUpdateIslandsField(const struct map *map)
     N_UpdateIslandsField(map->nav_private);
 }
 
+void M_NavRenumberLocalIslands(const struct map *map)
+{
+    N_RenumberLocalIslands(map->nav_private);
+}
+
 bool M_NavRequestPath(const struct map *map, vec2_t xz_src, vec2_t xz_dest, 
                       enum nav_layer layer, dest_id_t *out_dest_id)
 {

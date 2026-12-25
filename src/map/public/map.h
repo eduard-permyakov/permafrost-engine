@@ -401,6 +401,13 @@ bool   M_NavOnRoad(const struct map *map, vec2_t xz);
 void   M_NavUpdateIslandsField(const struct map *map);
 
 /* ------------------------------------------------------------------------
+ * Numbers the local islands without regard to the session's past, see
+ * 'N_RenumberLocalIslands'.
+ * ------------------------------------------------------------------------
+ */
+void   M_NavRenumberLocalIslands(const struct map *map);
+
+/* ------------------------------------------------------------------------
  * Makes a path request to the navigation subsystem, causing the required
  * flowfields to be generated and cached. Returns true if a successful path
  * has been made, false otherwise.

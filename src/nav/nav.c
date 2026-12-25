@@ -1320,18 +1320,18 @@ static bool enemy_ent(uint32_t ent, void *arg)
  * come and go around it. Fragments of a split island take the lowest free
  * ids after the one that kept the old id.
  */
-static void n_update_local_islands(struct nav_chunk *chunk)
+static void n_update_local_islands(struct nav_chunk *chunk, bool keep)
 {
     enum { MAX_RUNS = FIELD_RES_R * (FIELD_RES_C / 2), MAX_LOCAL_ISLANDS = FIELD_RES_R * FIELD_RES_C };
     struct island_run runs[MAX_RUNS];
     int nruns = n_island_runs(chunk, runs);
 
-    /* An island keeps the ID its first tile had, unless an earlier one took it */
+    /* With 'keep' an island keeps the ID its first tile had, unless an earlier one took it */
     bool taken[MAX_LOCAL_ISLANDS + 1] = {0};
     uint16_t ids[MAX_RUNS];
     for(int i = 0; i < nruns; i++) {
         ids[i] = 0;
-        if(runs[i].root != i)
+        if(!keep || runs[i].root != i)
             continue;
         uint16_t id = chunk->local_islands[runs[i].r][runs[i].begin];
         if(id >= 1 && id <= MAX_LOCAL_ISLANDS && !taken[id]) {
@@ -1370,7 +1370,7 @@ static void n_update_local_island_field(struct nav_private *priv, enum nav_layer
     for(int chunk_c = 0; chunk_c < priv->width;  chunk_c++) {
 
         struct nav_chunk *curr_chunk = &priv->chunks[layer][IDX(chunk_r, priv->width, chunk_c)];
-        n_update_local_islands(curr_chunk);
+        n_update_local_islands(curr_chunk, true);
     }}
 }
 
@@ -1390,7 +1390,7 @@ static void n_update_dirty_local_islands(void *nav_private, enum nav_layer layer
         struct coord curr = (struct coord){ key >> 16, key & 0xffff };
 
         struct nav_chunk *chunk = &priv->chunks[layer][IDX(curr.r, priv->width, curr.c)];
-        n_update_local_islands(chunk);
+        n_update_local_islands(chunk, true);
     }
     priv->local_islands_dirty[layer] = false;
 }
@@ -4495,7 +4495,7 @@ static void n_update_chunk_range(int begin, int end, void *arg)
         struct nav_chunk *chunk = &cu->priv->chunks[cu->layer]
                                                    [IDX(cu->coord.r, cu->priv->width, cu->coord.c)];
         if(cu->islands) {
-            n_update_local_islands(chunk);
+            n_update_local_islands(chunk, true);
         }
         cu->nopened = 0;
         cu->nflipped = n_update_edge_states(cu->priv, cu->layer, chunk, &cu->nopened);
@@ -6077,6 +6077,17 @@ void N_UpdateIslandsField(void *nav_private)
     for(int layer = 0; layer < NAV_LAYER_MAX; layer++) {
         n_update_island_field(nav_private, layer);
     }
+}
+
+void N_RenumberLocalIslands(void *nav_private)
+{
+    struct nav_private *priv = nav_private;
+    for(int layer = 0; layer < NAV_LAYER_MAX; layer++) {
+        for(size_t i = 0; i < priv->width * priv->height; i++) {
+            n_update_local_islands(&priv->chunks[layer][i], false);
+        }
+    }
+    N_PublishLive(nav_private);
 }
 
 dest_id_t N_DestIDForPos(void *nav_private, vec3_t map_pos, vec2_t xz_pos, enum nav_layer layer)

@@ -218,6 +218,14 @@ uint64_t  N_CrowdDetHash(const char *dump);
 void      N_SaveBarrier(void);
 
 /* ------------------------------------------------------------------------
+ * Numbers the local islands by the blockers of the moment alone. They else
+ * keep the numbers they had, which are not saved and which the fields' IDs and
+ * the choice of portals go by: run both at a save and at the end of a load.
+ * ------------------------------------------------------------------------
+ */
+void      N_RenumberLocalIslands(void *nav_private);
+
+/* ------------------------------------------------------------------------
  * Once per frame updates of the private navigation data.
  * ------------------------------------------------------------------------
  */
