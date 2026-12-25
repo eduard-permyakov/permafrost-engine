@@ -3571,7 +3571,7 @@ static const struct kind s_kinds[] = {
     SEQITER("~iterator", PyBaseObject_Type, "iter(Seq())", seqiterobject, it_index, it_seq),
     PLAIN("~callable_iterator", "iter(int, 1)", calliterobject, M(F_OPT, calliterobject, it_callable),
         M(F_OPT, calliterobject, it_sentinel)),
-    PLAIN("~anext_awaitable", "anext(agen(), None)", anextawaitableobject,
+    PLAIN("~anext_awaitable", "closed(anext(agen(), None))", anextawaitableobject,
         M(F_OBJ, anextawaitableobject, wrapped), M(F_OBJ, anextawaitableobject, default_value)),
     SEQITER("~list_iterator", PyList_Type, "iter([])", _PyListIterObject, it_index, it_seq),
     SEQITER("~list_reverseiterator", PyList_Type, "reversed([])", listreviterobject, it_index, it_seq),
