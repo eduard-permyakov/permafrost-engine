@@ -1537,7 +1537,7 @@ void E_Global_NotifyScriptOnly(enum eventtype event, void *event_arg)
     };
     /* The argument's reference passes to the dispatch */
     S_EventArgEncode(event, ES_SCRIPT, event_arg, &sd.sarg);
-    Sched_HandleFrameScriptEvent(event, &sd.sarg, ES_SCRIPT);
+    Sched_HandleFrameScriptEvent(event, event_arg, ES_SCRIPT);
     e_run_handlers(s_script_handler_table, sd.event, true, &sd.sarg);
     S_EventArgRelease(&sd.sarg);
     S_Release(event_arg);
