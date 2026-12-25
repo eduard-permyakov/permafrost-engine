@@ -247,6 +247,10 @@ static void clear_sdl_events(void)
             }
         }
     }while(nevents > 0);
+    /* The window closed, or the process told to end */
+    if(SDL_HasEvent(SDL_QUIT)) {
+        s_quit = true;
+    }
     SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
 }
 
