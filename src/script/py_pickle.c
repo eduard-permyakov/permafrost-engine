@@ -3066,7 +3066,8 @@ static PyObject *l_memory_shell(struct lod *l, PyTypeObject *type)
     view->len = r_int(l);
     view->itemsize = r_int(l);
     view->readonly = r_byte(l);
-    view->obj = Py_XNewRef(mbuf->master.obj);
+    /* Borrowed: the managed buffer holds it */
+    view->obj = mbuf->master.obj;
     PyObject *format = r_bytes(l);
     /* The view does not own its format: interned, the string stays */
     PyObject *str = format ? PyUnicode_InternFromString(PyBytes_AS_STRING(format)) : NULL;
