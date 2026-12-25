@@ -213,9 +213,11 @@ enum fcode{
 };
 
 struct field{
-    enum fcode code;
-    uint16_t   offset;
-    uint16_t   size;
+    enum fcode    code;
+    uint16_t      offset;
+    uint16_t      size;
+    /* What the type's functions take the object for without looking */
+    PyTypeObject *needs;
 };
 
 struct kind{
@@ -867,10 +869,13 @@ static bool s_type_shell(struct sav *s, PyTypeObject *type)
     for(Py_ssize_t i = 0; i < nbases; i++) {
         CHK(s_ref(s, PyTuple_GET_ITEM(type->tp_bases, i)));
     }
-    CHK(w_byte(s, (type->tp_dictoffset && !type->tp_base->tp_dictoffset)
-        | (type->tp_weaklistoffset && !type->tp_base->tp_weaklistoffset) << 1));
-
     Py_ssize_t nslots = ht->ht_slots ? PyTuple_GET_SIZE(ht->ht_slots) : 0;
+    PyTypeObject *base = type->tp_base;
+    bool dict = type->tp_dictoffset && !base->tp_dictoffset, weak = type->tp_weaklistoffset && !base->tp_weaklistoffset;
+    /* A class that states slots takes what it has not from its other bases, one that does not may lack it */
+    bool plain = nslots == 0 && dict == !base->tp_dictoffset && weak == (!base->tp_weaklistoffset && !base->tp_itemsize);
+    CHK(w_byte(s, dict | weak << 1 | plain << 2));
+
     CHK(w_uint(s, nslots));
     for(Py_ssize_t i = 0; i < nslots; i++) {
         CHK(s_ref(s, PyTuple_GET_ITEM(ht->ht_slots, i)));
@@ -1333,8 +1338,8 @@ static bool l_type_shell(struct lod *l)
         }
     }
 
-    ns = Py_BuildValue("{sOsO}", "__slots__", slots, "__module__", name);
-    if(!ns || (attrs && PyDict_SetItemString(ns, "__static_attributes__", attrs)))
+    ns = Py_BuildValue("{sO}", "__module__", name);
+    if(!ns || (!(extra & 4) && PyDict_SetItemString(ns, "__slots__", slots)) || (attrs && PyDict_SetItemString(ns, "__static_attributes__", attrs)))
         goto out;
     hidden = PyList_New(0);
     args = PyTuple_Pack(3, name, bases, ns);
@@ -1616,6 +1621,8 @@ static bool l_fields(struct lod *l, PyObject *obj, const struct kind *kind)
             CHK(l_ref(l, &val));
             if(!val && f->code == F_OBJ)
                 return corrupt(l, "an object is missing");
+            if(val && f->needs && !PyObject_TypeCheck(val, f->needs))
+                return corrupt(l, "an object is of the wrong type");
             Py_XSETREF(*(PyObject**)at, Py_XNewRef(val));
             break;
         }
@@ -1671,6 +1678,8 @@ static bool l_attrs(struct lod *l, PyObject *obj)
     case ATTRS_INLINE:
         for(Py_ssize_t n = r_count(l, 16); n > 0; n--) {
             CHK((name = l_obj(l)) && (value = l_obj(l)));
+            if(!PyUnicode_CheckExact(name))
+                return corrupt(l, "an attribute's name is not a string");
             CHK(l_set_attr(obj, name, value));
         }
         return !l->failed;
@@ -3265,11 +3274,12 @@ static bool l_context_fill(struct lod *l, PyObject *obj)
 
 /* THE TABLE ----------------------------------------------------------------*/
 
-#define M(_code, _type, _member)    {_code, offsetof(_type, _member), sizeof(((_type*)0)->_member)}
+#define M(_code, _type, _member)    {_code, offsetof(_type, _member), sizeof(((_type*)0)->_member), NULL}
+#define N(_code, _type, _member, _needs) {_code, offsetof(_type, _member), sizeof(((_type*)0)->_member), &_needs}
 #define FIELDS(...)                 (const struct field[]){__VA_ARGS__, {0}}
 
 #define EXC_FIELDS                                                          \
-    M(F_OPT, PyBaseExceptionObject, dict),                                  \
+    N(F_OPT, PyBaseExceptionObject, dict, PyDict_Type),                                  \
     M(F_OPT, PyBaseExceptionObject, args),                                  \
     M(F_OPT, PyBaseExceptionObject, notes),                                 \
     M(F_OPT, PyBaseExceptionObject, traceback),                             \
@@ -3281,8 +3291,8 @@ static bool l_context_fill(struct lod *l, PyObject *obj)
     {_name, _sample, sizeof(_type), FIELDS(__VA_ARGS__), NULL, NULL, NULL, NULL, false}
 
 /* An iterator with a position in a sequence */
-#define SEQITER(_name, _sample, _type, _index, _seq)                        \
-    PLAIN(_name, _sample, _type, M(F_SSIZE, _type, _index), M(F_OPT, _type, _seq))
+#define SEQITER(_name, _needs, _sample, _type, _index, _seq)                \
+    PLAIN(_name, _sample, _type, M(F_SSIZE, _type, _index), N(F_OPT, _type, _seq, _needs))
 
 #define DICTITER(_name, _sample)                                            \
     {_name, _sample, sizeof(dictiterobject), FIELDS(                        \
@@ -3318,18 +3328,21 @@ static const struct kind s_kinds[] = {
     {"builtins.bytearray", "bytearray()", 0, NULL, s_bytearray_fill, l_bytearray_shell, NULL, NULL, true},
     PLAIN("builtins.slice", "slice(0)", PySliceObject, M(F_OBJ, PySliceObject, start),
         M(F_OBJ, PySliceObject, stop), M(F_OBJ, PySliceObject, step)),
-    PLAIN("builtins.range", "range(0)", rangeobject, M(F_OBJ, rangeobject, start), M(F_OBJ, rangeobject, stop),
-        M(F_OBJ, rangeobject, step), M(F_OBJ, rangeobject, length)),
+    PLAIN("builtins.range", "range(0)", rangeobject, N(F_OBJ, rangeobject, start, PyLong_Type),
+        N(F_OBJ, rangeobject, stop, PyLong_Type),
+        N(F_OBJ, rangeobject, step, PyLong_Type), N(F_OBJ, rangeobject, length, PyLong_Type)),
 
     /* Functions */
     {"~code", "gen.__code__", 0, NULL, s_code_shell, l_code_shell, NULL, NULL, true},
     {"~function", "gen", sizeof(PyFunctionObject), FIELDS(
-        M(F_OBJ, PyFunctionObject, func_name), M(F_OBJ, PyFunctionObject, func_qualname),
-        M(F_OPT, PyFunctionObject, func_defaults), M(F_OPT, PyFunctionObject, func_kwdefaults),
-        M(F_OPT, PyFunctionObject, func_closure), M(F_OPT, PyFunctionObject, func_doc),
-        M(F_OPT, PyFunctionObject, func_dict), M(F_OPT, PyFunctionObject, func_module),
+        N(F_OBJ, PyFunctionObject, func_name, PyUnicode_Type),
+        N(F_OBJ, PyFunctionObject, func_qualname, PyUnicode_Type),
+        N(F_OPT, PyFunctionObject, func_defaults, PyTuple_Type),
+        N(F_OPT, PyFunctionObject, func_kwdefaults, PyDict_Type),
+        N(F_OPT, PyFunctionObject, func_closure, PyTuple_Type), M(F_OPT, PyFunctionObject, func_doc),
+        N(F_OPT, PyFunctionObject, func_dict, PyDict_Type), M(F_OPT, PyFunctionObject, func_module),
         M(F_OPT, PyFunctionObject, func_annotations), M(F_OPT, PyFunctionObject, func_annotate),
-        M(F_OPT, PyFunctionObject, func_typeparams)),
+        N(F_OPT, PyFunctionObject, func_typeparams, PyTuple_Type)),
         s_func_shell, l_func_shell, NULL, NULL, false},
     {"~builtin_function_or_method", "len", 0, NULL, s_cfunc_shell, l_cfunc_shell, NULL, NULL, true},
     {"~member_descriptor", "Slot.a", sizeof(PyMemberDescrObject), FIELDS(M(F_OPT, PyMemberDescrObject, d_common.d_qualname)),
@@ -3339,7 +3352,7 @@ static const struct kind s_kinds[] = {
     PLAIN("~method", "Seq().__len__", PyMethodObject, M(F_OBJ, PyMethodObject, im_func),
         M(F_OBJ, PyMethodObject, im_self), M(F_FUNC, PyMethodObject, vectorcall)),
     PLAIN("~instancemethod", NULL, PyInstanceMethodObject, M(F_OBJ, PyInstanceMethodObject, func)),
-    PLAIN("~method-wrapper", "(1).__add__", wrapperobject, M(F_OBJ, wrapperobject, descr),
+    PLAIN("~method-wrapper", "(1).__add__", wrapperobject, N(F_OBJ, wrapperobject, descr, PyWrapperDescr_Type),
         M(F_OBJ, wrapperobject, self)),
     PLAIN("~cell", "(lambda x: (lambda: x).__closure__[0])(0)", PyCellObject, M(F_OPT, PyCellObject, ob_ref)),
     PLAIN("builtins.classmethod", "classmethod(0)", classmethod, M(F_OPT, classmethod, cm_callable),
@@ -3347,14 +3360,16 @@ static const struct kind s_kinds[] = {
     PLAIN("builtins.staticmethod", "staticmethod(0)", staticmethod, M(F_OPT, staticmethod, sm_callable),
         M(F_OPT, staticmethod, sm_dict)),
     PLAIN("builtins.property", "property()", propertyobject, M(F_OPT, propertyobject, prop_get),
-        M(F_OPT, propertyobject, prop_set), M(F_OPT, propertyobject, prop_del), M(F_OPT, propertyobject, prop_doc),
+        M(F_OPT, propertyobject, prop_set), M(F_OPT, propertyobject, prop_del),
+        M(F_OPT, propertyobject, prop_doc),
         M(F_OPT, propertyobject, prop_name), M(F_INT, propertyobject, getter_doc)),
     PLAIN("builtins.super", "super(Seq, Seq())", superobject, M(F_OPT, superobject, type),
         M(F_OPT, superobject, obj), M(F_OPT, superobject, obj_type)),
     PLAIN("~mappingproxy", "Seq.__dict__", mappingproxyobject, M(F_OBJ, mappingproxyobject, mapping)),
-    {"~module", "sys", sizeof(PyModuleObject), FIELDS(M(F_OBJ, PyModuleObject, md_dict),
+    {"~module", "sys", sizeof(PyModuleObject), FIELDS(N(F_OBJ, PyModuleObject, md_dict, PyDict_Type),
         M(F_OPT, PyModuleObject, md_name)), s_module_shell, l_module_shell, NULL, NULL, false},
-    PLAIN("~SimpleNamespace", "type(sys.implementation)()", _PyNamespaceObject, M(F_OBJ, _PyNamespaceObject, ns_dict)),
+    PLAIN("~SimpleNamespace", "type(sys.implementation)()", _PyNamespaceObject,
+        N(F_OBJ, _PyNamespaceObject, ns_dict, PyDict_Type)),
 
     /* Frames */
     {"~generator", "closed(gen())", 0, NULL, s_gen_shell, l_gen_shell, s_gen_fill, l_frame_fill, false},
@@ -3362,19 +3377,21 @@ static const struct kind s_kinds[] = {
     {"~async_generator", "agen()", 0, NULL, s_gen_shell, l_gen_shell, s_gen_fill, l_frame_fill, false},
     {"~frame", "raised(KeyError()).__traceback__.tb_frame", 0, NULL, s_frame_shell, l_frame_shell,
         s_frame_fill, l_frame_fill, false},
-    PLAIN("~coroutine_wrapper", "closed(coro().__await__())", PyCoroWrapper, M(F_OBJ, PyCoroWrapper, cw_coroutine)),
+    PLAIN("~coroutine_wrapper", "closed(coro().__await__())", PyCoroWrapper,
+        N(F_OBJ, PyCoroWrapper, cw_coroutine, PyCoro_Type)),
     PLAIN("~async_generator_asend", "closed(agen().asend(None))", PyAsyncGenASend,
-        M(F_OBJ, PyAsyncGenASend, ags_gen), M(F_OPT, PyAsyncGenASend, ags_sendval),
+        N(F_OBJ, PyAsyncGenASend, ags_gen, PyAsyncGen_Type), M(F_OPT, PyAsyncGenASend, ags_sendval),
         M(F_INT, PyAsyncGenASend, ags_state)),
     PLAIN("~async_generator_athrow", "closed(agen().aclose())", PyAsyncGenAThrow,
-        M(F_OBJ, PyAsyncGenAThrow, agt_gen), M(F_OPT, PyAsyncGenAThrow, agt_typ),
+        N(F_OBJ, PyAsyncGenAThrow, agt_gen, PyAsyncGen_Type), M(F_OPT, PyAsyncGenAThrow, agt_typ),
         M(F_OPT, PyAsyncGenAThrow, agt_tb), M(F_OPT, PyAsyncGenAThrow, agt_val),
         M(F_INT, PyAsyncGenAThrow, agt_state)),
-    PLAIN("~traceback", "raised(KeyError()).__traceback__", PyTracebackObject, M(F_OPT, PyTracebackObject, tb_next),
-        M(F_OBJ, PyTracebackObject, tb_frame), M(F_INT, PyTracebackObject, tb_lasti),
+    PLAIN("~traceback", "raised(KeyError()).__traceback__", PyTracebackObject,
+        N(F_OPT, PyTracebackObject, tb_next, PyTraceBack_Type),
+        N(F_OBJ, PyTracebackObject, tb_frame, PyFrame_Type), M(F_INT, PyTracebackObject, tb_lasti),
         M(F_INT, PyTracebackObject, tb_lineno)),
     PLAIN("~FrameLocalsProxy", "raised(KeyError()).__traceback__.tb_frame.f_locals", PyFrameLocalsProxyObject,
-        M(F_OBJ, PyFrameLocalsProxyObject, frame)),
+        N(F_OBJ, PyFrameLocalsProxyObject, frame, PyFrame_Type)),
 
     /* Weak references */
     {"~ReferenceType", "_weakref.ref(Seq)", sizeof(PyWeakReference), NULL, s_weakref_shell, l_weakref_shell,
@@ -3385,27 +3402,31 @@ static const struct kind s_kinds[] = {
         s_weakref_fill, l_weakref_fill, false},
 
     /* Iterators */
-    SEQITER("~iterator", "iter(Seq())", seqiterobject, it_index, it_seq),
+    SEQITER("~iterator", PyBaseObject_Type, "iter(Seq())", seqiterobject, it_index, it_seq),
     PLAIN("~callable_iterator", "iter(int, 1)", calliterobject, M(F_OPT, calliterobject, it_callable),
         M(F_OPT, calliterobject, it_sentinel)),
-    SEQITER("~list_iterator", "iter([])", _PyListIterObject, it_index, it_seq),
-    SEQITER("~list_reverseiterator", "reversed([])", listreviterobject, it_index, it_seq),
-    SEQITER("~tuple_iterator", "iter(())", _PyTupleIterObject, it_index, it_seq),
-    SEQITER("~str_iterator", "iter('\\u0416')", unicodeiterobject, it_index, it_seq),
-    SEQITER("~str_ascii_iterator", "iter('a')", unicodeiterobject, it_index, it_seq),
-    SEQITER("~bytes_iterator", "iter(b'')", striterobject, it_index, it_seq),
-    SEQITER("~bytearray_iterator", "iter(bytearray())", bytesiterobject, it_index, it_seq),
+    SEQITER("~list_iterator", PyList_Type, "iter([])", _PyListIterObject, it_index, it_seq),
+    SEQITER("~list_reverseiterator", PyList_Type, "reversed([])", listreviterobject, it_index, it_seq),
+    SEQITER("~tuple_iterator", PyTuple_Type, "iter(())", _PyTupleIterObject, it_index, it_seq),
+    SEQITER("~str_iterator", PyUnicode_Type, "iter('\\u0416')", unicodeiterobject, it_index, it_seq),
+    SEQITER("~str_ascii_iterator", PyUnicode_Type, "iter('a')", unicodeiterobject, it_index, it_seq),
+    SEQITER("~bytes_iterator", PyBytes_Type, "iter(b'')", striterobject, it_index, it_seq),
+    SEQITER("~bytearray_iterator", PyByteArray_Type, "iter(bytearray())", bytesiterobject, it_index, it_seq),
     PLAIN("~range_iterator", "iter(range(1))", _PyRangeIterObject, M(F_LONG, _PyRangeIterObject, start),
         M(F_LONG, _PyRangeIterObject, step), M(F_LONG, _PyRangeIterObject, len)),
-    PLAIN("~longrange_iterator", "iter(range(1 << 70))", longrangeiterobject, M(F_OBJ, longrangeiterobject, start),
-        M(F_OBJ, longrangeiterobject, step), M(F_OBJ, longrangeiterobject, len)),
+    PLAIN("~longrange_iterator", "iter(range(1 << 70))", longrangeiterobject,
+        N(F_OBJ, longrangeiterobject, start, PyLong_Type),
+        N(F_OBJ, longrangeiterobject, step, PyLong_Type), N(F_OBJ, longrangeiterobject, len, PyLong_Type)),
     PLAIN("builtins.enumerate", "enumerate([])", enumobject, M(F_SSIZE, enumobject, en_index),
-        M(F_OPT, enumobject, en_sit), M(F_OPT, enumobject, en_result), M(F_OPT, enumobject, en_longindex),
+        M(F_OPT, enumobject, en_sit), N(F_OPT, enumobject, en_result, PyTuple_Type),
+        M(F_OPT, enumobject, en_longindex),
         M(F_OPT, enumobject, one)),
-    SEQITER("builtins.reversed", "reversed(Seq())", reversedobject, index, seq),
-    PLAIN("builtins.zip", "zip()", zipobject, M(F_SSIZE, zipobject, tuplesize), M(F_OPT, zipobject, ittuple),
-        M(F_OPT, zipobject, result), M(F_INT, zipobject, strict)),
-    PLAIN("builtins.map", "map(len, [])", mapobject, M(F_OPT, mapobject, iters), M(F_OPT, mapobject, func),
+    SEQITER("builtins.reversed", PyBaseObject_Type, "reversed(Seq())", reversedobject, index, seq),
+    PLAIN("builtins.zip", "zip()", zipobject, M(F_SSIZE, zipobject, tuplesize),
+        N(F_OPT, zipobject, ittuple, PyTuple_Type),
+        N(F_OPT, zipobject, result, PyTuple_Type), M(F_INT, zipobject, strict)),
+    PLAIN("builtins.map", "map(len, [])", mapobject, N(F_OPT, mapobject, iters, PyTuple_Type),
+        M(F_OPT, mapobject, func),
         M(F_INT, mapobject, strict)),
     PLAIN("builtins.filter", "filter(len, [])", filterobject, M(F_OPT, filterobject, func),
         M(F_OPT, filterobject, it)),
@@ -3425,7 +3446,8 @@ static const struct kind s_kinds[] = {
     DICTVIEW("~odict_values", "_collections.OrderedDict().values()"),
     DICTVIEW("~odict_items", "_collections.OrderedDict().items()"),
     {"~odict_iterator", "iter(_collections.OrderedDict())", sizeof(odictiterobject), FIELDS(
-        M(F_INT, odictiterobject, kind), M(F_OPT, odictiterobject, di_odict), M(F_SSIZE, odictiterobject, di_size),
+        M(F_INT, odictiterobject, kind), N(F_OPT, odictiterobject, di_odict, PyODict_Type),
+        M(F_SSIZE, odictiterobject, di_size),
         M(F_OPT, odictiterobject, di_current), M(F_OPT, odictiterobject, di_result)),
         NULL, NULL, s_odictiter_fill, l_odictiter_fill, false},
 
@@ -3433,13 +3455,13 @@ static const struct kind s_kinds[] = {
     {"~managedbuffer", NULL, 0, NULL, s_mbuf_shell, l_mbuf_shell, NULL, NULL, true},
     {"builtins.memoryview", "memoryview(b'')", 0, NULL, s_memory_shell, l_memory_shell, NULL, NULL, true},
     {"~memory_iterator", "iter(memoryview(b''))", sizeof(memoryiterobject), FIELDS(
-        M(F_SSIZE, memoryiterobject, it_index), M(F_OPT, memoryiterobject, it_seq),
+        M(F_SSIZE, memoryiterobject, it_index), N(F_OPT, memoryiterobject, it_seq, PyMemoryView_Type),
         M(F_SSIZE, memoryiterobject, it_length)), NULL, NULL, NULL, l_memoryiter_fill, false},
 
     /* Exceptions: those with no struct of their own are found through their bases */
     PLAIN("builtins.BaseException", "BaseException()", PyBaseExceptionObject, EXC_FIELDS),
     PLAIN("builtins.BaseExceptionGroup", "BaseExceptionGroup('', [KeyboardInterrupt()])", PyBaseExceptionGroupObject, EXC_FIELDS,
-        M(F_OPT, PyBaseExceptionGroupObject, msg), M(F_OPT, PyBaseExceptionGroupObject, excs),
+        M(F_OPT, PyBaseExceptionGroupObject, msg), N(F_OPT, PyBaseExceptionGroupObject, excs, PyTuple_Type),
         M(F_OPT, PyBaseExceptionGroupObject, excs_str)),
     PLAIN("builtins.SyntaxError", "SyntaxError()", PySyntaxErrorObject, EXC_FIELDS,
         M(F_OPT, PySyntaxErrorObject, msg), M(F_OPT, PySyntaxErrorObject, filename),
@@ -3458,54 +3480,63 @@ static const struct kind s_kinds[] = {
     UNICODE_ERROR("builtins.UnicodeEncodeError", "UnicodeEncodeError('', '', 0, 0, '')"),
     UNICODE_ERROR("builtins.UnicodeDecodeError", "UnicodeDecodeError('', b'', 0, 0, '')"),
     UNICODE_ERROR("builtins.UnicodeTranslateError", "UnicodeTranslateError('', 0, 0, '')"),
-    PLAIN("builtins.SystemExit", "SystemExit()", PySystemExitObject, EXC_FIELDS, M(F_OPT, PySystemExitObject, code)),
+    PLAIN("builtins.SystemExit", "SystemExit()", PySystemExitObject, EXC_FIELDS,
+        M(F_OPT, PySystemExitObject, code)),
     PLAIN("builtins.OSError", "OSError()", PyOSErrorObject, EXC_FIELDS,
         M(F_OPT, PyOSErrorObject, myerrno), M(F_OPT, PyOSErrorObject, strerror),
         M(F_OPT, PyOSErrorObject, filename), M(F_OPT, PyOSErrorObject, filename2),
         M(F_SSIZE, PyOSErrorObject, written)),
     PLAIN("builtins.StopIteration", "StopIteration()", PyStopIterationObject, EXC_FIELDS,
         M(F_OPT, PyStopIterationObject, value)),
-    PLAIN("builtins.NameError", "NameError()", PyNameErrorObject, EXC_FIELDS, M(F_OPT, PyNameErrorObject, name)),
+    PLAIN("builtins.NameError", "NameError()", PyNameErrorObject, EXC_FIELDS,
+        M(F_OPT, PyNameErrorObject, name)),
     PLAIN("builtins.AttributeError", "AttributeError()", PyAttributeErrorObject, EXC_FIELDS,
         M(F_OPT, PyAttributeErrorObject, obj), M(F_OPT, PyAttributeErrorObject, name)),
 
     /* Types of types */
-    PLAIN("~GenericAlias", "list[int]", gaobject, M(F_OPT, gaobject, origin), M(F_OPT, gaobject, args),
-        M(F_OPT, gaobject, parameters), M(F_BOOL, gaobject, starred), M(F_FUNC, gaobject, vectorcall)),
+    PLAIN("~GenericAlias", "list[int]", gaobject, M(F_OPT, gaobject, origin),
+        N(F_OPT, gaobject, args, PyTuple_Type),
+        N(F_OPT, gaobject, parameters, PyTuple_Type), M(F_BOOL, gaobject, starred),
+        M(F_FUNC, gaobject, vectorcall)),
     PLAIN("~generic_alias_iterator", "iter(list[int])", gaiterobject, M(F_OPT, gaiterobject, obj)),
-    PLAIN("~Union", "int | str", unionobject, M(F_OPT, unionobject, args), M(F_OPT, unionobject, hashable_args),
-        M(F_OPT, unionobject, unhashable_args), M(F_OPT, unionobject, parameters)),
-    PLAIN("~TypeAliasType", "tdefs()[0]", typealiasobject, M(F_OPT, typealiasobject, name),
+    PLAIN("~Union", "int | str", unionobject, N(F_OPT, unionobject, args, PyTuple_Type),
+        M(F_OPT, unionobject, hashable_args),
+        M(F_OPT, unionobject, unhashable_args), N(F_OPT, unionobject, parameters, PyTuple_Type)),
+    PLAIN("~TypeAliasType", "tdefs()[0]", typealiasobject, N(F_OPT, typealiasobject, name, PyUnicode_Type),
         M(F_OPT, typealiasobject, qualname), M(F_OPT, typealiasobject, type_params),
         M(F_OPT, typealiasobject, compute_value), M(F_OPT, typealiasobject, value),
         M(F_OPT, typealiasobject, module)),
-    PLAIN("~TypeVar", "tdefs()[1]", typevarobject, M(F_OPT, typevarobject, name), M(F_OPT, typevarobject, bound),
+    PLAIN("~TypeVar", "tdefs()[1]", typevarobject, N(F_OPT, typevarobject, name, PyUnicode_Type),
+        M(F_OPT, typevarobject, bound),
         M(F_OPT, typevarobject, evaluate_bound), M(F_OPT, typevarobject, constraints),
         M(F_OPT, typevarobject, evaluate_constraints), M(F_OPT, typevarobject, default_value),
         M(F_OPT, typevarobject, evaluate_default), M(F_BOOL, typevarobject, covariant),
         M(F_BOOL, typevarobject, contravariant), M(F_BOOL, typevarobject, infer_variance)),
-    PLAIN("~TypeVarTuple", "tdefs()[2]", typevartupleobject, M(F_OPT, typevartupleobject, name),
+    PLAIN("~TypeVarTuple", "tdefs()[2]", typevartupleobject, N(F_OPT, typevartupleobject, name, PyUnicode_Type),
         M(F_OPT, typevartupleobject, bound), M(F_OPT, typevartupleobject, default_value),
         M(F_OPT, typevartupleobject, evaluate_default), M(F_BOOL, typevartupleobject, covariant),
         M(F_BOOL, typevartupleobject, contravariant), M(F_BOOL, typevartupleobject, infer_variance)),
-    PLAIN("~ParamSpec", "tdefs()[3]", paramspecobject, M(F_OPT, paramspecobject, name), M(F_OPT, paramspecobject, bound),
+    PLAIN("~ParamSpec", "tdefs()[3]", paramspecobject, N(F_OPT, paramspecobject, name, PyUnicode_Type),
+        M(F_OPT, paramspecobject, bound),
         M(F_OPT, paramspecobject, default_value), M(F_OPT, paramspecobject, evaluate_default),
         M(F_BOOL, paramspecobject, covariant), M(F_BOOL, paramspecobject, contravariant),
         M(F_BOOL, paramspecobject, infer_variance)),
     PLAIN("~ParamSpecArgs", "tdefs()[3].args", paramspecattrobject, M(F_OPT, paramspecattrobject, __origin__)),
-    PLAIN("~ParamSpecKwargs", "tdefs()[3].kwargs", paramspecattrobject, M(F_OPT, paramspecattrobject, __origin__)),
+    PLAIN("~ParamSpecKwargs", "tdefs()[3].kwargs", paramspecattrobject,
+        M(F_OPT, paramspecattrobject, __origin__)),
     PLAIN("~_ConstEvaluator", "const_evaluator()", constevaluatorobject, M(F_OPT, constevaluatorobject, value)),
-    PLAIN("builtins.sentinel", "sentinel('x')", sentinelobject, M(F_OPT, sentinelobject, name),
+    PLAIN("builtins.sentinel", "sentinel('x')", sentinelobject, N(F_OPT, sentinelobject, name, PyUnicode_Type),
         M(F_OPT, sentinelobject, module), M(F_OPT, sentinelobject, repr)),
-    PLAIN("~Template", "t''", templateobject, M(F_OPT, templateobject, strings),
-        M(F_OPT, templateobject, interpolations)),
+    PLAIN("~Template", "t''", templateobject, N(F_OPT, templateobject, strings, PyTuple_Type),
+        N(F_OPT, templateobject, interpolations, PyTuple_Type)),
     PLAIN("~TemplateIter", "iter(t'')", templateiterobject, M(F_OPT, templateiterobject, stringsiter),
         M(F_OPT, templateiterobject, interpolationsiter), M(F_INT, templateiterobject, from_strings)),
-    PLAIN("~Interpolation", "t'{0}'.interpolations[0]", interpolationobject, M(F_OPT, interpolationobject, value),
+    PLAIN("~Interpolation", "t'{0}'.interpolations[0]", interpolationobject,
+        M(F_OPT, interpolationobject, value),
         M(F_OPT, interpolationobject, expression), M(F_OPT, interpolationobject, conversion),
         M(F_OPT, interpolationobject, format_spec)),
     PLAIN("~lazy_import", "lazy()", PyLazyImportObject, M(F_OPT, PyLazyImportObject, lz_builtins),
-        M(F_OPT, PyLazyImportObject, lz_from), M(F_OPT, PyLazyImportObject, lz_attr),
+        N(F_OPT, PyLazyImportObject, lz_from, PyUnicode_Type), M(F_OPT, PyLazyImportObject, lz_attr),
         M(F_OPT, PyLazyImportObject, lz_code), M(F_INT, PyLazyImportObject, lz_instr_offset)),
     PLAIN("~_abc_data", "abc_data()", _abc_data, M(F_OPT, _abc_data, _abc_registry)),
 
@@ -3513,18 +3544,20 @@ static const struct kind s_kinds[] = {
     PLAIN("itertools.batched", "itertools.batched([], 1)", batchedobject, M(F_OPT, batchedobject, it),
         M(F_SSIZE, batchedobject, batch_size), M(F_BOOL, batchedobject, strict)),
     PLAIN("itertools.pairwise", "itertools.pairwise([])", pairwiseobject, M(F_OPT, pairwiseobject, it),
-        M(F_OPT, pairwiseobject, old), M(F_OPT, pairwiseobject, result)),
+        M(F_OPT, pairwiseobject, old), N(F_OPT, pairwiseobject, result, PyTuple_Type)),
     PLAIN("itertools.groupby", "itertools.groupby([])", groupbyobject, M(F_OPT, groupbyobject, it),
         M(F_OPT, groupbyobject, keyfunc), M(F_OPT, groupbyobject, tgtkey), M(F_OPT, groupbyobject, currkey),
         M(F_OPT, groupbyobject, currvalue), M(F_MODSTATE, groupbyobject, state)),
     {"~_grouper", "next(itertools.groupby([1]))[1]", sizeof(_grouperobject), FIELDS(M(F_OPT, _grouperobject, parent),
         M(F_OPT, _grouperobject, tgtkey)), NULL, NULL, s_grouper_fill, l_grouper_fill, false},
-    PLAIN("itertools._tee", "itertools.tee([])[0]", teeobject, M(F_OPT, teeobject, dataobj), M(F_INT, teeobject, index),
+    PLAIN("itertools._tee", "itertools.tee([])[0]", teeobject, M(F_OPT, teeobject, dataobj),
+        M(F_INT, teeobject, index),
         M(F_MODSTATE, teeobject, state)),
     {"itertools._tee_dataobject", "itertools._tee_dataobject(iter([]), [], None)", sizeof(teedataobject), FIELDS(
         M(F_OPT, teedataobject, it), M(F_INT, teedataobject, numread), M(F_OPT, teedataobject, nextlink)),
         NULL, NULL, s_teedata_fill, l_teedata_fill, false},
-    PLAIN("itertools.cycle", "itertools.cycle([])", cycleobject, M(F_OPT, cycleobject, it), M(F_OPT, cycleobject, saved),
+    PLAIN("itertools.cycle", "itertools.cycle([])", cycleobject, M(F_OPT, cycleobject, it),
+        M(F_OPT, cycleobject, saved),
         M(F_SSIZE, cycleobject, index)),
     PLAIN("itertools.dropwhile", "itertools.dropwhile(0, [])", dropwhileobject, M(F_OPT, dropwhileobject, func),
         M(F_OPT, dropwhileobject, it), M(F_LONG, dropwhileobject, start)),
@@ -3537,32 +3570,37 @@ static const struct kind s_kinds[] = {
         M(F_OPT, starmapobject, it)),
     PLAIN("itertools.chain", "itertools.chain()", chainobject, M(F_OPT, chainobject, source),
         M(F_OPT, chainobject, active)),
-    {"itertools.product", "itertools.product()", sizeof(productobject), FIELDS(M(F_OPT, productobject, pools),
-        M(F_OPT, productobject, result), M(F_INT, productobject, stopped)),
+    {"itertools.product", "itertools.product()", sizeof(productobject), FIELDS(N(F_OPT, productobject, pools, PyTuple_Type),
+        N(F_OPT, productobject, result, PyTuple_Type), M(F_INT, productobject, stopped)),
         NULL, NULL, s_product_fill, l_product_fill, false},
     {"itertools.combinations", "itertools.combinations([], 0)", sizeof(combinationsobject), FIELDS(
-        M(F_OPT, combinationsobject, pool), M(F_OPT, combinationsobject, result), M(F_SSIZE, combinationsobject, r),
+        N(F_OPT, combinationsobject, pool, PyTuple_Type),
+        N(F_OPT, combinationsobject, result, PyTuple_Type), M(F_SSIZE, combinationsobject, r),
         M(F_INT, combinationsobject, stopped)), NULL, NULL, s_combinations_fill, l_combinations_fill, false},
     /* Of the same layout as combinations */
     {"itertools.combinations_with_replacement", "itertools.combinations_with_replacement([], 0)", sizeof(cwrobject),
-        FIELDS(M(F_OPT, cwrobject, pool), M(F_OPT, cwrobject, result), M(F_SSIZE, cwrobject, r),
+        FIELDS(N(F_OPT, cwrobject, pool, PyTuple_Type), N(F_OPT, cwrobject, result, PyTuple_Type),
+        M(F_SSIZE, cwrobject, r),
         M(F_INT, cwrobject, stopped)), NULL, NULL, s_combinations_fill, l_combinations_fill, false},
     {"itertools.permutations", "itertools.permutations([])", sizeof(permutationsobject), FIELDS(
-        M(F_OPT, permutationsobject, pool), M(F_OPT, permutationsobject, result),
+        N(F_OPT, permutationsobject, pool, PyTuple_Type), N(F_OPT, permutationsobject, result, PyTuple_Type),
         M(F_SSIZE, permutationsobject, r), M(F_INT, permutationsobject, stopped)),
         NULL, NULL, s_permutations_fill, l_permutations_fill, false},
-    PLAIN("itertools.accumulate", "itertools.accumulate([])", accumulateobject, M(F_OPT, accumulateobject, total),
+    PLAIN("itertools.accumulate", "itertools.accumulate([])", accumulateobject,
+        M(F_OPT, accumulateobject, total),
         M(F_OPT, accumulateobject, it), M(F_OPT, accumulateobject, binop), M(F_OPT, accumulateobject, initial),
         M(F_MODSTATE, accumulateobject, state)),
     PLAIN("itertools.compress", "itertools.compress([], [])", compressobject, M(F_OPT, compressobject, data),
         M(F_OPT, compressobject, selectors)),
-    PLAIN("itertools.filterfalse", "itertools.filterfalse(0, [])", filterfalseobject, M(F_OPT, filterfalseobject, func),
+    PLAIN("itertools.filterfalse", "itertools.filterfalse(0, [])", filterfalseobject,
+        M(F_OPT, filterfalseobject, func),
         M(F_OPT, filterfalseobject, it)),
     PLAIN("itertools.count", "itertools.count()", countobject, M(F_SSIZE, countobject, cnt),
         M(F_OPT, countobject, long_cnt), M(F_OPT, countobject, long_step)),
     PLAIN("itertools.repeat", "itertools.repeat(0)", repeatobject, M(F_OPT, repeatobject, element),
         M(F_SSIZE, repeatobject, cnt)),
-    PLAIN("itertools.zip_longest", "itertools.zip_longest()", ziplongestobject, M(F_SSIZE, ziplongestobject, tuplesize),
+    PLAIN("itertools.zip_longest", "itertools.zip_longest()", ziplongestobject,
+        M(F_SSIZE, ziplongestobject, tuplesize),
         M(F_SSIZE, ziplongestobject, numactive), M(F_OPT, ziplongestobject, ittuple),
         M(F_OPT, ziplongestobject, result), M(F_OPT, ziplongestobject, fillvalue)),
 
@@ -3595,18 +3633,23 @@ static const struct kind s_kinds[] = {
         M(F_OPT, partialobject, args), M(F_OPT, partialobject, kw), M(F_OPT, partialobject, dict),
         M(F_OPT, partialobject, placeholder), M(F_SSIZE, partialobject, phcount),
         M(F_FUNC, partialobject, vectorcall)),
-    PLAIN("~KeyWrapper", "_functools.cmp_to_key(len)", keyobject, M(F_OPT, keyobject, cmp), M(F_OPT, keyobject, object)),
+    PLAIN("~KeyWrapper", "_functools.cmp_to_key(len)", keyobject, M(F_OPT, keyobject, cmp),
+        M(F_OPT, keyobject, object)),
     {"_functools._lru_cache_wrapper", "lru(1)", sizeof(lru_cache_object), FIELDS(M(F_INT, lru_cache_object, typed),
-        M(F_SSIZE, lru_cache_object, hits), M(F_OPT, lru_cache_object, func), M(F_SSIZE, lru_cache_object, maxsize),
+        M(F_SSIZE, lru_cache_object, hits), M(F_OPT, lru_cache_object, func),
+        M(F_SSIZE, lru_cache_object, maxsize),
         M(F_SSIZE, lru_cache_object, misses), M(F_OPT, lru_cache_object, cache_info_type),
         M(F_OPT, lru_cache_object, dict)), NULL, l_lru_shell, s_lru_fill, l_lru_fill, false},
-    PLAIN("_operator.itemgetter", "_operator.itemgetter(0)", itemgetterobject, M(F_SSIZE, itemgetterobject, nitems),
+    PLAIN("_operator.itemgetter", "_operator.itemgetter(0)", itemgetterobject,
+        M(F_SSIZE, itemgetterobject, nitems),
         M(F_OPT, itemgetterobject, item), M(F_SSIZE, itemgetterobject, index),
         M(F_FUNC, itemgetterobject, vectorcall)),
-    PLAIN("_operator.attrgetter", "_operator.attrgetter('a')", attrgetterobject, M(F_SSIZE, attrgetterobject, nattrs),
+    PLAIN("_operator.attrgetter", "_operator.attrgetter('a')", attrgetterobject,
+        M(F_SSIZE, attrgetterobject, nattrs),
         M(F_OPT, attrgetterobject, attr), M(F_FUNC, attrgetterobject, vectorcall)),
     PLAIN("_operator.methodcaller", "_operator.methodcaller('a')", methodcallerobject,
-        M(F_OPT, methodcallerobject, name), M(F_OPT, methodcallerobject, args), M(F_OPT, methodcallerobject, kwds),
+        M(F_OPT, methodcallerobject, name), M(F_OPT, methodcallerobject, args),
+        M(F_OPT, methodcallerobject, kwds),
         M(F_OPT, methodcallerobject, vectorcall_args), M(F_OPT, methodcallerobject, vectorcall_kwnames),
         M(F_FUNC, methodcallerobject, vectorcall)),
 
@@ -3630,7 +3673,8 @@ static const struct kind s_kinds[] = {
     {"_datetime.date", "_datetime.date(1, 1, 1)", 0, NULL, s_reduce_shell, l_new_shell, NULL, NULL, true},
     {"_datetime.datetime", "_datetime.datetime(1, 1, 1)", 0, NULL, s_reduce_shell, l_new_shell, NULL, NULL, true},
     {"_datetime.time", "_datetime.time()", 0, NULL, s_reduce_shell, l_new_shell, NULL, NULL, true},
-    PLAIN("_datetime.timezone", "_datetime.timezone.utc", PyDateTime_TimeZone, M(F_OPT, PyDateTime_TimeZone, offset),
+    PLAIN("_datetime.timezone", "_datetime.timezone.utc", PyDateTime_TimeZone,
+        M(F_OPT, PyDateTime_TimeZone, offset),
         M(F_OPT, PyDateTime_TimeZone, name)),
     {"_datetime.tzinfo", "_datetime.tzinfo()", sizeof(PyObject), NULL, NULL, NULL, NULL, NULL, false},
     {0}
@@ -3763,6 +3807,13 @@ static bool commit_type_slots(struct pend *p)
     return true;
 }
 
+static bool is_deque(PyObject *obj)
+{
+    const struct kind *kind = kind_of(Py_TYPE(obj));
+    PyErr_Clear();
+    return kind && kind->load_fill == l_deque_fill;
+}
+
 static bool commit_iter(struct lod *l, struct pend *p)
 {
     switch(p->what) {
@@ -3770,6 +3821,8 @@ static bool commit_iter(struct lod *l, struct pend *p)
         dictiterobject *di = (dictiterobject*)p->obj;
         if(!di->di_dict)
             return true;
+        if(!PyAnyDict_Check(di->di_dict))
+            return corrupt(l, "an iterator over a dict has none");
         bool rev = dictiter_reversed(p->obj);
         di->di_pos = (rev && p->a == 0) ? -1 : dict_pos(di->di_dict, p->a) - rev;
         return true;
@@ -3778,6 +3831,8 @@ static bool commit_iter(struct lod *l, struct pend *p)
         setiterobject *si = (setiterobject*)p->obj;
         if(!si->si_set)
             return true;
+        if(!PyAnySet_Check(si->si_set))
+            return corrupt(l, "an iterator over a set has none");
         Py_ssize_t n = p->a, i = 0;
         for(; n > 0 && i <= si->si_set->mask; i++) {
             PyObject *key = si->si_set->table[i].key;
@@ -3795,6 +3850,8 @@ static bool commit_iter(struct lod *l, struct pend *p)
     case PEND_DEQUEITER: {
         dequeiterobject *it = (dequeiterobject*)p->obj;
         dequeobject *deque = it->deque;
+        if(!is_deque((PyObject*)deque))
+            return corrupt(l, "an iterator over a deque has none");
         bool rev = strstr(Py_TYPE(it)->tp_name, "reverse") != NULL;
         it->state = deque->state - !p->a;
         if(!p->a)
