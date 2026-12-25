@@ -38,6 +38,11 @@
 #define MEM_FILE_SYS MEM_SYS_SCRIPT
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_PICKLE
 
+/* Before anything that reaches Python.h */
+#ifndef Py_BUILD_CORE
+#define Py_BUILD_CORE
+#endif
+
 #include "py_pickle.h"
 #include "private_types.h"
 #include "py_frame.h"
@@ -300,7 +305,7 @@ static const char *s_prelude =
     "    try: return __import__(n)\n"
     "    except ImportError: return None\n"
     "for _n in ('itertools', '_collections', '_functools', '_operator', '_abc', '_weakref', '_typing', '_types',\n"
-    "           'array', '_datetime', '_struct', '_random', '_contextvars', '_io', '_sre', '_string', 'time'):\n"
+    "           'array', '_datetime', '_struct', '_random', '_contextvars', '_io', '_sre', '_string', '_ast', 'time'):\n"
     "    globals()[_n] = _module(_n)\n"
     "class Seq(object):\n"
     "    def __getitem__(self, i): raise IndexError\n"
@@ -322,7 +327,6 @@ static const char *s_prelude =
     "    def f[T, *Ts, **P](): pass\n"
     "    return (A,) + f.__type_params__\n"
     "def const_evaluator():\n"
-    "    class C[T = int]: pass\n"
     "    return _typing.TypeVar('T', default=int).evaluate_default\n"
     "def abc_data():\n"
     "    class C(object): pass\n"
@@ -444,6 +448,10 @@ static const struct kind *kind_of(PyTypeObject *type)
             continue;
         if(is_structseq(base))
             return s_structseq_kind;
+        /* The nodes of a syntax tree */
+        if(!strncmp(base->tp_name, "ast.", 4) && base->tp_base != &PyBaseObject_Type
+        && base->tp_basicsize == base->tp_base->tp_basicsize)
+            continue;
         PyErr_Format(PyExc_TypeError, "cannot pickle '%s' objects", base->tp_name);
         return NULL;
     }
@@ -1868,7 +1876,7 @@ static bool s_structseq_fill(struct sav *s, PyObject *obj)
     for(Py_ssize_t i = 0; i < structseq_size(obj); i++) {
         CHK(s_ref(s, ((PyTupleObject*)obj)->ob_item[i]));
     }
-    return true;
+    return w_byte(s, _PyObject_GC_IS_TRACKED(obj));
 }
 
 static bool l_structseq_fill(struct lod *l, PyObject *obj)
@@ -1878,7 +1886,9 @@ static bool l_structseq_fill(struct lod *l, PyObject *obj)
         CHK(l_ref(l, &val));
         ((PyTupleObject*)obj)->ob_item[i] = Py_XNewRef(val);
     }
-    return true;
+    if(r_byte(l) && !_PyObject_GC_IS_TRACKED(obj))
+        PyObject_GC_Track(obj);
+    return !l->failed;
 }
 
 /* KINDS: DICTS AND SETS ----------------------------------------------------*/
@@ -2025,7 +2035,9 @@ static bool s_set_fill(struct sav *s, PyObject *obj)
         }
     }
     CHK(w_uint(s, so->used) && w_uint(s, so->fill - so->used) && w_uint(s, so->mask + 1));
-    CHK(w_uint(s, so->finger) && w_byte(s, class));
+    /* The collector does not look into a frozenset of numbers and strings */
+    bool plain = PyFrozenSet_CheckExact(obj) && !_PyObject_GC_IS_TRACKED(obj);
+    CHK(w_uint(s, so->finger) && w_byte(s, class | plain << 2));
     Py_ssize_t last = 0;
     for(Py_ssize_t i = 0; i <= so->mask; i++) {
         PyObject *key = so->table[i].key;
@@ -2136,6 +2148,9 @@ static bool l_set_fill(struct lod *l, PyObject *obj)
     Py_ssize_t finger = r_count(l, 1);
     int class = r_byte(l);
     CHK(!l->failed);
+    if((class & 4) && _PyObject_GC_IS_TRACKED(obj))
+        PyObject_GC_UnTrack(obj);
+    class &= 3;
     if(size < PySet_MINSIZE || (size & (size - 1)) || used + dummies >= size)
         return corrupt(l, "a set's table is not one");
 
@@ -2661,7 +2676,7 @@ static bool s_deque_fill(struct sav *s, PyObject *obj)
     dequeobject *deque = (dequeobject*)obj;
     Py_ssize_t n = Py_SIZE(deque), idx = deque->leftindex;
     block *b = deque->leftblock;
-    CHK(w_int(s, deque->maxlen) && w_uint(s, n));
+    CHK(w_int(s, deque->maxlen) && w_uint(s, deque->state) && w_byte(s, idx) && w_uint(s, n));
     for(Py_ssize_t i = 0; i < n; i++) {
         CHK(s_ref(s, b->data[idx]));
         if(++idx == BLOCKLEN) {
@@ -2676,7 +2691,17 @@ static bool l_deque_fill(struct lod *l, PyObject *obj)
 {
     dequeobject *deque = (dequeobject*)obj;
     Py_ssize_t maxlen = r_int(l);
-    for(Py_ssize_t n = r_count(l, sizeof(PyObject*)); n > 0; n--) {
+    deque->state = r_uint(l);
+    int first = r_byte(l);
+    Py_ssize_t n = r_count(l, sizeof(PyObject*));
+    CHK(!l->failed);
+    if(first >= BLOCKLEN)
+        return corrupt(l, "a deque begins outside its block");
+    if(n > 0) {
+        deque->leftindex = first;
+        deque->rightindex = first - 1;
+    }
+    for(; n > 0; n--) {
         PyObject *val = l_obj(l);
         CHK(val);
         if(deque->rightindex == BLOCKLEN - 1) {
@@ -2723,11 +2748,29 @@ static bool s_lru_fill(struct sav *s, PyObject *obj)
     for(lru_list_elem *link = lru->root.next; link != &lru->root; link = link->next) {
         n++;
     }
-    CHK(w_uint(s, n));
-    for(lru_list_elem *link = lru->root.next; link != &lru->root; link = link->next) {
-        CHK(s_ref(s, link->key) && s_ref(s, link->result));
+    if(n != PyDict_GET_SIZE(lru->cache)) {
+        PyErr_SetString(PyExc_RuntimeError, "An lru_cache is not consistent");
+        return false;
     }
-    return true;
+    CHK(w_uint(s, n));
+    /* The entries in the order of the dict, then the list from the oldest to the newest */
+    khash_t(ptr) *places = kh_init(ptr);
+    if(!places) {
+        PyErr_NoMemory();
+        return false;
+    }
+    bool ret = true;
+    uint32_t place = 0;
+    Py_ssize_t pos = 0;
+    PyObject *key, *link;
+    while(ret && PyDict_Next(lru->cache, &pos, &key, &link)) {
+        ret = insert(places, link, place++) && s_ref(s, key) && s_ref(s, ((lru_list_elem*)link)->result);
+    }
+    for(lru_list_elem *link = lru->root.next; ret && link != &lru->root; link = link->next) {
+        ret = lookup(places, link, &place) && w_uint(s, place);
+    }
+    kh_destroy(ptr, places);
+    return ret;
 }
 
 static PyObject *l_lru_shell(struct lod *l, PyTypeObject *type)
@@ -2769,6 +2812,24 @@ static bool l_lru_fill(struct lod *l, PyObject *obj)
     CHK(l_items(l, &items, n * 2));
     l->pend[at].items = items;
     l->pend[at].nitems = n * 2;
+    Py_ssize_t *nums = l->pend[at].nums = PF_MALLOC((n + 1) * sizeof(Py_ssize_t));
+    bool *seen = PF_CALLOC(n + 1, sizeof(bool));
+    if(!nums || !seen) {
+        PF_FREE(seen);
+        PyErr_NoMemory();
+        return false;
+    }
+    l->pend[at].nnums = n;
+    for(Py_ssize_t i = 0; i < n; i++) {
+        uint64_t place = r_uint(l);
+        if(l->failed || place >= (uint64_t)n || seen[place]) {
+            PF_FREE(seen);
+            return corrupt(l, "the order of an lru_cache is wrong");
+        }
+        seen[place] = true;
+        nums[i] = place;
+    }
+    PF_FREE(seen);
     return true;
 }
 
@@ -2778,7 +2839,7 @@ static bool s_array_shell(struct sav *s, PyObject *obj)
 {
     arrayobject *ao = (arrayobject*)obj;
     return w_raw(s, ao->ob_descr->typecode, 3)
-        && w_data(s, ao->ob_item, Py_SIZE(ao) * ao->ob_descr->itemsize);
+        && w_data(s, ao->ob_item, Py_SIZE(ao) * ao->ob_descr->itemsize) && w_uint(s, ao->allocated);
 }
 
 static PyObject *l_array_shell(struct lod *l, PyTypeObject *type)
@@ -2790,6 +2851,16 @@ static PyObject *l_array_shell(struct lod *l, PyTypeObject *type)
     PyObject *ret = args ? c_base(type)->tp_new(type, args, NULL) : NULL;
     Py_XDECREF(args);
     Py_XDECREF(bytes);
+    /* The room it keeps to grow into shows in its size */
+    Py_ssize_t room = r_uint(l), n = ret ? Py_SIZE(ret) : 0;
+    if(ret && room >= n && room > 0 && room <= n + n / 4 + 64) {
+        arrayobject *ao = (arrayobject*)ret;
+        char *next = PyMem_Realloc(ao->ob_item, room * ao->ob_descr->itemsize);
+        if(next) {
+            ao->ob_item = next;
+            ao->allocated = room;
+        }
+    }
     return ret;
 }
 
@@ -2933,6 +3004,118 @@ static bool s_reduce_shell(struct sav *s, PyObject *obj)
         return false;
     }
     return s_full(s, PyTuple_GET_ITEM(tuple, 1));
+}
+
+static bool s_pattern_shell(struct sav *s, PyObject *obj)
+{
+    PatternObject *pattern = (PatternObject*)obj;
+    CHK(s_ref(s, pattern->pattern) && w_int(s, pattern->flags) && w_uint(s, pattern->groups));
+    CHK(w_uint(s, pattern->codesize));
+    return w_raw(s, pattern->code, pattern->codesize * sizeof(SRE_CODE));
+}
+
+static PyObject *l_pattern_shell(struct lod *l, PyTypeObject *type)
+{
+    (void)type;
+    PyObject *source = l_obj(l);
+    CHK_NULL(source);
+    int flags = r_int(l);
+    Py_ssize_t groups = r_uint(l), n = r_count(l, sizeof(SRE_CODE));
+    PyObject *code = l->failed ? NULL : PyList_New(n);
+    CHK_NULL(code);
+    for(Py_ssize_t i = 0; i < n; i++) {
+        SRE_CODE word = 0;
+        PyObject *val = r_raw(l, &word, sizeof(word)) ? PyLong_FromUnsignedLong(word) : NULL;
+        if(!val) {
+            Py_DECREF(code);
+            return NULL;
+        }
+        PyList_SET_ITEM(code, i, val);
+    }
+    PyObject *ret = PyObject_CallMethod(PyDict_GetItemString(s_helpers, "_sre"), "compile", "OiNn{}()",
+        source, flags, code, groups);
+    return ret;
+}
+
+static bool s_match_shell(struct sav *s, PyObject *obj)
+{
+    MatchObject *match = (MatchObject*)obj;
+    CHK(s_ref(s, match->string) && s_ref(s, (PyObject*)match->pattern) && w_uint(s, match->groups));
+    CHK(w_int(s, match->pos) && w_int(s, match->endpos) && w_int(s, match->lastindex));
+    for(Py_ssize_t i = 0; i < match->groups * 2; i++) {
+        CHK(w_int(s, match->mark[i]));
+    }
+    return true;
+}
+
+static PyObject *l_match_shell(struct lod *l, PyTypeObject *type)
+{
+    PyObject *string = l_obj(l), *pattern = string ? l_obj(l) : NULL;
+    CHK_NULL(pattern);
+    Py_ssize_t groups = r_count(l, 2 * sizeof(Py_ssize_t));
+    CHK_NULL(!l->failed);
+    if(groups < 1 || strcmp(Py_TYPE(pattern)->tp_name, "re.Pattern")
+    || groups != ((PatternObject*)pattern)->groups + 1) {
+        corrupt(l, "a match has other groups than its pattern");
+        return NULL;
+    }
+    MatchObject *ret = PyObject_GC_NewVar(MatchObject, type, groups * 2);
+    CHK_NULL(ret);
+    ret->string = Py_NewRef(string);
+    ret->regs = NULL;
+    ret->pattern = (PatternObject*)Py_NewRef(pattern);
+    ret->pos = r_int(l);
+    ret->endpos = r_int(l);
+    ret->lastindex = r_int(l);
+    ret->groups = groups;
+    Py_ssize_t len = PyUnicode_Check(string) ? PyUnicode_GET_LENGTH(string) : PY_SSIZE_T_MAX;
+    bool good = ret->lastindex >= -1 && ret->lastindex < groups;
+    for(Py_ssize_t i = 0; i < groups * 2; i++) {
+        ret->mark[i] = r_int(l);
+        good = good && ret->mark[i] >= -1 && ret->mark[i] <= len;
+    }
+    PyObject_GC_Track(ret);
+    if(good && !l->failed)
+        return (PyObject*)ret;
+    Py_DECREF(ret);
+    corrupt(l, "a match is outside its string");
+    return NULL;
+}
+
+/* Between two calls it is only where the next search begins, which finditer goes by too */
+static bool s_scanner_shell(struct sav *s, PyObject *obj)
+{
+    ScannerObject *scanner = (ScannerObject*)obj;
+    const SRE_STATE *state = &scanner->state;
+    Py_ssize_t start = -1;
+    if(scanner->executing) {
+        PyErr_SetString(PyExc_TypeError, "cannot pickle a scanner that is at work");
+        return false;
+    }
+    if(state->start)
+        start = ((const char*)state->start - (const char*)state->beginning) / state->charsize;
+    return s_ref(s, (PyObject*)scanner->pattern) && s_ref(s, state->string) && w_int(s, state->pos)
+        && w_int(s, state->endpos) && w_int(s, start) && w_byte(s, state->must_advance != 0);
+}
+
+static PyObject *l_scanner_shell(struct lod *l, PyTypeObject *type)
+{
+    PyObject *pattern = l_obj(l), *string = pattern ? l_obj(l) : NULL;
+    CHK_NULL(string);
+    Py_ssize_t pos = r_int(l), endpos = r_int(l), start = r_int(l);
+    int must_advance = r_byte(l);
+    CHK_NULL(!l->failed);
+    PyObject *ret = PyObject_CallMethod(pattern, "scanner", "Onn", string, pos, endpos);
+    CHK_NULL(ret);
+    SRE_STATE *state = &((ScannerObject*)ret)->state;
+    if(Py_TYPE(ret) != type || start < -1 || start > state->endpos) {
+        Py_DECREF(ret);
+        corrupt(l, "a scanner is outside its string");
+        return NULL;
+    }
+    state->start = start == -1 ? NULL : (const char*)state->beginning + start * state->charsize;
+    state->must_advance = must_advance;
+    return ret;
 }
 
 static bool s_struct_shell(struct sav *s, PyObject *obj)
@@ -3124,6 +3307,8 @@ static const struct kind s_kinds[] = {
     {"~builtin_function_or_method", "len", 0, NULL, s_cfunc_shell, l_cfunc_shell, NULL, NULL, true},
     {"~member_descriptor", "Slot.a", sizeof(PyMemberDescrObject), FIELDS(M(F_OPT, PyMemberDescrObject, d_common.d_qualname)),
         s_member_shell, l_member_shell, NULL, NULL, false},
+    {"~builtin_method", "_sre.compile('', 0, [1], 0, {}, ()).match", 0, NULL, s_cfunc_shell, l_cfunc_shell, NULL, NULL,
+        true},
     PLAIN("~method", "Seq().__len__", PyMethodObject, M(F_OBJ, PyMethodObject, im_func),
         M(F_OBJ, PyMethodObject, im_self), M(F_FUNC, PyMethodObject, vectorcall)),
     PLAIN("~instancemethod", NULL, PyInstanceMethodObject, M(F_OBJ, PyInstanceMethodObject, func)),
@@ -3150,6 +3335,14 @@ static const struct kind s_kinds[] = {
     {"~async_generator", "agen()", 0, NULL, s_gen_shell, l_gen_shell, s_gen_fill, l_frame_fill, false},
     {"~frame", "raised(KeyError()).__traceback__.tb_frame", 0, NULL, s_frame_shell, l_frame_shell,
         s_frame_fill, l_frame_fill, false},
+    PLAIN("~coroutine_wrapper", "closed(coro().__await__())", PyCoroWrapper, M(F_OBJ, PyCoroWrapper, cw_coroutine)),
+    PLAIN("~async_generator_asend", "closed(agen().asend(None))", PyAsyncGenASend,
+        M(F_OBJ, PyAsyncGenASend, ags_gen), M(F_OPT, PyAsyncGenASend, ags_sendval),
+        M(F_INT, PyAsyncGenASend, ags_state)),
+    PLAIN("~async_generator_athrow", "closed(agen().aclose())", PyAsyncGenAThrow,
+        M(F_OBJ, PyAsyncGenAThrow, agt_gen), M(F_OPT, PyAsyncGenAThrow, agt_typ),
+        M(F_OPT, PyAsyncGenAThrow, agt_tb), M(F_OPT, PyAsyncGenAThrow, agt_val),
+        M(F_INT, PyAsyncGenAThrow, agt_state)),
     PLAIN("~traceback", "raised(KeyError()).__traceback__", PyTracebackObject, M(F_OPT, PyTracebackObject, tb_next),
         M(F_OBJ, PyTracebackObject, tb_frame), M(F_INT, PyTracebackObject, tb_lasti),
         M(F_INT, PyTracebackObject, tb_lineno)),
@@ -3362,6 +3555,15 @@ static const struct kind s_kinds[] = {
         M(F_SSIZE, _tuplegetterobject, index), M(F_OPT, _tuplegetterobject, doc)),
 
     /* _functools, _operator */
+    /* Regular expressions: the code words are what _sre.compile takes, and checks */
+    {"~re.Pattern", "_sre.compile('', 0, [1], 0, {}, ())", sizeof(PatternObject), FIELDS(
+        M(F_OPT, PatternObject, groupindex), M(F_OPT, PatternObject, indexgroup)),
+        s_pattern_shell, l_pattern_shell, NULL, NULL, false},
+    {"~re.Match", "_sre.compile('', 0, [1], 0, {}, ()).match('')", sizeof(MatchObject), FIELDS(
+        M(F_OPT, MatchObject, regs)), s_match_shell, l_match_shell, NULL, NULL, false},
+    {"~_sre.SRE_Scanner", "_sre.compile('', 0, [1], 0, {}, ()).scanner('')", sizeof(ScannerObject), NULL,
+        s_scanner_shell, l_scanner_shell, NULL, NULL, false},
+    PLAIN("_ast.AST", "_ast.AST()", AST_object, M(F_OPT, AST_object, dict)),
     PLAIN("_functools.partial", "_functools.partial(len)", partialobject, M(F_OPT, partialobject, fn),
         M(F_OPT, partialobject, args), M(F_OPT, partialobject, kw), M(F_OPT, partialobject, dict),
         M(F_OPT, partialobject, placeholder), M(F_SSIZE, partialobject, phcount),
@@ -3587,26 +3789,47 @@ static bool commit_iter(struct lod *l, struct pend *p)
     }
 }
 
+static bool double_key(void)
+{
+    PyErr_SetString(PyExc_RuntimeError, "Corrupted pickle stream: an lru_cache has a key twice");
+    return false;
+}
+
 static bool commit_lru(struct pend *p)
 {
     lru_cache_object *lru = (lru_cache_object*)p->obj;
-    for(Py_ssize_t i = 0; i < p->nitems; i += 2) {
-        Py_hash_t hash = PyObject_Hash(p->items[i]);
-        CHK(hash != -1);
-        lru_list_elem *link = PyObject_New(lru_list_elem, lru->lru_list_elem_type);
-        CHK(link);
+    lru_list_elem **links = PF_CALLOC(p->nnums + 1, sizeof(lru_list_elem*));
+    if(!links) {
+        PyErr_NoMemory();
+        return false;
+    }
+    bool ret = true;
+    for(Py_ssize_t i = 0; ret && i < p->nitems; i += 2) {
+        Py_hash_t hash = p->items[i] && p->items[i + 1] ? PyObject_Hash(p->items[i]) : -1;
+        lru_list_elem *link = hash != -1 ? PyObject_New(lru_list_elem, lru->lru_list_elem_type) : NULL;
+        if(!link) {
+            if(!PyErr_Occurred())
+                PyErr_SetString(PyExc_RuntimeError, "Corrupted pickle stream: an lru_cache misses an entry");
+            ret = false;
+            break;
+        }
         link->hash = hash;
         link->key = Py_NewRef(p->items[i]);
         link->result = Py_NewRef(p->items[i + 1]);
-        int ret = _PyDict_SetItem_KnownHash(lru->cache, link->key, (PyObject*)link, hash);
+        ret = !_PyDict_SetItem_KnownHash(lru->cache, link->key, (PyObject*)link, hash);
         /* The list's reference is a borrowed one */
+        links[i / 2] = link;
+        Py_DECREF(link);
+    }
+    ret = ret && (PyDict_GET_SIZE(lru->cache) == p->nnums || double_key());
+    for(Py_ssize_t i = 0; ret && i < p->nnums; i++) {
+        lru_list_elem *link = links[p->nums[i]];
         link->prev = lru->root.prev;
         link->next = &lru->root;
         link->prev->next = lru->root.prev = link;
-        Py_DECREF(link);
-        CHK(!ret);
     }
-    return true;
+    PF_FREE(links);
+    return ret;
 }
 
 static bool commit_context(struct pend *p)
@@ -3926,7 +4149,8 @@ static bool index_builtin_modules(void)
     }
     for(Py_ssize_t i = 0; ret && i < PyList_GET_SIZE(names); i++) {
         PyObject *name = PyList_GET_ITEM(names, i);
-        if(PyUnicode_EqualToUTF8(name, "__main__"))
+        /* The second imports half of the standard library */
+        if(PyUnicode_EqualToUTF8(name, "__main__") || PyUnicode_EqualToUTF8(name, "_asyncio"))
             continue;
         PyObject *module = PyImport_Import(name);
         if(!module) {
@@ -4045,7 +4269,7 @@ static bool init_kinds(void)
         }
         CHK(insert(s_kind_of_type, type, i));
     }
-    if(PyDict_GetItemString(s_helpers, "_functools") != Py_None) {
+    if(PyObject_HasAttrString(PyDict_GetItemString(s_helpers, "_functools"), "_lru_cache_wrapper")) {
         ret = PyRun_String("lru_all = lru(None); lru_none = lru(0); lru_some = lru(1)\n", Py_file_input,
             s_helpers, s_helpers);
         CHK(ret);
@@ -4616,14 +4840,21 @@ PyObject *S_UnpickleObjgraph(SDL_RWops *stream)
     return load(stream, false);
 }
 
+/* What abc.get_cache_token gives, by which others know that their caches are out of date */
+static uint64_t *abc_counter(void)
+{
+    return &((_abcmodule_state*)PyModule_GetState(PyDict_GetItemString(s_helpers, "_abc")))->abc_invalidation_counter;
+}
+
 bool S_PickleSession(PyObject *extra, SDL_RWops *stream)
 {
     PyInterpreterState *interp = PyInterpreterState_Get();
     CHK(s_by_name && check_fixed());
-    PyObject *root = Py_BuildValue("(OOOOOOO)", interp->imports.modules, interp->sysdict, interp->builtins,
+    PyObject *root = Py_BuildValue("(OOOOOOKO)", interp->imports.modules, interp->sysdict, interp->builtins,
         interp->codecs.search_path ? interp->codecs.search_path : Py_None,
         interp->codecs.search_cache ? interp->codecs.search_cache : Py_None,
-        interp->codecs.error_registry ? interp->codecs.error_registry : Py_None, extra);
+        interp->codecs.error_registry ? interp->codecs.error_registry : Py_None,
+        (unsigned long long)*abc_counter(), extra);
     CHK(root);
     bool ret = save(root, stream, true);
     Py_DECREF(root);
@@ -4634,9 +4865,11 @@ PyObject *S_UnpickleSession(SDL_RWops *stream)
 {
     PyObject *root = load(stream, true);
     CHK_NULL(root);
-    PyObject *ret = PyTuple_CheckExact(root) && PyTuple_GET_SIZE(root) == 7
-        ? Py_NewRef(PyTuple_GET_ITEM(root, 6)) : NULL;
-    if(!ret)
+    PyObject *ret = PyTuple_CheckExact(root) && PyTuple_GET_SIZE(root) == 8
+        && PyLong_CheckExact(PyTuple_GET_ITEM(root, 6)) ? Py_NewRef(PyTuple_GET_ITEM(root, 7)) : NULL;
+    if(ret)
+        *abc_counter() = PyLong_AsUnsignedLongLongMask(PyTuple_GET_ITEM(root, 6));
+    else
         PyErr_SetString(PyExc_RuntimeError, "Corrupted pickle stream: it is not a session");
     Py_DECREF(root);
     return ret;

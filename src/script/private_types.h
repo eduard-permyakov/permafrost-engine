@@ -776,6 +776,11 @@ typedef struct {
     uint64_t _abc_negative_cache_version;
 } _abc_data;
 
+typedef struct {
+    PyTypeObject *_abc_data_type;
+    uint64_t abc_invalidation_counter;
+} _abcmodule_state;
+
 /* from Modules/_datetimemodule.c */
 typedef struct
 {
@@ -792,5 +797,111 @@ typedef struct {
     int index;
     uint32_t state[RANDOM_N];
 } RandomObject;
+
+/* from Objects/genobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyCoroObject *cw_coroutine;
+} PyCoroWrapper;
+typedef enum {
+    AWAITABLE_STATE_INIT,   /* new awaitable, has not yet been iterated */
+    AWAITABLE_STATE_ITER,   /* being iterated */
+    AWAITABLE_STATE_CLOSED, /* closed */
+} AwaitableState;
+typedef struct PyAsyncGenASend {
+    PyObject_HEAD
+    PyAsyncGenObject *ags_gen;
+    /* Can be NULL, when in the __anext__() mode */
+    PyObject *ags_sendval;
+    AwaitableState ags_state;
+} PyAsyncGenASend;
+typedef struct PyAsyncGenAThrow {
+    PyObject_HEAD
+    PyAsyncGenObject *agt_gen;
+    /* Can be NULL, when in the "aclose()" mode */
+    PyObject *agt_typ;
+    PyObject *agt_tb;
+    PyObject *agt_val;
+    AwaitableState agt_state;
+} PyAsyncGenAThrow;
+
+/* from Python/Python-ast.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *dict;
+} AST_object;
+
+/* from Modules/_sre/sre.h */
+#define SRE_CODE Py_UCS4
+typedef struct {
+    PyObject_VAR_HEAD
+    Py_ssize_t groups; /* must be first! */
+    PyObject* groupindex; /* dict */
+    PyObject* indexgroup; /* tuple */
+    PyObject* pattern; /* pattern source (or None) */
+    int flags; /* flags used when compiling pattern source */
+    PyObject *weakreflist; /* List of weak references */
+    int isbytes; /* pattern type (1 - bytes, 0 - string, -1 - None) */
+    Py_ssize_t codesize;
+    SRE_CODE code[1];
+} PatternObject;
+typedef struct {
+    PyObject_VAR_HEAD
+    PyObject* string; /* link to the target string (must be first) */
+    PyObject* regs; /* cached list of matching spans */
+    PatternObject* pattern; /* link to the regex (pattern) object */
+    Py_ssize_t pos, endpos; /* current target slice */
+    Py_ssize_t lastindex; /* last index marker seen by the engine (-1 if none) */
+    Py_ssize_t groups; /* number of groups (start/end marks) */
+    Py_ssize_t mark[1];
+} MatchObject;
+
+typedef struct SRE_REPEAT_T {
+    Py_ssize_t count;
+    const SRE_CODE* pattern; /* points to REPEAT operator arguments */
+    const void* last_ptr; /* helper to check for infinite loops */
+    struct SRE_REPEAT_T *prev; /* points to previous repeat context */
+    /* for SRE_REPEAT pool */
+    struct SRE_REPEAT_T *pool_prev;
+    struct SRE_REPEAT_T *pool_next;
+} SRE_REPEAT;
+
+typedef struct {
+    /* string pointers */
+    const void* ptr; /* current position (also end of current slice) */
+    const void* beginning; /* start of original string */
+    const void* start; /* start of current slice */
+    const void* end; /* end of original string */
+    /* attributes for the match object */
+    PyObject* string;
+    Py_buffer buffer;
+    Py_ssize_t pos, endpos;
+    int isbytes;
+    int charsize; /* character size */
+    int match_all;
+    int must_advance;
+    int debug;
+    /* marks */
+    int lastmark;
+    int lastindex;
+    const void** mark;
+    /* dynamically allocated stuff */
+    char* data_stack;
+    size_t data_stack_size;
+    size_t data_stack_base;
+    /* current repeat context */
+    SRE_REPEAT *repeat;
+    /* SRE_REPEAT pool */
+    SRE_REPEAT *repeat_pool_used;
+    SRE_REPEAT *repeat_pool_unused;
+    unsigned int sigcount;
+} SRE_STATE;
+
+typedef struct {
+    PyObject_HEAD
+    PatternObject* pattern;
+    SRE_STATE state;
+    int executing;
+} ScannerObject;
 
 #endif
