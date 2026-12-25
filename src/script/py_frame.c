@@ -128,9 +128,10 @@ enum wait{
     WAIT_NEXT,          /* next(), send(): 'aux' may hold (default,) */
     WAIT_ATTR,          /* an attribute: 'aux' may hold (object, name), for __getattr__ */
     WAIT_ATTR_DEFAULT,  /* getattr() with a default: 'aux' holds (default,) */
-    WAIT_STR,           /* str() and repr() */
-    WAIT_LEN,
+    WAIT_STR,           /* str(), repr() and iter(): 'aux' holds (object,), for the message */
+    WAIT_REPR,
     WAIT_ITER,
+    WAIT_LEN,
     WAIT_COUNT
 };
 
@@ -1197,11 +1198,11 @@ static bool find_builtin(struct link *l, PyObject *func, const char *name, const
         return accept_wait(l, name[1] == 'x' ? WAIT_NONE : WAIT_VALUE, NULL);
     if(arg && nargs == 1) {
         if(!strcmp(name, "repr") && is_method(l, Py_TYPE(arg), "__repr__"))
-            return accept_wait(l, WAIT_STR, NULL);
+            return accept_wait(l, WAIT_REPR, PyTuple_Pack(1, arg));
         if(!strcmp(name, "len") && is_method(l, Py_TYPE(arg), "__len__"))
             return accept_wait(l, WAIT_LEN, NULL);
         if(!strcmp(name, "iter") && is_method(l, Py_TYPE(arg), "__iter__"))
-            return accept_wait(l, WAIT_ITER, NULL);
+            return accept_wait(l, WAIT_ITER, PyTuple_Pack(1, arg));
         if(!strcmp(name, "abs") && is_method(l, Py_TYPE(arg), "__abs__"))
             return accept_wait(l, WAIT_VALUE, NULL);
     }
@@ -1231,7 +1232,7 @@ static bool find_type_call(struct link *l, PyObject *type, const struct call_arg
     if(type == (PyObject*)&PyUnicode_Type && arg && call_nargs(args) == 1
     && (is_method(l, Py_TYPE(arg), "__str__")
     || (Py_TYPE(arg)->tp_str == PyBaseObject_Type.tp_str && is_method(l, Py_TYPE(arg), "__repr__"))))
-        return accept_wait(l, WAIT_STR, NULL);
+        return accept_wait(l, WAIT_STR, PyTuple_Pack(1, arg));
     if(is_method(l, (PyTypeObject*)type, "__new__"))
         return refuse(l, "is the __new__ of", type);
     return refuse(l, "is called through", type);
@@ -1639,7 +1640,7 @@ static bool check_entry(PyObject *entry, bool innermost)
         return false;
     const Py_ssize_t naux = PyTuple_CheckExact(aux) ? PyTuple_GET_SIZE(aux) : 0;
     if((wait == WAIT_ATTR && (naux != 2 || !PyUnicode_Check(PyTuple_GET_ITEM(aux, 1))))
-    || (wait == WAIT_ATTR_DEFAULT && naux != 1) || (wait == WAIT_NEXT && aux != Py_None && naux != 1)
+    || ((wait == WAIT_ATTR_DEFAULT || wait == WAIT_STR || wait == WAIT_REPR || wait == WAIT_ITER) && naux != 1) || (wait == WAIT_NEXT && aux != Py_None && naux != 1)
     || (wait == WAIT_SELF && innermost))
         return corrupt("what it waits with is not whole");
 
@@ -1725,9 +1726,9 @@ static void raise_stop(PyObject *value)
     }
 }
 
-static PyObject *wrong_type(PyObject *result, const char *expected)
+static PyObject *wrong_type(const struct waiting *w, PyObject *result, const char *method, const char *expected)
 {
-    PyErr_Format(PyExc_TypeError, "%s, not '%.200s'", expected, Py_TYPE(result)->tp_name);
+    PyErr_Format(PyExc_TypeError, "%T.%s() must return %s, not %T", PyTuple_GET_ITEM(w->aux, 0), method, expected, result);
     Py_DECREF(result);
     return NULL;
 }
@@ -1753,8 +1754,11 @@ static PyObject *convert_result(const struct waiting *w, PyObject *result, bool 
     case WAIT_SELF:
         if(!result)
             return NULL;
-        if(result != Py_None)
-            return wrong_type(result, "__init__() should return None");
+        if(result != Py_None) {
+            PyErr_Format(PyExc_TypeError, "__init__() should return None, not '%.200s'", Py_TYPE(result)->tp_name);
+            Py_DECREF(result);
+            return NULL;
+        }
         Py_DECREF(result);
         return Py_NewRef(w->aux);
     case WAIT_LOOP:
@@ -1798,9 +1802,9 @@ static PyObject *convert_result(const struct waiting *w, PyObject *result, bool 
         }
         return result;
     case WAIT_STR:
-        if(result && !PyUnicode_Check(result))
-            return wrong_type(result, "__str__ returned non-string: expected a string");
-        return result;
+        return (!result || PyUnicode_Check(result)) ? result : wrong_type(w, result, "__str__", "a str");
+    case WAIT_REPR:
+        return (!result || PyUnicode_Check(result)) ? result : wrong_type(w, result, "__repr__", "a str");
     case WAIT_LEN: {
         if(!result)
             return NULL;
@@ -1818,9 +1822,7 @@ static PyObject *convert_result(const struct waiting *w, PyObject *result, bool 
         return PyLong_FromSsize_t(len);
     }
     case WAIT_ITER:
-        if(result && !PyIter_Check(result))
-            return wrong_type(result, "iter() returned a non-iterator: expected an iterator");
-        return result;
+        return (!result || PyIter_Check(result)) ? result : wrong_type(w, result, "__iter__", "an iterator");
     default:
         assert(0);
         return result;
@@ -2146,7 +2148,10 @@ struct py_stack *S_Stack_New(void)
     s->current_frame = ts->base_frame;
     s->exc_info = &ts->exc_state;
     s->what_event = -1;
-    s->recursion_headroom = 0;
+    /* Until it is told its own: it runs on the stack of its maker */
+    s->c_stack_top = ((_PyThreadStateImpl*)ts)->c_stack_top;
+    s->c_stack_soft_limit = ((_PyThreadStateImpl*)ts)->c_stack_soft_limit;
+    s->c_stack_hard_limit = ((_PyThreadStateImpl*)ts)->c_stack_hard_limit;
     s->prev = s_last;
     *(s_last ? &s_last->next : &s_first) = s;
     s_last = s;
@@ -2167,9 +2172,10 @@ void S_Stack_Free(struct py_stack *stack)
     assert(!stack->running);
     /* Objects whose freeing was put off for want of C stack */
     if(stack->delete_later) {
-        S_Stack_Enter(stack);
-        _PyTrash_thread_destroy_chain(PyThreadState_Get());
-        S_Stack_Leave(stack);
+        PyThreadState *ts = PyThreadState_Get();
+        SWAP_FIELD(ts->delete_later, stack->delete_later);
+        _PyTrash_thread_destroy_chain(ts);
+        SWAP_FIELD(ts->delete_later, stack->delete_later);
     }
     /* Frames are left on it only if the fiber was given up while it ran, at the
      * exit: C code on its stack still counts on them, and frame objects may
@@ -2338,6 +2344,9 @@ PyObject *S_Stack_Resume(struct py_stack *stack, PyObject *result)
 {
     bool ended = false;
     assert(stack->running && stack->nwaits);
+    /* One that was on its way when it was saved comes before any result */
+    if(PyErr_Occurred())
+        Py_CLEAR(result);
     while(stack->nwaits)
         result = run_frame(stack, result, &ended);
     return result;

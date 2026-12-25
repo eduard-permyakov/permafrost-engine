@@ -481,9 +481,11 @@ static PyObject *pytask_resume(PyTaskObject *self)
         return NULL;
     }
 
-    if(ending) {
+    /* Or it was saved with it */
+    if(ending || PyErr_Occurred()) {
         pytask_req_clear(self);
-        PyErr_SetRaisedException(ending);
+        if(ending)
+            PyErr_SetRaisedException(ending);
         return S_Stack_Resume(self->stack, NULL);
     }
 
