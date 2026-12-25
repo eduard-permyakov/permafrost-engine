@@ -310,6 +310,8 @@ static khash_t(ptr)       *s_kind_of_type;
 /* What the set type marks a deleted entry with */
 static PyObject           *s_set_dummy;
 static PyTypeObject       *s_mbuf_type;
+static PyTypeObject       *s_wrapper_type;
+static PyTypeObject       *s_bytesio_type;
 static const struct kind  *s_structseq_kind;
 static PyObject           *s_nothing;       /* a function that does nothing, to stand for callbacks */
 static PyObject           *s_no_init_subclass;
@@ -341,6 +343,8 @@ static const char *s_prelude =
     "    def __getitem__(self, i): raise IndexError\n"
     "    def __len__(self): return 0\n"
     "class Weak(object): pass\n"
+    "class Buf(object):\n"
+    "    def __buffer__(self, flags): return memoryview(b'')\n"
     "class Slot(object): __slots__ = ('a',)\n"
     "def nothing(*args): pass\n"
     "def gen(): yield\n"
@@ -2974,10 +2978,40 @@ static PyObject *l_mbuf_shell(struct lod *l, PyTypeObject *type)
     if(released) {
         ret->flags = _Py_MANAGED_BUFFER_RELEASED;
         PyObject_GC_UnTrack(ret);
-    }else if(PyObject_GetBuffer(base, &ret->master, PyBUF_FULL_RO) < 0) {
-        ret->master.obj = NULL;
-        Py_CLEAR(ret);
+    }else{
+        /* One that a '__buffer__' method gave is held through a wrapper */
+        PyObject *given = Py_TYPE(base) == s_wrapper_type ? ((PyBufferWrapper*)base)->mv : base;
+        if(!given) {
+            corrupt(l, "a buffer is not one");
+            Py_CLEAR(ret);
+        }else if(PyObject_GetBuffer(given, &ret->master, PyBUF_FULL_RO) < 0) {
+            ret->master.obj = NULL;
+            Py_CLEAR(ret);
+        }else if(given != base) {
+            Py_SETREF(ret->master.obj, Py_NewRef(base));
+        }
     }
+    return (PyObject*)ret;
+}
+
+static bool s_wrapper_shell(struct sav *s, PyObject *obj)
+{
+    PyBufferWrapper *wrapper = (PyBufferWrapper*)obj;
+    return s_ref(s, wrapper->mv) && s_ref(s, wrapper->obj);
+}
+
+static PyObject *l_wrapper_shell(struct lod *l, PyTypeObject *type)
+{
+    PyObject *mv, *obj;
+    CHK_NULL(l_ref(l, &mv) && l_ref(l, &obj));
+    if(!mv != !obj || (mv && !PyMemoryView_Check(mv))) {
+        corrupt(l, "a buffer is not one");
+        return NULL;
+    }
+    PyBufferWrapper *ret = (PyBufferWrapper*)PyType_GenericAlloc(type, 0);
+    CHK_NULL(ret);
+    ret->mv = Py_XNewRef(mv);
+    ret->obj = Py_XNewRef(obj);
     return (PyObject*)ret;
 }
 
@@ -3068,6 +3102,28 @@ static bool l_memoryiter_fill(struct lod *l, PyObject *obj)
     if(it->it_seq)
         it->it_fmt = it->it_seq->view.format ? it->it_seq->view.format : "B";
     return true;
+}
+
+static bool set_substring(struct lod *l, SubString *sub, PyObject *str)
+{
+    if(sub->start < 0 || sub->end > PyUnicode_GET_LENGTH(str))
+        return corrupt(l, "an iterator goes past its string");
+    sub->str = str;
+    return true;
+}
+
+static bool l_formatteriter_fill(struct lod *l, PyObject *obj)
+{
+    formatteriterobject *it = (formatteriterobject*)obj;
+    return set_substring(l, &it->it_markup, it->str);
+}
+
+static bool l_fieldnameiter_fill(struct lod *l, PyObject *obj)
+{
+    fieldnameiterobject *it = (fieldnameiterobject*)obj;
+    if(it->it_field.index < 0)
+        return corrupt(l, "an iterator goes past its string");
+    return set_substring(l, &it->it_field.str, it->str);
 }
 
 /* KINDS THAT A CONSTRUCTOR MAKES -------------------------------------------*/
@@ -3241,7 +3297,6 @@ static bool call_state(PyObject *obj, const char *method, PyObject *arg, PyObjec
     return true;
 }
 
-/* StringIO and BytesIO */
 static bool s_state_fill(struct sav *s, PyObject *obj)
 {
     PyObject *closed = PyObject_GetAttrString(obj, "closed");
@@ -3250,7 +3305,7 @@ static bool s_state_fill(struct sav *s, PyObject *obj)
     Py_DECREF(closed);
     CHK(w_byte(s, is_closed));
     if(is_closed)
-        return true;
+        return s_ref(s, *_PyObject_GetDictPtr(obj));
     PyObject *state;
     CHK(call_state(obj, "__getstate__", NULL, &state));
     CHK(push(&s->owned, state));
@@ -3259,8 +3314,14 @@ static bool s_state_fill(struct sav *s, PyObject *obj)
 
 static bool l_state_fill(struct lod *l, PyObject *obj)
 {
-    if(r_byte(l))
-        return call_state(obj, "close", NULL, NULL);
+    if(r_byte(l)) {
+        PyObject *dict, **at = _PyObject_GetDictPtr(obj);
+        CHK(call_state(obj, "close", NULL, NULL) && l_ref(l, &dict));
+        if(dict && !PyDict_Check(dict))
+            return corrupt(l, "an object is of the wrong type");
+        Py_XSETREF(*at, Py_XNewRef(dict));
+        return true;
+    }
     PyObject *state = l_full(l);
     return state && call_state(obj, "__setstate__", state, NULL);
 }
@@ -3273,6 +3334,64 @@ static PyObject *l_init_shell(struct lod *l, PyTypeObject *type)
     if(ret && (!args || c_base(type)->tp_init(ret, args, NULL) < 0))
         Py_CLEAR(ret);
     Py_XDECREF(args);
+    return ret;
+}
+
+/* The contents come with the shell: a view of them needs them at their place from the start */
+static bool s_bytesio_shell(struct sav *s, PyObject *obj)
+{
+    bytesio *io = (bytesio*)obj;
+    CHK(w_byte(s, io->buf == NULL));
+    CHK(w_int(s, io->pos));
+    if(!io->buf)
+        return w_int(s, io->string_size);
+    PyObject *bytes;
+    CHK(call_state(obj, "getvalue", NULL, &bytes));
+    CHK(push(&s->owned, bytes));
+    return s_ref(s, bytes);
+}
+
+static PyObject *l_bytesio_shell(struct lod *l, PyTypeObject *type)
+{
+    bool closed = r_byte(l);
+    Py_ssize_t pos = r_int(l), size = closed ? r_int(l) : 0;
+    PyObject *bytes = closed ? NULL : l_obj(l);
+    CHK_NULL(!l->failed);
+    if(pos < 0 || size < 0 || (!closed && !PyBytes_CheckExact(bytes))) {
+        corrupt(l, "a BytesIO is not one");
+        return NULL;
+    }
+    PyObject *ret = alloc_plain(type);
+    PyObject *args = closed ? PyTuple_New(0) : PyTuple_Pack(1, bytes);
+    if(ret && (!args || c_base(type)->tp_init(ret, args, NULL) < 0))
+        Py_CLEAR(ret);
+    Py_XDECREF(args);
+    if(ret && closed && !call_state(ret, "close", NULL, NULL))
+        Py_CLEAR(ret);
+    if(ret) {
+        bytesio *io = (bytesio*)ret;
+        io->pos = pos;
+        io->string_size = closed ? size : io->string_size;
+    }
+    return ret;
+}
+
+static bool s_bytesiobuf_shell(struct sav *s, PyObject *obj)
+{
+    return s_ref(s, (PyObject*)((bytesiobuf*)obj)->source);
+}
+
+static PyObject *l_bytesiobuf_shell(struct lod *l, PyTypeObject *type)
+{
+    PyObject *source = l_obj(l);
+    CHK_NULL(source);
+    if(!s_bytesio_type || !PyObject_TypeCheck(source, s_bytesio_type) || !((bytesio*)source)->buf) {
+        corrupt(l, "an object is of the wrong type");
+        return NULL;
+    }
+    PyObject *ret = type->tp_alloc(type, 0);
+    CHK_NULL(ret);
+    ((bytesiobuf*)ret)->source = (bytesio*)Py_NewRef(source);
     return ret;
 }
 
@@ -3452,6 +3571,8 @@ static const struct kind s_kinds[] = {
     SEQITER("~iterator", PyBaseObject_Type, "iter(Seq())", seqiterobject, it_index, it_seq),
     PLAIN("~callable_iterator", "iter(int, 1)", calliterobject, M(F_OPT, calliterobject, it_callable),
         M(F_OPT, calliterobject, it_sentinel)),
+    PLAIN("~anext_awaitable", "anext(agen(), None)", anextawaitableobject,
+        M(F_OBJ, anextawaitableobject, wrapped), M(F_OBJ, anextawaitableobject, default_value)),
     SEQITER("~list_iterator", PyList_Type, "iter([])", _PyListIterObject, it_index, it_seq),
     SEQITER("~list_reverseiterator", PyList_Type, "reversed([])", listreviterobject, it_index, it_seq),
     SEQITER("~tuple_iterator", PyTuple_Type, "iter(())", _PyTupleIterObject, it_index, it_seq),
@@ -3459,6 +3580,13 @@ static const struct kind s_kinds[] = {
     SEQITER("~str_ascii_iterator", PyUnicode_Type, "iter('a')", unicodeiterobject, it_index, it_seq),
     SEQITER("~bytes_iterator", PyBytes_Type, "iter(b'')", striterobject, it_index, it_seq),
     SEQITER("~bytearray_iterator", PyByteArray_Type, "iter(bytearray())", bytesiterobject, it_index, it_seq),
+    {"~formatteriterator", "_string.formatter_parser('')", sizeof(formatteriterobject), FIELDS(
+        N(F_OBJ, formatteriterobject, str, PyUnicode_Type), M(F_SSIZE, formatteriterobject, it_markup.start),
+        M(F_SSIZE, formatteriterobject, it_markup.end)), NULL, NULL, NULL, l_formatteriter_fill, false},
+    {"~fieldnameiterator", "_string.formatter_field_name_split('a')[1]", sizeof(fieldnameiterobject), FIELDS(
+        N(F_OBJ, fieldnameiterobject, str, PyUnicode_Type), M(F_SSIZE, fieldnameiterobject, it_field.str.start),
+        M(F_SSIZE, fieldnameiterobject, it_field.str.end), M(F_SSIZE, fieldnameiterobject, it_field.index)),
+        NULL, NULL, NULL, l_fieldnameiter_fill, false},
     PLAIN("~range_iterator", "iter(range(1))", _PyRangeIterObject, M(F_LONG, _PyRangeIterObject, start),
         M(F_LONG, _PyRangeIterObject, step), M(F_LONG, _PyRangeIterObject, len)),
     PLAIN("~longrange_iterator", "iter(range(1 << 70))", longrangeiterobject,
@@ -3500,6 +3628,10 @@ static const struct kind s_kinds[] = {
 
     /* Buffers */
     {"~managedbuffer", NULL, 0, NULL, s_mbuf_shell, l_mbuf_shell, NULL, NULL, true},
+    {"~_buffer_wrapper", "memoryview(Buf()).obj", sizeof(PyBufferWrapper), NULL, s_wrapper_shell, l_wrapper_shell,
+        NULL, NULL, true},
+    {"_io._BytesIOBuffer", "_io.BytesIO().getbuffer().obj", sizeof(bytesiobuf), NULL, s_bytesiobuf_shell,
+        l_bytesiobuf_shell, NULL, NULL, true},
     {"builtins.memoryview", "memoryview(b'')", 0, NULL, s_memory_shell, l_memory_shell, NULL, NULL, true},
     {"~memory_iterator", "iter(memoryview(b''))", sizeof(memoryiterobject), FIELDS(
         M(F_SSIZE, memoryiterobject, it_index), N(F_OPT, memoryiterobject, it_seq, PyMemoryView_Type),
@@ -3715,7 +3847,17 @@ static const struct kind s_kinds[] = {
         M(F_RAW, RandomObject, state)),
     {"_struct.Struct", "_struct.Struct('b')", 0, NULL, s_struct_shell, l_new_shell, NULL, NULL, true},
     {"_io.StringIO", "_io.StringIO()", 0, NULL, NULL, l_init_shell, s_state_fill, l_state_fill, false},
-    {"_io.BytesIO", "_io.BytesIO()", 0, NULL, NULL, l_init_shell, s_state_fill, l_state_fill, false},
+    {"_io.BytesIO", "_io.BytesIO()", sizeof(bytesio), FIELDS(N(F_OPT, bytesio, dict, PyDict_Type)), s_bytesio_shell,
+        l_bytesio_shell, NULL, NULL, false},
+#define IOBASE(_name)                                                       \
+    PLAIN("_io." _name, "_io." _name "()", iobase, N(F_OPT, iobase, dict, PyDict_Type))
+    IOBASE("_IOBase"),
+    IOBASE("_RawIOBase"),
+    IOBASE("_BufferedIOBase"),
+    IOBASE("_TextIOBase"),
+    PLAIN("_io.IncrementalNewlineDecoder", "_io.IncrementalNewlineDecoder(None, False)", nldecoder_object,
+        M(F_OPT, nldecoder_object, decoder), M(F_OPT, nldecoder_object, errors), M(F_INT, nldecoder_object, bits)),
+    {"~typing.Generic", "[t for t in types_of_c() if t.__name__ == 'Generic'][0]()", sizeof(PyObject), NULL, NULL, NULL, NULL, NULL, false},
     {"_datetime.timedelta", "_datetime.timedelta()", 0, NULL, s_reduce_shell, l_new_shell, NULL, NULL, true},
     {"_datetime.date", "_datetime.date(1, 1, 1)", 0, NULL, s_reduce_shell, l_new_shell, NULL, NULL, true},
     {"_datetime.datetime", "_datetime.datetime(1, 1, 1)", 0, NULL, s_reduce_shell, l_new_shell, NULL, NULL, true},
@@ -4393,6 +4535,10 @@ static bool init_kinds(void)
             return false;
         }
         s_kind_types[i] = (PyTypeObject*)Py_NewRef(type);
+        if(kind->load_shell == l_wrapper_shell)
+            s_wrapper_type = type;
+        if(kind->load_shell == l_bytesio_shell)
+            s_bytesio_type = type;
         if(kind->load_shell == l_structseq_shell) {
             s_structseq_kind = kind;
             continue;
@@ -4998,7 +5144,7 @@ void S_Pickle_Clear(void)
     Py_CLEAR(s_no_init_subclass);
     Py_CLEAR(s_helpers);
     s_nothing = s_set_dummy = NULL;
-    s_mbuf_type = NULL;
+    s_mbuf_type = s_wrapper_type = s_bytesio_type = NULL;
 }
 
 void S_Pickle_Shutdown(void)

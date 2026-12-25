@@ -84,6 +84,68 @@ typedef struct {
     PyObject *it_sentinel; /* Set to NULL when iterator is exhausted */
 } calliterobject;
 
+/* from Objects/typeobject.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *mv;
+    PyObject *obj;
+} PyBufferWrapper;
+
+/* from Modules/_io/iobase.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *dict;
+    PyObject *weakreflist;
+} iobase;
+
+/* from Modules/_io/textio.c, whose last three members are bits of one word */
+typedef struct {
+    PyObject_HEAD
+    PyObject *decoder;
+    PyObject *errors;
+    unsigned int bits;
+} nldecoder_object;
+
+/* from Modules/_io/bytesio.c */
+typedef struct {
+    PyObject_HEAD
+    PyObject *buf;
+    Py_ssize_t pos;
+    Py_ssize_t string_size;
+    PyObject *dict;
+    PyObject *weakreflist;
+    Py_ssize_t exports;
+#ifdef Py_GIL_DISABLED
+    int buf_shared;
+#endif
+} bytesio;
+
+typedef struct {
+    PyObject_HEAD
+    bytesio *source;
+} bytesiobuf;
+
+/* from Objects/stringlib/unicode_format.h */
+typedef struct {
+    PyObject *str; /* borrowed reference */
+    Py_ssize_t start, end;
+} SubString;
+
+typedef struct {
+    PyObject_HEAD
+    PyObject *str;
+    SubString it_markup;
+} formatteriterobject;
+
+typedef struct {
+    PyObject_HEAD
+    PyObject *str;
+    struct {
+        SubString str;
+        Py_ssize_t index;
+    } it_field;
+} fieldnameiterobject;
+
 /* from Objects/iterobject.c */
 typedef struct {
     PyObject_HEAD
