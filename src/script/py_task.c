@@ -1660,7 +1660,7 @@ static bool pytask_blocks(PyObject *func)
     const char *module = PyModule_GetName(self);
     const char *name = ((PyCFunctionObject*)func)->m_ml->ml_name;
     PyErr_Clear();
-    return module && !strcmp(module, "pf") && (!strcmp(name, "give_way") || !strcmp(name, "flush_tasks"));
+    return module && !strcmp(module, "pf") && !strcmp(name, "give_way");
 }
 
 uint64_t S_Task_DetHash(const char *dump)

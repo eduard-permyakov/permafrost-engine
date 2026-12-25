@@ -138,6 +138,7 @@
     <ClCompile Include="..\src\script\py_pickle.c" />
     <ClCompile Include="..\src\script\py_region.c" />
     <ClCompile Include="..\src\script\py_script.c" />
+    <ClCompile Include="..\src\script\py_frame.c" />
     <ClCompile Include="..\src\script\py_task.c" />
     <ClCompile Include="..\src\script\py_tile.c" />
     <ClCompile Include="..\src\script\py_traverse.c" />
@@ -298,6 +299,7 @@
     <ClInclude Include="..\src\script\py_prof.h" />
     <ClInclude Include="..\src\script\py_pickle.h" />
     <ClInclude Include="..\src\script\py_region.h" />
+    <ClInclude Include="..\src\script\py_frame.h" />
     <ClInclude Include="..\src\script\py_task.h" />
     <ClInclude Include="..\src\script\py_tile.h" />
     <ClInclude Include="..\src\script\py_traverse.h" />

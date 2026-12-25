@@ -384,6 +384,9 @@
     <ClCompile Include="..\src\script\py_script.c">
       <Filter>Source Files\script</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\script\py_frame.c">
+      <Filter>Source Files\script</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\script\py_task.c">
       <Filter>Source Files\script</Filter>
     </ClCompile>
@@ -873,6 +876,9 @@
       <Filter>Header Files\script</Filter>
     </ClInclude>
     <ClInclude Include="..\src\script\py_region.h">
+      <Filter>Header Files\script</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\script\py_frame.h">
       <Filter>Header Files\script</Filter>
     </ClInclude>
     <ClInclude Include="..\src\script\py_task.h">
