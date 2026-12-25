@@ -357,24 +357,23 @@ static PyObject *pytask_call_method(void *func, PyTaskObject *self, PyObject *ar
     }
 }
 
-static uint32_t pytask_schedule(PyTaskObject *task, int prio, task_func_t code, 
+/* The class and its module. Not the repr(), which a script may have written */
+static PyObject *pytask_name(PyTaskObject *task)
+{
+    PyObject *module = PyType_GetModuleName(Py_TYPE(task));
+    PyErr_Clear();
+    PyObject *ret = (module && PyUnicode_Check(module))
+        ? PyUnicode_FromFormat("%U.%s", module, Py_TYPE(task)->tp_name)
+        : PyUnicode_FromString(Py_TYPE(task)->tp_name);
+    Py_XDECREF(module);
+    return ret;
+}
+
+static uint32_t pytask_schedule(PyTaskObject *task, const char *name, int prio, task_func_t code,
                                 void *arg, struct future *result, int flags)
 {
-    PyObject *repr = PyObject_Repr((PyObject*)task);
-    const char *str = repr ? PyUnicode_AsUTF8(repr) : NULL;
-    if(!str)
-        PyErr_Clear();
     char buff[256];
-    pf_snprintf(buff, sizeof(buff), "%s", str ? str : Py_TYPE(task)->tp_name);
-
-    const char *start = strchr(buff, '<');
-    const char *end = strchr(buff, ' ');
-    if(start && end && (end > start + 1)) {
-        size_t len = end - start;
-        memmove(buff, start + 1, len - 2);
-        buff[len - 2] = '\0';
-    }
-    Py_XDECREF(repr);
+    pf_snprintf(buff, sizeof(buff), "%s", name);
     if(task->create_seq == 0) {
         task->create_seq = ++s_create_seq;
     }
@@ -809,10 +808,14 @@ static PyObject *PyTask_pickle(PyTaskObject *self, PyObject *args, PyObject *kwa
      */
     uint64_t wake = (self->req.type == PYREQ_SLEEP) ? self->wake_tick : 0;
     uint32_t birth = (self->state == PYTASK_STATE_RUNNING) ? Sched_Birth(self->tid) : 0;
-    PyObject *small_stack = Py_BuildValue("(iKKKKI)", self->small_stack | (self->realtime << 1)
+    /* Last its name, as the class it is made from is still empty while a load makes it */
+    PyObject *name = pytask_name(self);
+    CHK_TRUE(name, fail_pickle);
+    PyObject *small_stack = Py_BuildValue("(iKKKKIN)", self->small_stack | (self->realtime << 1)
         | (self->view << 2) | (self->ui << 3) | (self->taken << 4), (unsigned long long)wake,
         (unsigned long long)self->sleep_order, (unsigned long long)self->block_seq,
-        (unsigned long long)self->create_seq, (unsigned)birth);
+        (unsigned long long)self->create_seq, (unsigned)birth, name);
+    CHK_TRUE(small_stack, fail_pickle);
     CHK_TRUE(small_stack, fail_pickle);
     status = ctx->pickle_obj(ctx->private_ctx, small_stack, ctx->stream);
     ctx->deferred_free(ctx->private_ctx, small_stack);
@@ -911,7 +914,8 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
     int word = 0;
     unsigned long long wake = 0, order = 0, block = 0, created = 0;
     unsigned birth = 0;
-    if(!PyArg_ParseTuple(small_stack, "iKKKKI", &word, &wake, &order, &block, &created, &birth)) {
+    const char *name;
+    if(!PyArg_ParseTuple(small_stack, "iKKKKIs", &word, &wake, &order, &block, &created, &birth, &name)) {
         ret->state = PYTASK_STATE_NOT_STARTED;
         Py_CLEAR(ret);
         goto fail_unpickle;
@@ -953,7 +957,7 @@ static PyObject *PyTask_unpickle(PyObject *cls, PyObject *args, PyObject *kwargs
             s_loaded_cap = cap;
         }
 
-        ret->tid = pytask_schedule(ret, 16, py_task, ret, NULL, flags);
+        ret->tid = pytask_schedule(ret, name, 16, py_task, ret, NULL, flags);
 
         if(ret->tid == NULL_TID) {
             PyErr_SetString(PyExc_RuntimeError, "Unable to start fiber for task.");
@@ -1016,7 +1020,12 @@ static PyObject *PyTask_run(PyTaskObject *self)
     if(self->view && self->poll)
         flags |= TASK_VIEW_STALE_OK;
 
-    self->tid = pytask_schedule(self, 16, py_task, self, NULL, flags);
+    PyObject *name = pytask_name(self);
+    const char *str = name ? PyUnicode_AsUTF8(name) : NULL;
+    if(!str)
+        PyErr_Clear();
+    self->tid = pytask_schedule(self, str ? str : Py_TYPE(self)->tp_name, 16, py_task, self, NULL, flags);
+    Py_XDECREF(name);
 
     if(self->tid == NULL_TID) {
         PyErr_SetString(PyExc_RuntimeError, "Unable to start fiber for task.");
