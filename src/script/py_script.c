@@ -2012,6 +2012,7 @@ static PyObject           *s_pf_start;
 
 /* The static types made ready in the running interpreter */
 static PyTypeObject       *s_types[MAX_TYPES];
+static PyTypeObject        s_unready[MAX_TYPES];
 static size_t              s_ntypes;
 static struct py_err_ctx  s_err_ctx = {false,};
 /* The game clock as last read, by whom, and how many times in a row */
@@ -8809,20 +8810,13 @@ static bool s_update_pf(PyObject *dict, PyObject *fresh, PyObject *saved_start)
     return true;
 }
 
-/* The interpreter has freed, or left behind, all that these pointed to */
+/* Each type is put back as it was before it was readied. The slots it inherited must go too: they
+ * would be taken for its own the next time, and its '__init__' would end the chain of those of its
+ * bases */
 static void s_forget_types(void)
 {
-    for(size_t i = 0; i < s_ntypes; i++) {
-        PyTypeObject *type = s_types[i];
-        type->tp_dict = NULL;
-        type->tp_bases = NULL;
-        type->tp_mro = NULL;
-        type->tp_cache = NULL;
-        type->tp_subclasses = NULL;
-        type->tp_weaklist = NULL;
-        type->tp_version_tag = 0;
-        type->tp_flags &= ~(Py_TPFLAGS_READY | Py_TPFLAGS_VALID_VERSION_TAG);
-    }
+    for(size_t i = 0; i < s_ntypes; i++)
+        *s_types[i] = s_unready[i];
     s_ntypes = 0;
 }
 
@@ -8831,6 +8825,7 @@ int S_ReadyType(PyTypeObject *type)
     if(type->tp_flags & Py_TPFLAGS_READY)
         return 0;
     assert(s_ntypes < MAX_TYPES);
+    s_unready[s_ntypes] = *type;
     int ret = PyType_Ready(type);
     if(ret == 0)
         s_types[s_ntypes++] = type;
