@@ -34,7 +34,7 @@
 
 import pf
 from common.constants import *
-import view_controller as vc
+from . import view_controller as vc
 
 class GameSettingsVC(vc.ViewController):
 

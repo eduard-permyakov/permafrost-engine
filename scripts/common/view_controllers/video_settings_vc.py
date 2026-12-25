@@ -34,8 +34,7 @@
 
 import pf
 from common.constants import *
-import view_controller as vc
-import sys
+from . import view_controller as vc
 
 
 def _gcd(a, b):
@@ -60,7 +59,6 @@ class VideoSettingsVC(vc.ViewController):
         self.__load_selection()
 
     def __load_selection(self):
-        err = None
         try:
             ar_saved = pf.settings_get("pf.video.aspect_ratio")
             ar_saved = tuple( (int(num)) for num in ar_saved )
@@ -104,8 +102,7 @@ class VideoSettingsVC(vc.ViewController):
             self.view.water_reflect_idx = int(water_reflect_saved == 0)
             self.__og_water_reflect_idx = int(water_reflect_saved == 0)
         except:
-            err = sys.exc_info()
-            raise err[0], err[1], err[2]
+            raise
 
     def __update_dirty_flag(self):
         if self.view.res_idx != self.__og_res_idx \

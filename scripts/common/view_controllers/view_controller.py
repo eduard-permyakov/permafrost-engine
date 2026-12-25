@@ -34,8 +34,7 @@
 
 from abc import ABCMeta, abstractmethod
 
-class ViewController:
-    __metaclass__ = ABCMeta 
+class ViewController(metaclass=ABCMeta):
 
     @abstractmethod
     def activate(self): pass 

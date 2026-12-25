@@ -42,8 +42,8 @@ class GameSettingsWindow(pf.Window):
 
     def __init__(self):
         vresx, vresy = (1920, 1080)
-        super(GameSettingsWindow, self).__init__("GameSettings", ((vresx - GameSettingsWindow.WIDTH)/2, 
-            (vresy - GameSettingsWindow.HEIGHT)/2, GameSettingsWindow.WIDTH, GameSettingsWindow.HEIGHT), 0, (vresx, vresy))
+        super(GameSettingsWindow, self).__init__("GameSettings", ((vresx - GameSettingsWindow.WIDTH)//2, 
+            (vresy - GameSettingsWindow.HEIGHT)//2, GameSettingsWindow.WIDTH, GameSettingsWindow.HEIGHT), 0, (vresx, vresy))
         self.hb_idx = 0
         self.dirty = False
 

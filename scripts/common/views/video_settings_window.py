@@ -42,8 +42,8 @@ class VideoSettingsWindow(pf.Window):
 
     def __init__(self):
         vresx, vresy = (1920, 1080)
-        super(VideoSettingsWindow, self).__init__("VideoSettings", ((vresx - VideoSettingsWindow.WIDTH)/2, 
-            (vresy - VideoSettingsWindow.HEIGHT)/2, VideoSettingsWindow.WIDTH, VideoSettingsWindow.HEIGHT), 0, (vresx, vresy))
+        super(VideoSettingsWindow, self).__init__("VideoSettings", ((vresx - VideoSettingsWindow.WIDTH)//2, 
+            (vresy - VideoSettingsWindow.HEIGHT)//2, VideoSettingsWindow.WIDTH, VideoSettingsWindow.HEIGHT), 0, (vresx, vresy))
 
         self.ar_idx = 0
         self.ar_opts = [
@@ -57,8 +57,8 @@ class VideoSettingsWindow(pf.Window):
         self.res_idx = 0
         self.res_opts = [ 
             (nx, ny), 
-            (nx * 3/4, ny * 3/4),
-            (nx / 2, ny / 2),
+            (nx * 3//4, ny * 3//4),
+            (nx // 2, ny // 2),
         ]
         self.res_opt_strings = ["{}:{}".format(int(opt[0]), int(opt[1])) for opt in self.res_opts]
 

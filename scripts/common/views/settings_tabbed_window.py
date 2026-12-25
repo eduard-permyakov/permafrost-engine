@@ -49,7 +49,7 @@ class SettingsTabbedWindow(pf.Window):
     def __init__(self):
         vresx, vresy = (1920, 1080)
 
-        dims = ((vresx - SettingsTabbedWindow.WIDTH)/2, (vresy - SettingsTabbedWindow.HEIGHT)/2, 
+        dims = ((vresx - SettingsTabbedWindow.WIDTH)//2, (vresy - SettingsTabbedWindow.HEIGHT)//2, 
             SettingsTabbedWindow.WIDTH, SettingsTabbedWindow.HEIGHT)
         super(SettingsTabbedWindow, self).__init__("Settings", dims, 
             pf.NK_WINDOW_NO_SCROLLBAR | pf.NK_WINDOW_MOVABLE | pf.NK_WINDOW_BORDER | pf.NK_WINDOW_TITLE | pf.NK_WINDOW_CLOSABLE, (vresx, vresy))
@@ -60,7 +60,7 @@ class SettingsTabbedWindow(pf.Window):
         self.child_windows = []
 
     def push_child(self, label, window):
-        assert isinstance(label, basestring)
+        assert isinstance(label, str)
         assert isinstance(window, pf.Window)
 
         self.labels.append(label) 

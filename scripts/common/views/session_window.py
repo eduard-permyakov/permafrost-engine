@@ -42,7 +42,7 @@ class SessionWindow(pf.Window):
     def __init__(self):
         vresx, vresy = (1920, 1080)
         super(SessionWindow, self).__init__("Session",
-            (vresx / 2 - SessionWindow.WINDOW_WIDTH/ 2, vresy / 2 - SessionWindow.WINDOW_HEIGHT / 2, 
+            (vresx // 2 - SessionWindow.WINDOW_WIDTH // 2, vresy // 2 - SessionWindow.WINDOW_HEIGHT // 2, 
             SessionWindow.WINDOW_WIDTH, SessionWindow.WINDOW_HEIGHT), 
             pf.NK_WINDOW_BORDER | pf.NK_WINDOW_NO_SCROLLBAR | pf.NK_WINDOW_TITLE | pf.NK_WINDOW_CLOSABLE, (vresx, vresy))
         self.filestring = pf.get_basedir()

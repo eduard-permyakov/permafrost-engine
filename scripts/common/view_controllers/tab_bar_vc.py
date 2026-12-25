@@ -33,7 +33,7 @@
 #
 
 import pf
-import view_controller
+from . import view_controller
 
 class TabBarVC(view_controller.ViewController):
 
@@ -53,7 +53,7 @@ class TabBarVC(view_controller.ViewController):
 
     def push_child(self, label, vc):
         assert isinstance(vc, view_controller.ViewController)
-        assert isinstance(label, basestring)
+        assert isinstance(label, str)
         self.__children.append(vc)
         self.view.push_child(label, vc.view)
 

@@ -62,7 +62,7 @@ class Menu(pf.Window):
     def __init__(self):
         vresx, vresy = (1920, 1080)
         super(Menu, self).__init__("Menu", 
-            (vresx / 2 - Menu.WINDOW_WIDTH/ 2, vresy / 2 - Menu.WINDOW_HEIGHT / 2, Menu.WINDOW_WIDTH, Menu.WINDOW_HEIGHT), 
+            (vresx // 2 - Menu.WINDOW_WIDTH // 2, vresy // 2 - Menu.WINDOW_HEIGHT // 2, Menu.WINDOW_WIDTH, Menu.WINDOW_HEIGHT), 
             pf.NK_WINDOW_BORDER | pf.NK_WINDOW_NO_SCROLLBAR, (vresx, vresy),
             resize_mask = pf.ANCHOR_X_CENTER | pf.ANCHOR_Y_CENTER)
 

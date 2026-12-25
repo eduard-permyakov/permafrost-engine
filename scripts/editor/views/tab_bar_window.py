@@ -52,7 +52,7 @@ class TabBarWindow(pf.Window):
         self.child_windows = []
 
     def push_child(self, label, window):
-        assert isinstance(label, basestring)
+        assert isinstance(label, str)
         assert isinstance(window, pf.Window)
 
         self.labels.append(label) 

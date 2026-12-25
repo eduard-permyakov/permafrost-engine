@@ -684,7 +684,7 @@ def save_scene(filename):
             if "idle" in meta_dict:
                 scenefile.write("   idle_clip string {0}\n".format(meta_dict["idle"]))
             if "sel_radius" in meta_dict:
-                scenefile.write("   selection_radius float {0}\n".format(obj.selection_radius))
+                scenefile.write("   selection_radius float {0:.6f}\n".format(obj.selection_radius))
             if "class" in meta_dict:
                 scenefile.write("   class string {0}\n".format(meta_dict["class"]))
             if "construct_args" in meta_dict:
@@ -694,7 +694,7 @@ def save_scene(filename):
                         type = "int" 
                     elif isinstance(arg, float):
                         type = "float"
-                    elif isinstance(arg, basestring):
+                    elif isinstance(arg, str):
                         type = "string"
                     else:
                         raise ValueError("Constructor arguments must be of type int, float, or basestring")
