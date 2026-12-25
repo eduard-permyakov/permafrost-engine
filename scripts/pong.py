@@ -78,7 +78,7 @@ BALL_SPEED = 5.0
 obelisks = []
 
 # top, bot border
-for i in range(-FIELD_WIDTH/2, FIELD_WIDTH/2, 4):
+for i in range(-FIELD_WIDTH//2, FIELD_WIDTH//2, 4):
     top = pf.Entity("assets/models/props", "obelisk_2.pfobj", "border")
     top.pos = (-FIELD_HEIGHT/2.0, 0.0, i)
     obelisks += [top]
@@ -88,7 +88,7 @@ for i in range(-FIELD_WIDTH/2, FIELD_WIDTH/2, 4):
     obelisks += [bot]
 
 # left, right border
-for i in range(-FIELD_HEIGHT/2, FIELD_HEIGHT/2, 4):
+for i in range(-FIELD_HEIGHT//2, FIELD_HEIGHT//2, 4):
     left = pf.Entity("assets/models/props", "obelisk_2.pfobj", "border")
     left.pos = (i, 0.0, -FIELD_WIDTH/2.0)
     obelisks += [left]
