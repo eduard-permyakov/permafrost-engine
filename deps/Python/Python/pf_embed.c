@@ -4,7 +4,9 @@
 #include "pf_embed.h"
 #include "marshal.h"
 #include "pycore_initconfig.h"    // _PyStatus_OK()
+#include "pycore_interp.h"
 #include "pycore_object.h"
+#include "pycore_pystate.h"       // _PyInterpreterState_GET()
 #include "pycore_pf_embed.h"
 #include "pycore_pyhash.h"        // _Py_HashBytes()
 
@@ -91,6 +93,16 @@ _PyPF_SourceLine(PyObject *filename, int lineno)
     if (ret == NULL) {
         PyErr_Clear();
     }
+    return ret;
+}
+
+PyObject *
+_PyPF_TupleIter(PyObject *iter)
+{
+    PyObject *items = iter != NULL ? PySequence_Tuple(iter) : NULL;
+    PyObject *ret = items != NULL ? PyObject_GetIter(items) : NULL;
+    Py_XDECREF(items);
+    Py_XDECREF(iter);
     return ret;
 }
 
@@ -241,7 +253,8 @@ spec_in_dir(PyObject *name, PyObject *tail, PyObject *dir, int package)
         ret = PyErr_Occurred() ? NULL : Py_NewRef(Py_None);
         goto done;
     }
-    spec_type = PyImport_ImportModuleAttrString("_frozen_importlib", "ModuleSpec");
+    PyObject *importlib = _PyInterpreterState_GET()->imports.importlib;
+    spec_type = PyObject_GetAttrString(importlib, "ModuleSpec");
     PyObject *importer = PyImport_ImportModuleAttrString("_pf_embed", "ScriptImporter");
     if (spec_type != NULL && importer != NULL) {
         spec = PyObject_CallFunctionObjArgs(spec_type, name, importer, NULL);

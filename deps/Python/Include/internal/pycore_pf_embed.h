@@ -10,6 +10,10 @@
 extern PyStatus _PyPF_InitImporter(PyThreadState *tstate);
 extern PyStatus _PyPF_InitStreams(PyThreadState *tstate);
 
+/* In place of an iterator of a type of its own, which could not be saved: one
+ * over a tuple of what it gives. Steals the iterator, which may be NULL */
+extern PyObject *_PyPF_TupleIter(PyObject *iter);
+
 /* A line of a source file with its newline, a new reference; NULL without an
  * exception when the embedder has no such file or line */
 extern PyObject *_PyPF_SourceLine(PyObject *filename, int lineno);

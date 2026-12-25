@@ -11,6 +11,7 @@
 #include "pycore_opcode_metadata.h" // _PyOpcode_Caches
 #include "pycore_opcode_utils.h"  // RESUME_AT_FUNC_START
 #include "pycore_optimizer.h"     // _Py_ExecutorDetach
+#include "pycore_pf_embed.h"      // _PyPF_TupleIter()
 #include "pycore_pymem.h"         // _PyMem_FreeDelayed()
 #include "pycore_pystate.h"       // _PyInterpreterState_GET()
 #include "pycore_setobject.h"     // _PySet_NextEntry()
@@ -1501,7 +1502,7 @@ code_positionsiterator(PyObject *self, PyObject* Py_UNUSED(args))
     pi->pi_code = (PyCodeObject*)Py_NewRef(code);
     _PyCode_InitAddressRange(code, &pi->pi_range);
     pi->pi_offset = pi->pi_range.ar_end;
-    return (PyObject*)pi;
+    return _PyPF_TupleIter((PyObject*)pi);
 }
 
 
@@ -2721,14 +2722,14 @@ static PyObject *
 code_linesiterator(PyObject *self, PyObject *Py_UNUSED(args))
 {
     PyCodeObject *code = _PyCodeObject_CAST(self);
-    return (PyObject *)new_linesiterator(code);
+    return _PyPF_TupleIter((PyObject *)new_linesiterator(code));
 }
 
 static PyObject *
 code_branchesiterator(PyObject *self, PyObject *Py_UNUSED(args))
 {
     PyCodeObject *code = _PyCodeObject_CAST(self);
-    return _PyInstrumentation_BranchesIterator(code);
+    return _PyPF_TupleIter(_PyInstrumentation_BranchesIterator(code));
 }
 
 /*[clinic input]

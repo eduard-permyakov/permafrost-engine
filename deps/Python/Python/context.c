@@ -7,6 +7,7 @@
 #include "pycore_hamt.h"
 #include "pycore_initconfig.h"    // _PyStatus_OK()
 #include "pycore_object.h"
+#include "pycore_pf_embed.h"      // _PyPF_TupleIter()
 #include "pycore_pyatomic_ft_wrappers.h" // FT_ATOMIC_LOAD_INT_RELAXED()
 #include "pycore_pyerrors.h"
 #include "pycore_pystate.h"       // _PyThreadState_GET()
@@ -594,7 +595,7 @@ context_tp_iter(PyObject *op)
 {
     PyContext *self = _PyContext_CAST(op);
     PyHamtObject *vars = context_get_vars(self);
-    PyObject *res = _PyHamt_NewIterKeys(vars);
+    PyObject *res = _PyPF_TupleIter(_PyHamt_NewIterKeys(vars));
     Py_DECREF(vars);
     return res;
 }
@@ -726,7 +727,7 @@ _contextvars_Context_items_impl(PyContext *self)
 /*[clinic end generated code: output=fa1655c8a08502af input=00db64ae379f9f42]*/
 {
     PyHamtObject *vars = context_get_vars(self);
-    PyObject *res = _PyHamt_NewIterItems(vars);
+    PyObject *res = _PyPF_TupleIter(_PyHamt_NewIterItems(vars));
     Py_DECREF(vars);
     return res;
 }
@@ -743,7 +744,7 @@ _contextvars_Context_keys_impl(PyContext *self)
 /*[clinic end generated code: output=177227c6b63ec0e2 input=114b53aebca3449c]*/
 {
     PyHamtObject *vars = context_get_vars(self);
-    PyObject *res = _PyHamt_NewIterKeys(vars);
+    PyObject *res = _PyPF_TupleIter(_PyHamt_NewIterKeys(vars));
     Py_DECREF(vars);
     return res;
 }
@@ -760,7 +761,7 @@ _contextvars_Context_values_impl(PyContext *self)
 /*[clinic end generated code: output=d286dabfc8db6dde input=ce8075d04a6ea526]*/
 {
     PyHamtObject *vars = context_get_vars(self);
-    PyObject *res = _PyHamt_NewIterValues(vars);
+    PyObject *res = _PyPF_TupleIter(_PyHamt_NewIterValues(vars));
     Py_DECREF(vars);
     return res;
 }
