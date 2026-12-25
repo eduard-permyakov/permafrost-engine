@@ -95,8 +95,10 @@ Lback LABEL DWORD
 sched_switch_ctx ENDP
 
 sched_task_exit_trampoline PROC
+    ; The stack of a call: it is aligned here, and has the callee's room for its register arguments
+    sub rsp, 20h
     mov rcx, rax
-    jmp sched_task_exit
+    call sched_task_exit
 sched_task_exit_trampoline ENDP
 
 _TEXT ENDS

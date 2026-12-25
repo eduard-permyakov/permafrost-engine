@@ -105,8 +105,10 @@ Lback:
 .global sched_task_exit_trampoline
 
 sched_task_exit_trampoline:
+   # The stack of a call: it is aligned here, and has the callee's room for its register arguments
+   sub $0x20, %rsp
    mov %rax, %rcx
-   jmp sched_task_exit
+   call sched_task_exit
 
 #else // System V ABI
 
@@ -155,9 +157,10 @@ Lback:
 #.type sched_task_exit_trampoline, @function
 
 sched_task_exit_trampoline:
+   # The stack of a call, which is aligned here
    movq %rax, %rdi
    movq %rdx, %rsi
-   jmp sched_task_exit
+   call sched_task_exit
 
 #endif
 
