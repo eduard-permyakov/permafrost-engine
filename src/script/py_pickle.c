@@ -327,7 +327,7 @@ static const char *s_prelude =
     "    def f[T, *Ts, **P](): pass\n"
     "    return (A,) + f.__type_params__\n"
     "def const_evaluator():\n"
-    "    return _typing.TypeVar('T', default=int).evaluate_default\n"
+    "    return type(tdefs()[1])('T', default=int).evaluate_default\n"
     "def abc_data():\n"
     "    class C(object): pass\n"
     "    _abc._abc_init(C)\n"
@@ -1312,6 +1312,12 @@ static bool l_type_shell(struct lod *l)
     PyObject *attrs = l_full(l);
     if(l->failed)
         goto out;
+    for(Py_ssize_t i = 0; attrs && i < (PyTuple_CheckExact(attrs) ? PyTuple_GET_SIZE(attrs) : 1); i++) {
+        if(!PyTuple_CheckExact(attrs) || !PyUnicode_CheckExact(PyTuple_GET_ITEM(attrs, i))) {
+            corrupt(l, "the attributes of a class are not names");
+            goto out;
+        }
+    }
 
     ns = Py_BuildValue("{sOsO}", "__slots__", slots, "__module__", name);
     if(!ns || (attrs && PyDict_SetItemString(ns, "__static_attributes__", attrs)))
@@ -1577,7 +1583,7 @@ static PyObject *l_full(struct lod *l)
     while(idx > 0 && vec_AT(&l->objs, idx - 1) != ret) {
         idx--;
     }
-    if(idx == 0 || !l_fill(l, idx - 1)) {
+    if(idx == 0 || l->state[idx - 1] != QUEUED || !l_fill(l, idx - 1)) {
         corrupt(l, "an object could not be filled");
         return NULL;
     }
@@ -1802,7 +1808,9 @@ static bool l_tuple_fill(struct lod *l, PyObject *obj)
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(obj); i++) {
         PyObject *val;
         CHK(l_ref(l, &val));
-        PyTuple_SET_ITEM(obj, i, Py_XNewRef(val));
+        if(!val)
+            return corrupt(l, "a tuple misses an item");
+        PyTuple_SET_ITEM(obj, i, Py_NewRef(val));
     }
     return true;
 }
@@ -1920,7 +1928,10 @@ static bool l_pairs(struct lod *l, PyObject *obj, enum pend_what what)
         for(; n > 0; n--) {
             PyObject *key = l_obj(l);
             PyObject *value = key ? l_obj(l) : NULL;
-            CHK(value && !PyDict_SetItem(obj, key, value));
+            CHK(value);
+            if(key_class(key) != 0)
+                return corrupt(l, "a dict has keys of another sort than it says");
+            CHK(!PyDict_SetItem(obj, key, value));
         }
         return true;
     }
@@ -2177,6 +2188,8 @@ static bool l_set_fill(struct lod *l, PyObject *obj)
         CHK(key);
         if(n == used)
             return corrupt(l, "a set has too many entries");
+        if(class == 0 && key_class(key) != 0)
+            return corrupt(l, "a set has entries of another sort than it says");
         items[n++] = key;
     }
     struct pend *p = &l->pend[at];
@@ -3307,7 +3320,7 @@ static const struct kind s_kinds[] = {
     {"~builtin_function_or_method", "len", 0, NULL, s_cfunc_shell, l_cfunc_shell, NULL, NULL, true},
     {"~member_descriptor", "Slot.a", sizeof(PyMemberDescrObject), FIELDS(M(F_OPT, PyMemberDescrObject, d_common.d_qualname)),
         s_member_shell, l_member_shell, NULL, NULL, false},
-    {"~builtin_method", "_sre.compile('', 0, [1], 0, {}, ()).match", 0, NULL, s_cfunc_shell, l_cfunc_shell, NULL, NULL,
+    {"~builtin_method", "array.array('b').extend", 0, NULL, s_cfunc_shell, l_cfunc_shell, NULL, NULL,
         true},
     PLAIN("~method", "Seq().__len__", PyMethodObject, M(F_OBJ, PyMethodObject, im_func),
         M(F_OBJ, PyMethodObject, im_self), M(F_FUNC, PyMethodObject, vectorcall)),
@@ -3327,7 +3340,7 @@ static const struct kind s_kinds[] = {
     PLAIN("~mappingproxy", "Seq.__dict__", mappingproxyobject, M(F_OBJ, mappingproxyobject, mapping)),
     {"~module", "sys", sizeof(PyModuleObject), FIELDS(M(F_OBJ, PyModuleObject, md_dict),
         M(F_OPT, PyModuleObject, md_name)), s_module_shell, l_module_shell, NULL, NULL, false},
-    PLAIN("~SimpleNamespace", "_types.SimpleNamespace()", _PyNamespaceObject, M(F_OBJ, _PyNamespaceObject, ns_dict)),
+    PLAIN("~SimpleNamespace", "type(sys.implementation)()", _PyNamespaceObject, M(F_OBJ, _PyNamespaceObject, ns_dict)),
 
     /* Frames */
     {"~generator", "closed(gen())", 0, NULL, s_gen_shell, l_gen_shell, s_gen_fill, l_frame_fill, false},
@@ -4840,10 +4853,16 @@ PyObject *S_UnpickleObjgraph(SDL_RWops *stream)
     return load(stream, false);
 }
 
-/* What abc.get_cache_token gives, by which others know that their caches are out of date */
+/* What abc.get_cache_token gives, by which others know that their caches are out of date. The
+ * module of C is not in every build: that of Python has the count in a class
+ */
 static uint64_t *abc_counter(void)
 {
-    return &((_abcmodule_state*)PyModule_GetState(PyDict_GetItemString(s_helpers, "_abc")))->abc_invalidation_counter;
+    static uint64_t none;
+    PyObject *module = PyDict_GetItemString(s_helpers, "_abc");
+    if(!module || !PyModule_Check(module))
+        return &none;
+    return &((_abcmodule_state*)PyModule_GetState(module))->abc_invalidation_counter;
 }
 
 bool S_PickleSession(PyObject *extra, SDL_RWops *stream)
