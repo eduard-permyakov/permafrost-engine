@@ -3197,9 +3197,11 @@ static PyObject *PyPf_give_way(PyObject *self, PyObject *args)
         PyErr_SetString(PyExc_TypeError, "Argument must be an integer: the slice's bound of work.");
         return NULL;
     }
-    if(!S_Task_GiveWay(bound))
-        Py_RETURN_FALSE;
-    Py_RETURN_TRUE;
+    bool gave = S_Task_GiveWay(bound);
+    /* A task killed while it was parked here ends on the exception it resumes with */
+    if(PyErr_Occurred())
+        return NULL;
+    return PyBool_FromLong(gave);
 }
 
 static PyObject *PyPf_sim_bound(PyObject *self)
