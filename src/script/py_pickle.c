@@ -43,6 +43,21 @@
 #define Py_BUILD_CORE
 #endif
 
+#include <Python.h> /* Must be first */
+
+/* The interpreter's tables of its instructions are hidden in its library: a copy of our own */
+#define _PyOpcode_num_popped        pypickle_num_popped
+#define _PyOpcode_num_pushed        pypickle_num_pushed
+#define _PyOpcode_opcode_metadata   pypickle_opcode_metadata
+#define _PyOpcode_macro_expansion   pypickle_macro_expansion
+#define _PyOpcode_OpName            pypickle_OpName
+#define _PyOpcode_Caches            pypickle_Caches
+#define _PyOpcode_Deopt             pypickle_Deopt
+#define _PyOpcode_PseudoTargets     pypickle_PseudoTargets
+#define NEED_OPCODE_METADATA
+#include <internal/pycore_opcode_metadata.h>
+#undef NEED_OPCODE_METADATA
+
 #include "py_pickle.h"
 #include "private_types.h"
 #include "py_frame.h"
@@ -1211,6 +1226,17 @@ static bool s_fill(struct sav *s, uint32_t idx)
 
 /* LOADING ------------------------------------------------------------------*/
 
+static PyObject *str_of(struct lod *l, int kind, const void *data, size_t len)
+{
+    for(size_t i = 0; kind == 4 && i < len; i++) {
+        if(((const uint32_t*)data)[i] > 0x10ffff) {
+            corrupt(l, "a string has a character that is none");
+            return NULL;
+        }
+    }
+    return PyUnicode_FromKindAndData(kind, data, len);
+}
+
 static PyObject *l_str(struct lod *l, bool interned)
 {
     uint64_t head = r_uint(l);
@@ -1221,15 +1247,15 @@ static PyObject *l_str(struct lod *l, bool interned)
     CHK_NULL(!l->failed);
 
     PyObject *ret;
-    unsigned char local[256];
+    _Alignas(uint32_t) unsigned char local[256];
     if(len * kind <= sizeof(local)) {
         CHK_NULL(r_raw(l, local, len * kind));
-        ret = PyUnicode_FromKindAndData(kind, local, len);
+        ret = str_of(l, kind, local, len);
     }else{
         unsigned char *data = PF_MALLOC(len * kind);
         if(!data)
             return PyErr_NoMemory();
-        ret = r_raw(l, data, len * kind) ? PyUnicode_FromKindAndData(kind, data, len) : NULL;
+        ret = r_raw(l, data, len * kind) ? str_of(l, kind, data, len) : NULL;
         PF_FREE(data);
     }
     if(ret && interned)
@@ -2342,6 +2368,23 @@ static bool all_str(PyObject *tuple)
     return true;
 }
 
+/* The interpreter walks the instructions by the lengths that its table gives them */
+static bool code_whole(PyObject *code)
+{
+    const unsigned char *bytes = (const unsigned char*)PyBytes_AS_STRING(code);
+    Py_ssize_t n = PyBytes_GET_SIZE(code) / sizeof(_Py_CODEUNIT), i = 0;
+    while(i < n) {
+        int op = bytes[i * sizeof(_Py_CODEUNIT)], arg = bytes[i * sizeof(_Py_CODEUNIT) + 1];
+        if(!_PyOpcode_opcode_metadata[op].valid_entry || _PyOpcode_Deopt[op] != op)
+            return false;
+        /* No swap with nothing: this reaches below the stack */
+        if(op == SWAP && arg == 0 && !(i > 0 && bytes[(i - 1) * sizeof(_Py_CODEUNIT)] == EXTENDED_ARG))
+            return false;
+        i += 1 + _PyOpcode_Caches[op];
+    }
+    return n > 0 && i == n && PyBytes_GET_SIZE(code) % sizeof(_Py_CODEUNIT) == 0;
+}
+
 static PyObject *l_code_shell(struct lod *l, PyTypeObject *type)
 {
     (void)type;
@@ -2351,6 +2394,10 @@ static PyObject *l_code_shell(struct lod *l, PyTypeObject *type)
     PyObject *code = r_bytes(l), *none = PyTuple_New(0);
     if(!code || !none)
         goto out;
+    if(!code_whole(code)) {
+        corrupt(l, "a code object's instructions are wrong");
+        goto out;
+    }
     for(size_t i = 0; i < ARR_SIZE(nums); i++) {
         nums[i] = r_int(l);
     }
