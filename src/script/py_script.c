@@ -5799,7 +5799,7 @@ static PyObject *PyPf_get_files_in_dir(PyObject *self, PyObject *args)
         struct file *curr = &files[i];
         if(curr->is_dir)
             continue;
-        PyObject *str = PyUnicode_FromString(curr->name);
+        PyObject *str = PyUnicode_DecodeFSDefault(curr->name);
         if(!str) {
             Py_CLEAR(ret);
             break;
@@ -8825,6 +8825,8 @@ int S_ReadyType(PyTypeObject *type)
     if(type->tp_flags & Py_TPFLAGS_READY)
         return 0;
     assert(s_ntypes < MAX_TYPES);
+    /* Its bases were through here before it, or they would not be put back */
+    assert(!type->tp_base || (type->tp_base->tp_flags & Py_TPFLAGS_READY));
     s_unready[s_ntypes] = *type;
     int ret = PyType_Ready(type);
     if(ret == 0)

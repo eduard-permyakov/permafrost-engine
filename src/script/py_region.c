@@ -224,7 +224,7 @@ static PyTypeObject PyRegion_type = {
     0,                         /* tp_descr_get */
     0,                         /* tp_descr_set */
     0,                         /* tp_dictoffset */
-    PyRegion_init,                         /* tp_init */
+    PyRegion_init,             /* tp_init */
     0,                         /* tp_alloc */
     PyRegion_new,              /* tp_new */
 };

@@ -194,7 +194,7 @@ static PyTypeObject PyPerfInfo_type = {
     0,                              /* tp_descr_get */
     0,                              /* tp_descr_set */
     0,                              /* tp_dictoffset */
-    PyPerfInfo_init,                              /* tp_init */
+    PyPerfInfo_init,                /* tp_init */
     0,                              /* tp_alloc */
     PyPerfInfo_new,                 /* tp_new */
 };
