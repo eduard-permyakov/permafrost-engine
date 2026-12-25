@@ -51,7 +51,7 @@ Download the free demo on [Steam](https://store.steampowered.com/app/1309720/EVE
 * Water rendering (including reflection, refraction, soft edge effects)
 * Programmatic synthesis of textures using the Image Quilting algorithm
 * Aperiodic tiling of the map plane using the Wang Tiling algorithm
-* Engine internals exposed to Python 2.7 for scripting
+* Engine internals exposed to Python 3.15 for scripting
 * Embedded interactive Python console
 * Event system
 * UI framework (Nuklear-based)
@@ -100,7 +100,7 @@ Download the free demo on [Steam](https://store.steampowered.com/app/1309720/EVE
 
 * SDL2 2.30.0
 * GLEW 2.3.1
-* python 2.7.17
+* python 3.15.3
 * openal-soft 1.21.1
 * mi-malloc 2.2.3
 * stb_image.h, stb_image_resize.h
