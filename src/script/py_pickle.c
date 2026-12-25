@@ -84,7 +84,7 @@
  * Objects that every new interpreter has are written by name.
  */
 
-#define FORMAT_VERSION      1
+#define FORMAT_VERSION      2
 #define BLOCK_SIZE          (64 * 1024)
 #define SMALL_MIN           (-_PY_NSMALLNEGINTS)
 #define SMALL_MAX           (_PY_NSMALLPOSINTS - 1)
@@ -899,12 +899,14 @@ static bool s_type_shell(struct sav *s, PyTypeObject *type)
     for(Py_ssize_t i = 0; i < nslots; i++) {
         CHK(s_ref(s, PyTuple_GET_ITEM(ht->ht_slots, i)));
     }
-    /* The layout of the instances' attributes is made from these */
-    PyObject *attrs;
-    CHK(PyDict_GetItemStringRef(type->tp_dict, "__static_attributes__", &attrs) >= 0);
-    bool ret = s_full(s, attrs && PyTuple_CheckExact(attrs) ? attrs : NULL);
-    Py_XDECREF(attrs);
-    CHK(ret);
+    /* The places of the instances' attributes. Of a class with many instances, which all
+     * exist before the first gets its attributes, there would be no room left for them */
+    PyDictKeysObject *keys = type->tp_flags & Py_TPFLAGS_INLINE_VALUES ? ht->ht_cached_keys : NULL;
+    Py_ssize_t nkeys = keys ? keys->dk_nentries : 0;
+    CHK(w_uint(s, nkeys));
+    for(Py_ssize_t i = 0; i < nkeys; i++) {
+        CHK(s_ref(s, DK_UNICODE_ENTRIES(keys)[i].me_key));
+    }
 
     return s_memoise(s, (PyObject*)type, QUEUED) && s_memoise(s, type->tp_dict, DONE);
 }
@@ -1334,7 +1336,7 @@ static bool l_type_shell(struct lod *l)
         return corrupt(l, "a class is not one");
 
     Py_ssize_t n = r_count(l, 8);
-    PyObject *type = NULL, *slots = NULL, *ns = NULL, *hidden = NULL, *args = NULL;
+    PyObject *type = NULL, *slots = NULL, *attrs = NULL, *ns = NULL, *hidden = NULL, *args = NULL;
     PyObject *bases = l->failed || n > INT16_MAX ? NULL : PyTuple_New(n);
     if(!bases)
         return corrupt(l, "a class has too many bases");
@@ -1358,18 +1360,26 @@ static bool l_type_shell(struct lod *l)
     }
     if(((extra & 1) && !append_str(slots, "__dict__")) || ((extra & 2) && !append_str(slots, "__weakref__")))
         goto out;
-    PyObject *attrs = l_full(l);
-    if(l->failed)
+    n = r_count(l, 8);
+    attrs = l->failed ? NULL : PyTuple_New(n);
+    if(!attrs)
         goto out;
-    for(Py_ssize_t i = 0; attrs && i < (PyTuple_CheckExact(attrs) ? PyTuple_GET_SIZE(attrs) : 1); i++) {
-        if(!PyTuple_CheckExact(attrs) || !PyUnicode_CheckExact(PyTuple_GET_ITEM(attrs, i))) {
+    for(Py_ssize_t i = 0; i < n; i++) {
+        PyObject *attr = l_obj(l);
+        if(!attr || !PyUnicode_CheckExact(attr)) {
             corrupt(l, "the attributes of a class are not names");
             goto out;
         }
+        /* A name whose hash is not known yet gets no place */
+        if(PyObject_Hash(attr) == -1)
+            goto out;
+        PyTuple_SET_ITEM(attrs, i, Py_NewRef(attr));
     }
 
+    /* The interpreter gives these names their places; the class's own tuple comes with its contents */
     ns = Py_BuildValue("{sO}", "__module__", name);
-    if(!ns || (!(extra & 4) && PyDict_SetItemString(ns, "__slots__", slots)) || (attrs && PyDict_SetItemString(ns, "__static_attributes__", attrs)))
+    if(!ns || (!(extra & 4) && PyDict_SetItemString(ns, "__slots__", slots)) 
+    || (n > 0 && PyDict_SetItemString(ns, "__static_attributes__", attrs)))
         goto out;
     hidden = PyList_New(0);
     args = PyTuple_Pack(3, name, bases, ns);
@@ -1386,6 +1396,7 @@ out:
     Py_XDECREF(args);
     Py_XDECREF(hidden);
     Py_XDECREF(ns);
+    Py_XDECREF(attrs);
     Py_XDECREF(slots);
     Py_DECREF(bases);
     CHK(type);
