@@ -346,11 +346,11 @@ struct ev_waiters{
 #define HEAP_SEQ_SPAN           (65536)
 #define HEAP_SEQ_FIRST          (HEAP_SEQ_SPAN / 2)
 /* Script task slices a tick window runs and the work they may do, in the
- * bytecode instructions they ran, counted that way and never by time: two
+ * functions they entered and the loops they went round, never by time: two
  * ticks in three run a window (G_SimTickScripted), each with half the third's
  */
 #define SCRIPT_TICK_SLICES      (36)
-#define SCRIPT_TICK_WORK        (60000)
+#define SCRIPT_TICK_WORK        (8000)
 /* Ticks in a row left with work over per step the window's budget grows by, and its most steps */
 #define SCRIPT_BACKLOG_TICKS    (30)
 #define SCRIPT_BACKLOG_MAX      (8)
