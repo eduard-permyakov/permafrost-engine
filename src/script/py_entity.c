@@ -484,7 +484,7 @@ static PyTypeObject PyEntity_type = {
     0,                         /* tp_descr_get */
     0,                         /* tp_descr_set */
     0,                         /* tp_dictoffset */
-    PyEntity_init,                         /* tp_init */
+    PyEntity_init,             /* tp_init */
     0,                         /* tp_alloc */
     PyEntity_new,              /* tp_new */
 };
