@@ -674,6 +674,23 @@ bool S_File_Check(PyObject *obj)
     return Py_IS_TYPE(obj, &PyFileObj_type);
 }
 
+PyObject *S_File_ReadSource(const char *path, void *arg)
+{
+    FILE *fp = open_allowed(path, 'r', false);
+    if(!fp)
+        return NULL;
+
+    PyObject *ret = NULL;
+    long size;
+    if(0 == fseek(fp, 0, SEEK_END) && (size = ftell(fp)) >= 0 && 0 == fseek(fp, 0, SEEK_SET)) {
+        ret = PyBytes_FromStringAndSize(NULL, size);
+        if(ret && fread(PyBytes_AS_STRING(ret), 1, size, fp) != (size_t)size)
+            Py_CLEAR(ret);
+    }
+    fclose(fp);
+    return ret;
+}
+
 FILE *S_File_FP(PyObject *obj)
 {
     assert(S_File_Check(obj));

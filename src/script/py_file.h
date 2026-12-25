@@ -47,5 +47,9 @@ bool S_File_Init(void);
 bool S_File_Check(PyObject *obj);
 /* NULL once the file is closed */
 FILE *S_File_FP(PyObject *obj);
+/* The contents of a file that open() would read, as bytes. NULL without an
+ * exception when there is none: the read_source of PyPF_Embed.
+ */
+PyObject *S_File_ReadSource(const char *path, void *arg);
 
 #endif

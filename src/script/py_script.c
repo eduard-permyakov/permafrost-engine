@@ -37,6 +37,7 @@
 #define MEM_FILE_SUB MEM_SUB_SCRIPT_DISPATCH
 
 #include <Python.h> /* Must be included first */
+#include <pf_embed.h>
 #include <frameobject.h>
 #include <marshal.h>
 
@@ -8734,59 +8735,24 @@ static bool s_init_pf(void)
     return true;
 }
 
-static bool s_config_append_path(PyConfig *config, const char *path)
+/* Cut off from the system but for the files that open() is let into */
+static bool s_init_interpreter(const char *script_dir)
 {
-    wchar_t *wpath = Py_DecodeLocale(path, NULL);
-    if(!wpath)
-        return false;
-    PyStatus status = PyWideStringList_Append(&config->module_search_paths, wpath);
-    PyMem_RawFree(wpath);
-    return !PyStatus_Exception(status);
-}
+    char stdlib_dir[512];
+    pf_snprintf(stdlib_dir, sizeof(stdlib_dir), "%s/%s", script_dir, "stdlib");
 
-/* Cut off from the environment and the site packages, so that one run is like another */
-static bool s_init_interpreter(const char *progname, const char *script_dir)
-{
-    PyPreConfig preconfig;
-    PyPreConfig_InitIsolatedConfig(&preconfig);
-    preconfig.utf8_mode = 1;
-
-    PyStatus status = Py_PreInitialize(&preconfig);
+    const char *paths[] = {script_dir, stdlib_dir};
+    PyPF_Embed embed = {
+        .paths = paths,
+        .npaths = ARR_SIZE(paths),
+        .read_source = S_File_ReadSource,
+    };
+    PyStatus status = PyPF_Initialize(&embed);
     if(PyStatus_Exception(status)) {
         fprintf(stderr, "[python] %s\n", status.err_msg);
         return false;
     }
-
-    PyConfig config;
-    PyConfig_InitIsolatedConfig(&config);
-    config.site_import = 0;
-    config.use_hash_seed = 1;
-    config.hash_seed = 0;
-    config.install_signal_handlers = 0;
-    config.write_bytecode = 0;
-    config.module_search_paths_set = 1;
-
-    char stdlib_dir[512];
-    pf_snprintf(stdlib_dir, sizeof(stdlib_dir), "%s/%s", script_dir, "stdlib");
-
-    bool ret = false;
-    status = PyConfig_SetBytesString(&config, &config.program_name, progname);
-    if(PyStatus_Exception(status))
-        goto out;
-    status = PyConfig_SetBytesString(&config, &config.home, script_dir);
-    if(PyStatus_Exception(status))
-        goto out;
-    if(!s_config_append_path(&config, script_dir)
-    || !s_config_append_path(&config, stdlib_dir))
-        goto out;
-
-    status = Py_InitializeFromConfig(&config);
-    ret = !PyStatus_Exception(status);
-out:
-    if(!ret && status.err_msg)
-        fprintf(stderr, "[python] %s\n", status.err_msg);
-    PyConfig_Clear(&config);
-    return ret;
+    return true;
 }
 
 static bool s_record_pf(PyObject *module)
@@ -8894,7 +8860,7 @@ bool S_Init(const char *progname, const char *base_path, struct nk_context *ctx)
     static char script_dir[512];
     pf_snprintf(script_dir, sizeof(script_dir), "%s/%s", g_basepath, "scripts"); 
 
-    if(!s_init_interpreter(progname, script_dir))
+    if(!s_init_interpreter(script_dir))
         return false;
     gc_collect_rarely();
     PyGC_SetDeferred(1);
