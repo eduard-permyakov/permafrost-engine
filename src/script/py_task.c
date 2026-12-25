@@ -52,6 +52,7 @@
 #include "../event/public/event.h"
 #include "../perf/public/perf.h"
 #include "../game/public/game.h"
+#include "../lib/public/compiler.h"
 #include "../lib/public/khash.h"
 #include "../lib/public/SDL_vec_rwops.h"
 #include "../lib/public/pf_string.h"
@@ -535,7 +536,7 @@ static struct result py_task(void *arg)
     assert(!ST_OFF_SCRIPT());
     ASSERT_IN_CTX(self->tid);
 
-    char *top = __builtin_frame_address(0);
+    char *top = PF_FRAME_ADDRESS();
     S_Stack_SetBounds(self->stack, top - PYTASK_STACK_SZ, PYTASK_STACK_SZ);
     pytask_push_ctx(self);
     PyObject *ret = NULL;

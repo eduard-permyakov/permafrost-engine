@@ -3093,9 +3093,9 @@ static PyObject *l_memory_shell(struct lod *l, PyTypeObject *type)
         ret->ob_array[2 * ndim + i] = r_int(l);
         if(ret->ob_array[2 * ndim + i] >= 0)
             view->suboffsets = ret->ob_array + 2 * ndim;
-        Py_ssize_t far = (view->shape[i] > 0 ? view->shape[i] - 1 : 0) * view->strides[i];
-        low += far < 0 ? far : 0;
-        high += far > 0 ? far : 0;
+        Py_ssize_t last = (view->shape[i] > 0 ? view->shape[i] - 1 : 0) * view->strides[i];
+        low += last < 0 ? last : 0;
+        high += last > 0 ? last : 0;
     }
     view->buf = (char*)mbuf->master.buf + offset;
     PyObject_GC_Track(ret);

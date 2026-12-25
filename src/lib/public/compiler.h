@@ -49,6 +49,8 @@
 #define PF_ALIGNED(_n)      __declspec(align(_n))
 /* The compiler carries no value read from memory across this */
 #define PF_COMPILER_BARRIER() _ReadWriteBarrier()
+/* An address in the frame of the function that asks */
+#define PF_FRAME_ADDRESS()  _AddressOfReturnAddress()
 
 #else
 
@@ -57,6 +59,7 @@
 #define PF_USED             __attribute__((used))
 #define PF_ALIGNED(_n)      __attribute__((aligned(_n)))
 #define PF_COMPILER_BARRIER() __asm__ volatile("" ::: "memory")
+#define PF_FRAME_ADDRESS()  __builtin_frame_address(0)
 
 #endif
 

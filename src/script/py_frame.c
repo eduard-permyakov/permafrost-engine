@@ -92,9 +92,11 @@
 
 #define SWAP_FIELD(_a, _b)              \
     do{                                 \
-        __typeof__(_a) _tmp = (_a);     \
-        (_a) = (_b);                    \
-        (_b) = _tmp;                    \
+        char _tmp[sizeof(_a)];          \
+        _Static_assert(sizeof(_a) == sizeof(_b), "fields of one type"); \
+        memcpy(_tmp, &(_a), sizeof(_a)); \
+        memcpy(&(_a), &(_b), sizeof(_a)); \
+        memcpy(&(_b), _tmp, sizeof(_a)); \
     }while(0)
 
 /* How a saved slot is marked */
