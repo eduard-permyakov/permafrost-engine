@@ -1116,6 +1116,8 @@ static PyObject *PyTask_yield(PyTaskObject *self)
     pytask_push_ctx(self);
     pytask_req_clear(self);
 
+    if(PyErr_Occurred())
+        return NULL;
     Py_RETURN_NONE;
 }
 
