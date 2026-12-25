@@ -3781,8 +3781,7 @@ static bool commit_iter(struct lod *l, struct pend *p)
     case PEND_DEQUEITER: {
         dequeiterobject *it = (dequeiterobject*)p->obj;
         dequeobject *deque = it->deque;
-        bool rev = PyType_IsSubtype(Py_TYPE(it), s_kind_types[l->kinds[p->b] - s_kinds])
-                && !strcmp(l->kinds[p->b]->name, "_collections._deque_reverse_iterator");
+        bool rev = strstr(Py_TYPE(it)->tp_name, "reverse") != NULL;
         it->state = deque->state - !p->a;
         if(!p->a)
             return true;
@@ -4101,7 +4100,7 @@ static bool index_dict(PyObject *dict, const char *path)
     PyObject *key, *value;
     bool ret = true;
     while(ret && PyDict_Next(dict, &pos, &key, &value)) {
-        if(!PyUnicode_CheckExact(key))
+        if(!PyUnicode_CheckExact(key) || (is_last_error(key) && !strcmp(path, "sys")))
             continue;
         PyObject *name = PyUnicode_FromFormat("%s.%U", path, key);
         ret = name && index_value(value, name, 1);
@@ -4319,6 +4318,21 @@ static bool index_strays(PyInterpreterState *interp)
     PyObject *dict = ((PyTypeObject*)PyDict_GetItemString(s_helpers, "Weak"))->tp_dict;
     CHK(index_as(PyDict_GetItemString(dict, "__dict__"), FILL_NONE, false, "~class.__dict__%s", ""));
     CHK(index_as(PyDict_GetItemString(dict, "__weakref__"), FILL_NONE, false, "~class.__weakref__%s", ""));
+
+    /* What has no name of its own and nothing of the start leads to */
+    static const char *strays[][2] = {
+        {"~NoDefault", "tdefs()[1].__default__"},
+        {"~NoDefaultType", "type(tdefs()[1].__default__)"},
+        {"~asyncgen_hooks", "type(sys.get_asyncgen_hooks())"},
+    };
+    for(size_t i = 0; i < ARR_SIZE(strays); i++) {
+        PyObject *stray = PyRun_String(strays[i][1], Py_eval_input, s_helpers, s_helpers);
+        CHK(stray);
+        bool named = PyType_Check(stray) ? index_type((PyTypeObject*)stray, strays[i][0])
+                                         : index_as(stray, FILL_NONE, false, "%s", strays[i][0]);
+        Py_DECREF(stray);
+        CHK(named);
+    }
 
     PyObject *empty = PyFrozenSet_New(NULL);
     CHK(empty);
