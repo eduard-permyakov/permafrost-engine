@@ -1889,7 +1889,7 @@ static PyObject *l_structseq_shell(struct lod *l, PyTypeObject *type)
 /* Beside the items there are those that only have a name */
 static Py_ssize_t structseq_size(PyObject *obj)
 {
-    PyObject *num = PyDict_GetItemString(Py_TYPE(obj)->tp_dict, "n_fields");
+    PyObject *num = PyDict_GetItemString(_PyType_GetDict(Py_TYPE(obj)), "n_fields");
     return num ? PyLong_AsSsize_t(num) : 0;
 }
 
