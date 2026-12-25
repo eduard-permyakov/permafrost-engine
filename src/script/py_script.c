@@ -184,6 +184,7 @@ static PyObject *PyPf_register_event_handler(PyObject *self, PyObject *args);
 static PyObject *PyPf_register_ui_event_handler(PyObject *self, PyObject *args);
 static PyObject *PyPf_unregister_event_handler(PyObject *self, PyObject *args);
 static PyObject *PyPf_global_event(PyObject *self, PyObject *args);
+static PyObject *PyPf_set_exit_status(PyObject *self, PyObject *args);
 static PyObject *PyPf_is_frame_event(PyObject *self, PyObject *args);
 static PyObject *PyPf_sim_bound(PyObject *self);
 static PyObject *PyPf_slice_work(PyObject *self);
@@ -711,6 +712,10 @@ static PyMethodDef pf_module_methods[] = {
     (PyCFunction)PyPf_global_event, METH_VARARGS,
     "Broadcast a global event so all handlers can get invoked. Any weakref argument is "
     "automatically unpacked before being sent to the handler."},
+
+    {"set_exit_status", 
+    (PyCFunction)PyPf_set_exit_status, METH_VARARGS,
+    "Set the status (0 to 255) that the engine's process returns once it quits, for a script that is run as a test."},
 
     {"is_frame_event", 
     (PyCFunction)PyPf_is_frame_event, METH_VARARGS,
@@ -3171,6 +3176,19 @@ static PyObject *PyPf_global_event(PyObject *self, PyObject *args)
     Py_INCREF(arg);
 
     E_Global_Notify(event, arg, ES_SCRIPT);
+    Py_RETURN_NONE;
+}
+
+static PyObject *PyPf_set_exit_status(PyObject *self, PyObject *args)
+{
+    int status;
+    if(!PyArg_ParseTuple(args, "i", &status))
+        return NULL;
+    if(status < 0 || status > 255) {
+        PyErr_SetString(PyExc_ValueError, "The status must be from 0 to 255.");
+        return NULL;
+    }
+    Engine_SetExitStatus(status);
     Py_RETURN_NONE;
 }
 

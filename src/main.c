@@ -155,6 +155,7 @@ static bool                      s_prev_drawn = true;
 static bool                      s_image_drawn = true;
 static bool                      s_quit = false; 
 static bool                      s_shutting_down = false;
+static int                       s_exit_status = EXIT_SUCCESS;
 /* A loading task's queued render commands: to be handed to the render thread, then being run by it */
 static int                       s_flush = FLUSH_NONE;     /* atomic */
 static vec_event_t               s_prev_tick_events;
@@ -1013,6 +1014,11 @@ bool Engine_ShuttingDown(void)
     return s_shutting_down;
 }
 
+void Engine_SetExitStatus(int status)
+{
+    LF_STORE(&s_exit_status, status, LF_RLX);
+}
+
 bool Engine_GetArg(const char *name, size_t maxout, char out[])
 {
     size_t namelen = strlen(name);
@@ -1213,6 +1219,7 @@ int main(int argc, char **argv)
     }
 
     engine_shutdown();
+    ret = LF_LOAD(&s_exit_status, LF_RLX);
 fail_init:
     Watchdog_Shutdown();
 fail_args:

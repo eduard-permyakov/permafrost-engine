@@ -95,6 +95,8 @@ void Engine_ClearPendingEvents(void);
 bool Engine_GetArg(const char *name, size_t maxout, char out[]);
 bool Engine_InRunningState(void);
 bool Engine_ShuttingDown(void);
+/* What the process returns when it is done, if nothing worse happens */
+void Engine_SetExitStatus(int status);
 
 /* Present the window (from render thread only).
  */
