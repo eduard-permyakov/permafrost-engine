@@ -341,6 +341,8 @@ struct _import_state {
     PyObject *modules_by_index;
     /* importlib module._bootstrap */
     PyObject *importlib;
+    /* Permafrost Engine: name to module, for the modules of C made so far */
+    PyObject *made_builtins;
     /* override for config->use_frozen_modules (for tests)
        (-1: "off", 1: "on", 0: no override) */
     int override_frozen_modules;

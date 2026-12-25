@@ -23,6 +23,7 @@
 #include "pycore_pyerrors.h"      // _PyErr_SetString()
 #include "pycore_pyhash.h"        // _Py_KeyedHash()
 #include "pycore_pylifecycle.h"
+#include "pycore_pf_embed.h"      // _PyPF_IsPrivateModule()
 #include "pycore_pymem.h"         // _PyMem_DefaultRawFree()
 #include "pycore_pystate.h"       // _PyInterpreterState_GET()
 #include "pycore_setobject.h"     // _PySet_NextEntry()
@@ -4046,6 +4047,15 @@ PyImport_ImportModuleLevelObject(PyObject *name, PyObject *globals,
     if (abs_name == NULL) {
         goto error;
     }
+    if (_PyPF_IsPrivateModule(abs_name)) {
+        PyObject *msg = PyUnicode_FromFormat("No module named %R", abs_name);
+        if (msg != NULL) {
+            PyErr_SetImportErrorSubclass(PyExc_ModuleNotFoundError, msg,
+                                         abs_name, NULL);
+            Py_DECREF(msg);
+        }
+        goto error;
+    }
 
     mod = import_get_module(tstate, abs_name);
     if (mod == NULL && _PyErr_Occurred(tstate)) {
@@ -4807,6 +4817,7 @@ _PyImport_ClearCore(PyInterpreterState *interp)
     Py_CLEAR(MODULES(interp));
     Py_CLEAR(MODULES_BY_INDEX(interp));
     Py_CLEAR(IMPORTLIB(interp));
+    Py_CLEAR(interp->imports.made_builtins);
     Py_CLEAR(IMPORT_FUNC(interp));
     Py_CLEAR(LAZY_IMPORT_FUNC(interp));
     Py_CLEAR(interp->imports.lazy_pending_submodules);
@@ -5128,7 +5139,14 @@ _imp_create_builtin(PyObject *module, PyObject *spec)
         return NULL;
     }
 
-    PyObject *mod = create_builtin(tstate, name, spec, NULL);
+    PyObject *mod = NULL;
+    PyObject *made = tstate->interp->imports.made_builtins;
+    if (made != NULL && PyDict_GetItemRef(made, name, &mod) != 0) {
+        Py_DECREF(name);
+        return mod;
+    }
+
+    mod = create_builtin(tstate, name, spec, NULL);
     Py_DECREF(name);
     return mod;
 }
@@ -5576,7 +5594,28 @@ static int
 _imp_exec_builtin_impl(PyObject *module, PyObject *mod)
 /*[clinic end generated code: output=0262447b240c038e input=7beed5a2f12a60ca]*/
 {
-    return exec_builtin_or_dynamic(mod);
+    /* Permafrost Engine: a module of C is made once, and stays the one a session
+     * saves by its name, whatever becomes of its entry in sys.modules */
+    PyInterpreterState *interp = _PyInterpreterState_GET();
+    PyObject *name = PyModule_Check(mod) ? PyModule_GetNameObject(mod) : NULL;
+    if (name == NULL) {
+        return PyErr_Occurred() ? -1 : 0;
+    }
+    int ret = -1;
+    PyObject *made = NULL;
+    if (interp->imports.made_builtins == NULL) {
+        interp->imports.made_builtins = PyDict_New();
+    }
+    if (interp->imports.made_builtins != NULL
+        && PyDict_GetItemRef(interp->imports.made_builtins, name, &made) >= 0) {
+        ret = made == mod ? 0 : exec_builtin_or_dynamic(mod);
+        if (ret == 0 && made == NULL) {
+            ret = PyDict_SetItem(interp->imports.made_builtins, name, mod);
+        }
+    }
+    Py_XDECREF(made);
+    Py_DECREF(name);
+    return ret;
 }
 
 /*[clinic input]

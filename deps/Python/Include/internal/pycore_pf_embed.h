@@ -14,6 +14,9 @@ extern PyStatus _PyPF_InitStreams(PyThreadState *tstate);
  * over a tuple of what it gives. Steals the iterator, which may be NULL */
 extern PyObject *_PyPF_TupleIter(PyObject *iter);
 
+/* Whether the module is the interpreter's own, which scripts can't import */
+extern int _PyPF_IsPrivateModule(PyObject *name);
+
 /* A line of a source file with its newline, a new reference; NULL without an
  * exception when the embedder has no such file or line */
 extern PyObject *_PyPF_SourceLine(PyObject *filename, int lineno);

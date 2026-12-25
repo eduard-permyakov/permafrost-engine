@@ -106,6 +106,13 @@ _PyPF_TupleIter(PyObject *iter)
     return ret;
 }
 
+int
+_PyPF_IsPrivateModule(PyObject *name)
+{
+    return PyUnicode_EqualToUTF8(name, "_imp")
+        || PyUnicode_EqualToUTF8(name, "_frozen_importlib");
+}
+
 /*** code ***/
 
 static struct cached_code *
