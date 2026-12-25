@@ -4477,10 +4477,21 @@ static bool name_child(struct sav *s, PyObject *obj)
 {
     int nth = s->nth++;
     uint32_t idx;
-    if(!obj || is_value(obj) || lookup(s_named_of, obj, &idx))
+    if(!obj || is_value(obj))
         return true;
     struct named *holder = &s_named[s->holder];
     PyObject *name;
+    if(lookup(s_named_of, obj, &idx)) {
+        /* The free-threaded build has one of equal constants where the other has several. What the
+         * other calls them by has to lead to the one
+         */
+        if((!PyTuple_CheckExact(obj) && !PyFrozenSet_CheckExact(obj)) || PyAnySet_Check(holder->obj))
+            return true;
+        name = PyUnicode_FromFormat("%U/%d", holder->name, nth);
+        bool ret = name && (PyDict_Contains(s_by_name, name) || name_as(obj, name));
+        Py_XDECREF(name);
+        return ret;
+    }
     if(PyAnySet_Check(holder->obj)) {
         /* Their places in the table are by address. Without a name, a session has a copy of them */
         PyObject *to = PyWeakref_Check(obj) ? ((PyWeakReference*)obj)->wr_object : NULL;
